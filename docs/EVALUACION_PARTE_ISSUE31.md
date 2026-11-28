@@ -212,3 +212,29 @@ El replay de las 13 notas se ejecutó con el STT archivado y el texto de referen
 Las 23 omisiones habituales incluyen diez pruebas de PostgreSQL y memoria aprobadas en su ejecución aislada. Las 13 restantes corresponden a MCP con Docker (2), herramientas con el simulador (1), ingesta RAG (3) y retrieval (7). La suite suma 28 aprobadas y una omitida respecto de `63af4f9`. La prueba omitida adicional es la nueva proyección de una foto ambigua, aprobada con PostgreSQL. La base de prueba se detuvo y su volumen se conservó. La comprobación de Compose y del diff terminó correctamente.
 
 La validación en campo y la medición integral oficial conservan su seguimiento en Entrega 1. El cierre de esta auditoría queda sujeto a la revisión independiente de los dos diffs exportados.
+
+### Límites de lectura y estados en lenguaje abierto
+
+El árbol inicial coincidía con `3fdbe41`. «La uno 112 kilos de descarga y las correas rotas» producía revisión manual sin filas. La segmentación y la identificación de la variable exigían evidencias distintas. El reconocimiento de límites usaba además un conjunto cerrado de estados de correas y repetía condiciones en la delimitación de fotografías. [Observación del PR #32](https://github.com/eduardoTrigo/eduardo-trigo-Novit2026/pull/32#discussion_r4724893222)
+
+El extractor y las fotos comparten el criterio de comienzo de lectura. Las variables conocidas aportan indicios de medición o de observación. Los predicados nominales admiten vocabulario abierto. El contexto preserva numerales hablados y listas de componentes dentro de una observación. La validación posterior conserva la evidencia de las lecturas incompletas o inciertas y aplica las transiciones existentes. La asociación fotográfica exige indicios de lectura para separar del objetivo un complemento posterior a una coma.
+
+| Caso con catálogo oficial | `eadc7b0` | `3fdbe41` | Árbol local |
+| --- | --- | --- | --- |
+| Descarga a 112 kg/cm2 y correas rotas | Ambas filas | Revisión sin filas | Ambas filas, con valor y unidad nulos para las correas |
+| Ruido en motor, rodamiento y correas | Ruido truncado y fila de correas en revisión | Ruido con el complemento completo | Ruido con el complemento completo |
+| Descarga y rodamiento sin artículo, temperatura tras una foto intercalada, goteo y motor «a 65 grados» | Ambas filas de cada nota | Ambas filas de cada nota | Ambas filas de cada nota |
+
+La matriz común de 33 expectativas comprueba filas, valores, observaciones y pendencia. Aprobaron 12 casos en `eadc7b0`, 17 en `3fdbe41` y 33 en el árbol local. Las pruebas del incremento también cubren asociaciones de fotos, recuperación por SQLite tras aclaración de equipo, confirmación explícita, menciones incompletas y listas extensas de componentes.
+
+La salida del replay por nota fue idéntica entre `3fdbe41` y el árbol local. Con STT archivado se obtuvieron 11/13 borradores, 23/24 en TAG y variable, 20/22 en valor, 21/22 en unidad y 9 confirmaciones virtuales. En `eadc7b0` se habían obtenido 9/13, 21/24, 19/22 en valor y unidad y 9 confirmaciones. Con texto de referencia se obtuvieron 12 borradores y 10 confirmaciones en `3fdbe41` y el árbol local, frente a 10 borradores y 10 confirmaciones en la base. Todos los mensajes conservaron el timestamp original.
+
+Las diez integraciones con PostgreSQL 16 y pgvector aprobaron en un proyecto Compose con subred propia y publicación en loopback. El contenedor se detuvo y el volumen de prueba quedó disponible. El replay usa capturas en solo lectura, transcripciones archivadas y el operador virtual. Continúan pendientes el recorrido con voz de campo y la próxima medición integral oficial.
+
+Pasaron los 45 casos nuevos dentro de la suite habitual con el corpus local. La corrida completa obtuvo 848 aprobadas, 23 omitidas y un fallo. `test_timeout_real_descarta_resultado_tardio_y_protege_alerta` encontró el evento de comienzo del catálogo sin señalizar al vencer su plazo de 250 ms. En ese camino la extracción todavía no se había ejecutado. La comparación aislada de tiempos quedó sin autorización. `docker compose config --quiet` y `git diff --check` terminaron correctamente.
+
+#### Seguimiento de la auditoría independiente
+
+Se reprodujeron los siete ejemplos de la auditoría. Una conjunción delimita el estado nominal independiente y conserva las listas de componentes que describen el ruido. «Visor de aceite bajo» permite separar la lectura coordinada siguiente. El uso preposicional de «bajo» conserva el complemento.
+
+Antes del ajuste fallaron los siete ejemplos y pasaron los cinco controles negativos. Después pasaron las 215 pruebas focalizadas y, en una sola corrida de la suite habitual con el corpus local y SQLite temporal en el disco local, 861 pruebas aprobaron y 23 se omitieron. La prueba de plazo del runtime aprobó en esa corrida y también en la ejecución manual informada por el usuario, que duró 1,03 s.

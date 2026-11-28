@@ -3,6 +3,7 @@
 import math
 import re
 import unicodedata
+from bisect import bisect_right
 from dataclasses import dataclass, field
 
 from planta_contrato import FilaParte
@@ -49,41 +50,16 @@ _MENCION_FOTO = re.compile(
     rf"|{_LIMITE_FOTO}\s*{_ANTES_DE_TOMA}(?P<duda_elipsis>{_DUDA_FOTO})?(?:{_VERBO_FOTO})?"
     r"(?P<elipsis>otra)\b(?=\s+(?:de|del)\b|\s*(?:,|$))"
 )
-_PREDICADO = (
-    r"(?:(?:que\s+)?(?:no\s+)?(?:tiene|esta|estaba|arranca|parad[ao]|disparad[ao]|"
-    r"dio|medio|marco|gotea|pierde|vibra|suena|hace)\b|[+-]?\d)"
-)
-_COMPONENTE = r"(?:el\s+)?(?:rodamiento|motor)\b"
-_INDICIO_INCERTIDUMBRE = r"no|mas\s+o\s+menos|aproximadamente|alrededor\s+de|quizas|creo(?:\s+que)?|entre"
-_INCERTIDUMBRE = re.compile(rf"\b(?:{_INDICIO_INCERTIDUMBRE})\b")
-_INTRODUCCION_MEDIDA = rf"(?:a|en|{_INDICIO_INCERTIDUMBRE})"
-_INICIO_MAGNITUD = rf"(?:{_INTRODUCCION_MEDIDA}\s+)*(?:menos\s+)?{_NUMERAL}"
-_LECTURA_COMPONENTE = re.compile(
-    rf"{_COMPONENTE}(?:\s+(?:y|e|o|u)\s+{_COMPONENTE})?\s+"
-    rf"(?:{_PREDICADO}|(?:no\s+)?(?:midio|mide|me\s+dio|se\s+midio|marca|indico|indica)\b"
-    rf"|{_INICIO_MAGNITUD}|{_INTRODUCCION_MEDIDA}(?:\s+{_INTRODUCCION_MEDIDA})*(?=\s*(?:,|$)))"
-)
+_DUDA = r"no\s+se\s+si|mas\s+o\s+menos|aproximadamente|alrededor\s+de|quizas|tal\s+vez|creo(?:\s+que)?"
+_INCERTIDUMBRE = re.compile(rf"\b(?:no|entre|{_DUDA})\b")
+_DUDA_CUALITATIVA = re.compile(rf"\b(?:{_DUDA})\b")
 _LUGAR = (
     r"\b(?:(?:cerca|al\s+lado|detras|delante|debajo|encima|alrededor|enfrente|"
     r"en\s+las\s+inmediaciones)\s+del?|(?:junto|frente|proxim[oa])\s+al?|donde)\s+"
 )
+_LUGAR_RE = re.compile(_LUGAR)
 _UBICACION_FOTO = re.compile(rf"{_LUGAR}[^,]*")
 _COORDINACION_ESPACIAL = re.compile(r"\b(?:y|e|o|u|ni)\b")
-_ENLACE_COMPONENTE = re.compile(r"\b(?:a|al|bajo|con|de|del|desde|el|en|entre|hacia|hasta|o|para|por|que|sin|sobre|tras|u)$")
-_SOLO_COMPONENTE = re.compile(_COMPONENTE)
-_CORREAS = r"(?:las\s+)?correas\b"
-_ESTADO_CORREAS = re.compile(
-    rf"{_CORREAS}\s+(?:estan|estaban|en|(?:muy\s+)?(?:flojas|tensas|gastadas)|chillan)\b"
-)
-_MENCION_COMPONENTE = re.compile(rf"(?:{_COMPONENTE}|{_CORREAS})")
-_COMPLEMENTO_COMPONENTES = re.compile(
-    rf"\b(?:en|del?|sobre|entre)\s+{_MENCION_COMPONENTE.pattern}"
-    rf"(?:(?:,\s*|\s+(?:y|e|o|u)\s+){_MENCION_COMPONENTE.pattern})*$"
-)
-_VERBO_OBSERVACION = (
-    r"(?:no\s+)?(?:(?:hace|hay|tiene|se\s+escucha)\s+(?:un\s+)?(?:ruido|golpeteo)|vibra|suena|"
-    r"gotea|pierde|chorrea|sigue\s+goteando)\b"
-)
 _UNIDADES = {
     "kilo": "kg/cm2", "kilos": "kg/cm2", "kilogramos": "kg/cm2", "kg/cm2": "kg/cm2",
     "psi": "psi", "libras": "psi", "libra": "psi", "lb": "psi", "bar": "bar", "bares": "bar",
@@ -94,47 +70,70 @@ _UNIDADES = {
 _UNIDAD = re.compile(r"(?<!\w)(?:" + "|".join(
     re.escape(u) for u in sorted(_UNIDADES, key=len, reverse=True)
 ) + r")(?!\w)")
-_SUFIJO_CANTIDAD = re.compile(
-    rf"\s+(?:{_UNIDAD.pattern}\s+)?de\s+(?:descarga|succion|diferencial|nivel|caudal)\b"
-)
-_CORTE_CANTIDAD = rf"(?P<y_cantidad>\by\s+)(?=(?:menos\s+)?{_NUMERAL})"
-_LECTURA_TRAS_FOTO = re.compile(
-    rf"\s*(?:{_PREDICADO}|{_LECTURA_COMPONENTE.pattern}|{_VERBO_OBSERVACION}"
-    rf"|{_ESTADO_CORREAS.pattern}|(?:menos\s+)?{_NUMERAL})"
-)
-_CORTE_FOTO = re.compile(
-    rf"(?<!\d),|,(?!\d)|\by\s+(?={_PREDICADO}|{_LECTURA_COMPONENTE.pattern}"
-    rf"|{_VERBO_OBSERVACION}|{_ESTADO_CORREAS.pattern})|{_CORTE_CANTIDAD}"
-)
-_CLAUSULAS = re.compile(
-    rf"(?P<coma>(?<!\bmenos)(?:(?<!\d),|,(?!\d)))\s*|"
-    rf"\by\s+(?={_VERBO_OBSERVACION}|{_ESTADO_CORREAS.pattern}|"
-    r"(?:(?:el|la)\s+)?(?:temperatura|presion|descarga|succion|diferencial|nivel|caudal|"
-    rf"visor|hace|tiene|ruido|vibracion)\b)|"
-    rf"{_CORTE_CANTIDAD}|"
-    rf"(?P<componente>\s+(?:y\s+)?)(?={_COMPONENTE})|"
-    rf"(?P<verbo>\s+)(?={_VERBO_OBSERVACION})"
-)
+_CORREAS = r"correas\b"
+_VISOR = r"(?:visor\s+de\s+aceite|aceite\s+en\s+el\s+visor)\b"
 _PRESIONES = {"kg/cm2", "psi", "bar"}
 _PRESION_EN_KG = {"kg/cm2": 1.0, "psi": 1 / 14.2233, "bar": 1 / 0.980665}
 _CUANTITATIVAS = (
-    ("presion_descarga_local", "bomba", r"\bdescarga\b", _PRESIONES),
-    ("presion_succion", "bomba", r"\bsuccion\b", _PRESIONES),
-    ("presion_diferencial", "filtro", r"\bdiferencial\b", _PRESIONES),
-    ("temperatura_rodamiento_ir", "bomba", r"\brodamiento\b", {"degC"}),
-    ("temperatura_motor_ir", "bomba", r"\b(?:temperatura del motor|motor)\b", {"degC"}),
-    ("nivel", "tanque", r"\b(?:nivel|m|metros?)\b", {"m"}),
-    ("caudal", "caudalimetro", r"\bcaudal\b", {"m3/d"}),
+    ("presion_descarga_local", "bomba", "descarga", _PRESIONES),
+    ("presion_succion", "bomba", "succion", _PRESIONES),
+    ("presion_diferencial", "filtro", "diferencial", _PRESIONES),
+    ("temperatura_rodamiento_ir", "bomba", "rodamiento", {"degC"}),
+    ("temperatura_motor_ir", "bomba", "motor", {"degC"}),
+    ("nivel", "tanque", "nivel", {"m"}),
+    ("caudal", "caudalimetro", "caudal", {"m3/d"}),
 )
+_COMPONENTES_TERMICOS = "(?:" + "|".join(n for v, _, n, _ in _CUANTITATIVAS if v.startswith("temperatura_")) + r")\b"
+_VARIABLE_MEDIDA = "(?:" + "|".join(n for _, _, n, _ in _CUANTITATIVAS) + r")\b"
+_PATRONES_MEDIDA = {n: re.compile(rf"\b{n}\b") for _, _, n, _ in _CUANTITATIVAS}
+_PATRONES_MEDIDA["nivel"] = re.compile(r"\b(?:nivel|m|metros?)\b")
+_PATRONES_MEDIDA["motor"] = re.compile(r"\b(?:temperatura del motor|motor)\b")
+_SUFIJO_CANTIDAD = re.compile(rf"\s+(?:{_UNIDAD.pattern}\s+)?(?:del?\s+)?{_VARIABLE_MEDIDA}")
 _GOTEO = re.compile(r"\b(?:gotea|goteando|goteo|pierde|chorrea)\b")
+_ESTADO_EQUIPO = r"(?:parad[ao]|disparad[ao]|no\s+arranca)\b"
+_RUIDO = r"(?:golpeteo|ruido|suena)\b"
+_VIBRACION = r"(?:vibracion|vibra|vibrando)\b"
 _CUALITATIVAS = (
-    ("estado_correas", r"\bcorreas\b"),
-    ("nivel_aceite_visor", r"\b(?:visor de aceite|aceite en el visor)\b"),
-    ("estado", r"\b(?:parad[ao]|disparad[ao]|no arranca)\b"),
+    ("estado_correas", rf"\b{_CORREAS}"),
+    ("nivel_aceite_visor", rf"\b{_VISOR}"),
+    ("estado", rf"\b{_ESTADO_EQUIPO}"),
     ("goteo_empaquetadura", rf"^(?=.*\bempaquetadura\b).*{_GOTEO.pattern}"),
-    ("ruido", r"\b(?:golpeteo|ruido|suena)\b"),
-    ("vibracion", r"\b(?:vibracion|vibra|vibrando)\b"),
+    ("ruido", rf"\b{_RUIDO}"),
+    ("vibracion", rf"\b{_VIBRACION}"),
 )
+_ARTICULO = r"(?:(?:el|la|las)\s+)?"
+_CONECTOR = r"(?:y|e|o|u|ni|pero)"
+_SEPARADOR = re.compile(rf"(?:(?P<coma>(?<!\bmenos)(?:(?<!\d),|,(?!\d)))\s*|\s+)"
+                       rf"(?:(?P<nexo>{_CONECTOR})\s+)?")
+_TEMA_CUALITATIVO = re.compile(rf"{_ARTICULO}(?:{_CORREAS}|{_VISOR})")
+_POSESION_SIN_ESTADO = re.compile(rf"(?:tiene|presenta)\s+{_TEMA_CUALITATIVO.pattern}")
+_VISOR_BAJO = re.compile(rf"\s*(?:(?:tiene|presenta)\s+)?{_ARTICULO}{_VISOR}(?:\s+esta)?\s+bajo")
+_ESTADO_NOMINAL = re.compile(r"\s+(?!(?:de|del|o|u|y|e|ni|pero)\b)\w")
+_VERBO_ESTADO = re.compile(r"\s+(?:no\s+)?(?:estan?|estaban?|quedan?|quedaron|siguen?|se\s+ven?)\b")
+_COMPONENTE = rf"(?:{_COMPONENTES_TERMICOS}|{_CORREAS}|{_VISOR})"
+_DISYUNCIONES = {"o", "u", "ni"}
+_LISTA_COMPONENTES = rf"{_ARTICULO}{_COMPONENTE}(?:(?:,\s*(?:{_CONECTOR}\s+)?|\s+{_CONECTOR}\s+){_ARTICULO}{_COMPONENTE})*"
+_COMPLEMENTO_COMPONENTES = re.compile(rf"\b(?:en|del?|sobre|entre|por|con)\s+{_LISTA_COMPONENTES}")
+_ENLACE = re.compile(r"\b(?:a|al|bajo|con|de|del|desde|el|en|entre|hacia|hasta|la|las|para|por|que|sin|sobre|tras|un|una)\s*$")
+_INDICIO_CUALITATIVO = re.compile(
+    "|".join(p for v, p in _CUALITATIVAS if v != "goteo_empaquetadura") + "|" + _GOTEO.pattern
+)
+_CABECERA_MEDIDA = re.compile(rf"{_ARTICULO}(?:(?:temperatura|presion)(?:\s+del?)?\s+)?"
+                            rf"(?:{_VARIABLE_MEDIDA})")
+_CABECERA_GENERICA = re.compile(rf"{_ARTICULO}(?:temperatura|presion)\b")
+_TEMAS_TERMICOS = re.compile(rf"{_ARTICULO}{_COMPONENTES_TERMICOS}"
+                           rf"(?:\s+{_CONECTOR}\s+{_ARTICULO}{_COMPONENTES_TERMICOS})?")
+_MARCA_MEDIDA = re.compile(rf"\s+(?:(?:a|en|no|entre|{_DUDA})\b|"
+                          rf"(?:esta|estaba|midio|mide|me\s+dio|se\s+midio|medio|marca|marco|indico|indica|dio)\b"
+                          rf"|(?:menos\s+)?{_NUMERAL})")
+_INICIO_OBSERVACION = re.compile(
+    rf"(?:no\s+)?(?:(?:(?:hace|hay|tiene|se\s+escucha)\s+(?:un\s+)?)?{_RUIDO}|{_VIBRACION}"
+    rf"|{_ESTADO_EQUIPO}|(?:sigue\s+)?{_GOTEO.pattern}|(?:tiene|presenta)\s+{_TEMA_CUALITATIVO.pattern})"
+)
+_PREFIJO_LECTURA = re.compile(rf"(?:que\s+)?(?:(?:{_DUDA})\s+)?")
+_INICIO_NUMERO = re.compile(rf"(?:(?:no|entre)\s+)?(?P<numero>(?:menos\s+)?{_NUMERAL})")
+_PREDICADO_GENERAL = re.compile(r"(?:no\s+)?(?:esta|estaba|tiene|hace|arranca|me\s+dio|dio|medio|marco)\b")
+_ESPACIOS = re.compile(r"\s*")
 
 
 @dataclass(frozen=True)
@@ -260,44 +259,52 @@ def _sensores(catalogo):
     return {(x["tag"], x["variable"]): x["unidad"] for x in catalogo.get("sensores", [])}
 
 
+def _variables_cualitativas(clausula):
+    variables = [variable for variable, patron in _CUALITATIVAS if re.search(patron, clausula)]
+    if len(variables) < 2 or not {"ruido", "vibracion"}.intersection(variables):
+        return variables
+    # En una observación de ruido o vibración, el complemento localiza el síntoma.
+    sin_componentes = _COMPLEMENTO_COMPONENTES.sub(" ", clausula)
+    return [variable for variable, patron in _CUALITATIVAS
+            if variable in variables and re.search(patron, sin_componentes)]
+
+
 def _fila(clausula, equipo, sensores, candidatos=()):
     clausula = re.sub(r"(\b(?:me dio|medio)\s+0)-(\d)(?=\s+de diferencial\b)", r"\1.\2", clausula)
     numeros = list(_NUMEROS.finditer(clausula))
-    cualitativas = [variable for variable, patron in _CUALITATIVAS if re.search(patron, clausula)]
-    if len(cualitativas) > 1 and "estado_correas" in cualitativas and _COMPLEMENTO_COMPONENTES.search(clausula):
-        cualitativas.remove("estado_correas")
+    cualitativas = _variables_cualitativas(clausula)
     if "goteo_empaquetadura" not in cualitativas and _GOTEO.search(clausula):
         return None, True
     if cualitativas:
         # Una cláusula indivisible con indicios de varias filas conserva la evidencia para revisión.
-        if len(cualitativas) > 1 or any(n.group() not in {"un", "una"} for n in numeros):
+        if (len(cualitativas) > 1 or _DUDA_CUALITATIVA.search(clausula)
+                or _TEMA_CUALITATIVO.fullmatch(clausula) or _POSESION_SIN_ESTADO.fullmatch(clausula)
+                or any(n.group() not in {"un", "una"} for n in numeros)):
             return None, True
         if equipo is None:
-            if len(candidatos) > 1 and not _INCERTIDUMBRE.search(clausula):
+            if len(candidatos) > 1:
                 return None, {
                     "tipo": "equipo", "clausula": clausula, "opciones": [e["tag"] for e in candidatos],
                 }
             return None, True
         return FilaParte(tag=equipo["tag"], variable=cualitativas[0], observacion=clausula), False
-    candidatas = [
-        (variable, unidades) for variable, tipo, patron, unidades in _CUANTITATIVAS
-        if re.search(patron, clausula) and (equipo is None or equipo.get("tipo") == tipo)
-    ]
+    detectadas = [medida for medida in _CUANTITATIVAS if _PATRONES_MEDIDA[medida[2]].search(clausula)]
+    candidatas = [medida for medida in detectadas if equipo is None or equipo.get("tipo") == medida[1]]
     lectura_simple = re.fullmatch(r"(?:esta\s+)?en\s+.+", clausula)
     if (
         equipo is None and len(candidatos) > 1 and len(numeros) == 1
         and not _INCERTIDUMBRE.search(clausula) and (candidatas or lectura_simple)
     ):
-        tipos = {tipo for _, tipo, patron, _ in _CUANTITATIVAS if re.search(patron, clausula)}
+        tipos = {tipo for _, tipo, _, _ in detectadas}
         opciones = [e["tag"] for e in candidatos if not tipos or e.get("tipo") in tipos]
         if len(opciones) > 1:
             return None, {"tipo": "equipo", "clausula": clausula, "opciones": opciones}
     if not candidatas:
-        return None, bool(numeros or any(re.search(p, clausula) for _, _, p, _ in _CUANTITATIVAS))
+        return None, bool(numeros or detectadas or _CABECERA_GENERICA.match(clausula))
     if equipo is None or len(candidatas) != 1 or len(numeros) != 1 or _INCERTIDUMBRE.search(clausula):
         return None, True
 
-    variable, permitidas = candidatas[0]
+    variable, _, nombre, permitidas = candidatas[0]
     numero = numeros[0]
     if re.search(r"\bmenos\b", clausula[:numero.start()] + " " + clausula[numero.end():]):
         return None, True
@@ -312,8 +319,7 @@ def _fila(clausula, equipo, sensores, candidatos=()):
         unidad = next(iter(explicitas))
     elif not explicitas:
         sufijo = clausula[numeros[0].end():].strip()
-        patron_variable = next(p for v, _, p, _ in _CUANTITATIVAS if v == variable)
-        if not sufijo or re.match(r"(?:de\b|y\s+medio\b)", sufijo) or re.match(patron_variable, sufijo):
+        if not sufijo or re.match(r"(?:de\b|y\s+medio\b)", sufijo) or _PATRONES_MEDIDA[nombre].match(sufijo):
             if variable == "presion_descarga_local":
                 unidad = equipo.get("manometro_local", {}).get("unidad")
             else:
@@ -391,36 +397,67 @@ def interpretar_medicion(
     return valor, unidad
 
 
-def _inicios_de_cantidad(texto):
-    return {n.start() for n in _NUMEROS.finditer(texto) if _SUFIJO_CANTIDAD.match(texto, n.end())}
+def _inicios_de_cantidad(texto, numeros):
+    return {n.start() for n in numeros if _SUFIJO_CANTIDAD.match(texto, n.end())}
 
 
-def _termina_en_medicion(texto):
-    numeros = list(_NUMEROS.finditer(texto))
-    if not numeros:
-        return False
-    fin = numeros[-1].end()
-    return fin == len(texto) or bool(_UNIDAD.fullmatch(texto[fin:].strip()) or _SUFIJO_CANTIDAD.fullmatch(texto, fin))
+def _termina_en_medicion(texto, numero, fin):
+    return numero == fin or bool(
+        _UNIDAD.fullmatch(texto, _ESPACIOS.match(texto, numero, fin).end(), fin)
+        or _SUFIJO_CANTIDAD.fullmatch(texto, numero, fin)
+    )
+
+
+def _inicio_lectura(texto, posicion, cantidades=None):
+    """Clasifica un comienzo posible. El contexto decide si constituye un corte."""
+    posicion = _PREFIJO_LECTURA.match(texto, posicion).end()
+    if _INICIO_OBSERVACION.match(texto, posicion):
+        return "observacion"
+    tema = _TEMA_CUALITATIVO.match(texto, posicion)
+    if tema:
+        if _VERBO_ESTADO.match(texto, tema.end()):
+            return "observacion"
+        return "estado" if _ESTADO_NOMINAL.match(texto, tema.end()) else "tema"
+    cabecera = _CABECERA_MEDIDA.match(texto, posicion)
+    if cabecera:
+        termicos = _TEMAS_TERMICOS.match(texto, posicion)
+        fin = termicos.end() if termicos else cabecera.end()
+        return "medicion" if _MARCA_MEDIDA.match(texto, fin) else "tema"
+    if _CABECERA_GENERICA.match(texto, posicion):
+        return "tema"
+    magnitud = _INICIO_NUMERO.match(texto, posicion)
+    if magnitud and (cantidades is None or magnitud.start("numero") in cantidades):
+        return "magnitud"
+    if _PREDICADO_GENERAL.match(texto, posicion):
+        return "predicado"
+    return None
+
+
+def _inicio_despues_de_equipo(texto, posicion):
+    espacio = _ESPACIOS.match(texto, posicion)
+    return _inicio_lectura(texto, espacio.end())
 
 
 def separar_complemento_foto(complemento, referencias, *, exigir_inicio_lectura=False):
     """Delimita el objetivo de una foto y la lectura que la sigue."""
-    corte_foto = re.compile(rf"{_CORTE_FOTO.pattern}|\by\s+(?={referencias.pattern}{_LECTURA_TRAS_FOTO.pattern})")
-    cantidades = _inicios_de_cantidad(complemento)
-    for corte in corte_foto.finditer(complemento):
-        if corte["y_cantidad"] and corte.end() not in cantidades:
+    cantidades = _inicios_de_cantidad(complemento, _NUMEROS.finditer(complemento))
+    limite = next((equipo.end() for equipo in referencias.finditer(complemento)
+                   if _inicio_despues_de_equipo(complemento, equipo.end()) not in {None, "tema"}),
+                  len(complemento))
+    for corte in _SEPARADOR.finditer(complemento, 0, limite):
+        if corte.end() == limite:
+            break
+        if (not (corte["coma"] or corte["nexo"]) or corte["nexo"] in _DISYUNCIONES
+                or _LUGAR_RE.match(complemento, corte.end())):
             continue
-        lectura = complemento[corte.end():].strip()
-        if _UBICACION_FOTO.match(lectura):
-            continue
-        if exigir_inicio_lectura:
-            equipo = referencias.match(lectura)
-            if not _LECTURA_TRAS_FOTO.match(lectura, equipo.end() if equipo else 0):
-                continue
-        return complemento[:corte.start()], lectura
-    corte = next((m.end() for m in referencias.finditer(complemento)
-                  if _LECTURA_TRAS_FOTO.match(complemento, m.end())), len(complemento))
-    return complemento[:corte], complemento[corte:].strip()
+        equipo = referencias.match(complemento, corte.end())
+        if equipo:
+            tipo = _inicio_despues_de_equipo(complemento, equipo.end())
+        else:
+            tipo = _inicio_lectura(complemento, corte.end(), None if corte["coma"] else cantidades)
+        if tipo not in {None, "tema"} or (corte["coma"] and not exigir_inicio_lectura):
+            return complemento[:corte.start()], complemento[corte.end():].strip()
+    return complemento[:limite], complemento[limite:].strip()
 
 
 def _fragmentos_de_oracion(oracion, referencias, menciones):
@@ -445,37 +482,54 @@ def _fragmentos_de_oracion(oracion, referencias, menciones):
 
 
 def _clausulas_del_equipo(fragmento):
-    cantidades = _inicios_de_cantidad(fragmento)
+    numeros = list(_NUMEROS.finditer(fragmento))
+    fines_numericos = [n.end() for n in numeros]
+    cantidades = _inicios_de_cantidad(fragmento, numeros)
+    indicios = [m.start() for m in _INDICIO_CUALITATIVO.finditer(fragmento)]
+    complementos = list(_COMPLEMENTO_COMPONENTES.finditer(fragmento))
+    fines_complementos = [m.end() for m in complementos]
     inicio = 0
-    for corte in _CLAUSULAS.finditer(fragmento):
-        # Una conjunción interna de «ciento treinta y cinco» sigue dentro del número.
-        if corte["y_cantidad"] and corte.end() not in cantidades:
+    for corte in _SEPARADOR.finditer(fragmento):
+        coma, nexo = corte["coma"], corte["nexo"]
+        fin = corte.start()
+        indice = bisect_right(fines_numericos, fin)
+        if indice < len(numeros) and numeros[indice].start() < fin:
+            continue  # El separador pertenece a un numeral hablado.
+        tipo = _inicio_lectura(fragmento, corte.end(), cantidades)
+        if not coma and (tipo is None or nexo in _DISYUNCIONES):
             continue
-        anterior = fragmento[inicio:corte.start()].strip()
-        if corte["coma"]:
-            siguiente = corte.end()
-            if (_COMPLEMENTO_COMPONENTES.search(anterior) and _MENCION_COMPONENTE.match(fragmento, siguiente)
-                    and not _LECTURA_COMPONENTE.match(fragmento, siguiente)
-                    and not _ESTADO_CORREAS.match(fragmento, siguiente)):
+        complemento = bisect_right(fines_complementos, fin)
+        continua_complemento = tipo == "tema" or (tipo == "estado" and not coma and not nexo)
+        if continua_complemento and complemento < len(complementos):
+            tramo = complementos[complemento]
+            if tramo.start() >= inicio and tramo.start() < fin and tramo.end() > corte.end():
                 continue
-        elif corte["componente"]:
-            if not anterior or _ENLACE_COMPONENTE.search(anterior) or _SOLO_COMPONENTE.fullmatch(anterior):
-                continue
-            # Tras una lectura numérica, un segundo componente puede quedar
-            # pendiente aunque la transcripción haya omitido su medición.
-            if not _LECTURA_COMPONENTE.match(fragmento, corte.end()) and (
-                not _NUMEROS.search(anterior) or any(re.search(p, anterior) for _, p in _CUALITATIVAS)
-            ):
-                continue
-        elif corte["verbo"]:
-            if _ENLACE_COMPONENTE.search(anterior) or not (
-                _termina_en_medicion(anterior) or _GOTEO.search(anterior)
-                or any(re.search(p, anterior) for _, p in _CUALITATIVAS)
-            ):
-                continue
-        yield anterior
+        if not coma and not _independiente(fragmento, inicio, fin, tipo, nexo,
+                                           numeros[indice - 1] if indice else None, indicios):
+            continue
+        yield fragmento[inicio:fin].strip()
         inicio = corte.end()
     yield fragmento[inicio:].strip()
+
+
+def _independiente(texto, inicio, fin, tipo, nexo, numero, indicios):
+    if (fin <= inicio or _TEMAS_TERMICOS.fullmatch(texto, inicio, fin)
+            or _TEMA_CUALITATIVO.fullmatch(texto, inicio, fin)):
+        return False
+    if _ENLACE.search(texto, max(inicio, fin - 8), fin) and not (
+        nexo and _VISOR_BAJO.fullmatch(texto, inicio, fin)
+    ):
+        return False
+    if tipo == "predicado" and not nexo:
+        return False
+    medicion = numero and numero.start() >= inicio and _termina_en_medicion(texto, numero.end(), fin)
+    if tipo == "tema" and not nexo:
+        return bool(medicion and numero.end() < fin and (
+            _SUFIJO_CANTIDAD.fullmatch(texto, numero.end(), fin)
+            or _CABECERA_MEDIDA.match(texto, _ESPACIOS.match(texto, inicio).end(), numero.start())
+        ))
+    indice = bisect_right(indicios, fin - 1)
+    return medicion or (indice > 0 and indicios[indice - 1] >= inicio)
 
 
 def _contexto_tras_foto(nombres, buscar, alias, equipo, candidatos):
@@ -497,11 +551,15 @@ def _clausulas_del_parte(texto, catalogo):
     patrones.extend([r"[a-z]{1,3}-\d{2,4}[a-z]?", "la bomba", "el filtro",
                      r"(?:bomba|filtro)(?=\s+(?:esta|estar|tiene|medio|me dio|gotea|vibra)\b)"])
     referencias = re.compile(r"(?<![\w-])(" + "|".join(patrones) + r")(?![\w-])")
-    lugar_equipo = re.compile(
-        rf"{_LUGAR}{referencias.pattern}"
-        rf"(?:\s+(?:y|e|o|u|ni)\s+(?:(?:de|del|a|al)\s+)?"
-        rf"{referencias.pattern}(?!{_LECTURA_TRAS_FOTO.pattern}))*"
-    )
+    coordinado = rf"\s+(?:y|e|o|u|ni)\s+(?:(?:de|del|a|al)\s+)?{referencias.pattern}"
+    lugar_equipo = re.compile(rf"(?P<lugar>{_LUGAR}{referencias.pattern})(?:{coordinado})*")
+    equipos_coordinados = re.compile(coordinado)
+
+    def quitar_lugar(lugar):
+        for equipo in equipos_coordinados.finditer(lugar.string, lugar.end("lugar"), lugar.end()):
+            if _inicio_despues_de_equipo(lugar.string, equipo.end()) not in {None, "tema"}:
+                return " " + lugar.string[equipo.start():lugar.end()]
+        return " "
 
     def buscar(nombre):
         if nombre in alias:
@@ -515,7 +573,7 @@ def _clausulas_del_parte(texto, catalogo):
         equipo = None
         candidatos = None
         for frase, sujetos_foto in _fragmentos_de_oracion(oracion, referencias, menciones):
-            frase = lugar_equipo.sub(" ", frase).strip()
+            frase = lugar_equipo.sub(quitar_lugar, frase).strip()
             if sujetos_foto and not referencias.match(frase):
                 equipo, candidatos = _contexto_tras_foto(sujetos_foto, buscar, alias, equipo, candidatos)
             fragmentos = referencias.split(frase)
@@ -534,7 +592,7 @@ def _clausulas_del_parte(texto, catalogo):
                         bomba_sin_identificar = True
                     continue
                 if indice + 1 < len(fragmentos):
-                    fragmento = re.sub(r"\b(?:y|e|o|u)\s*$", "", fragmento)
+                    fragmento = re.sub(rf"\b{_CONECTOR}\s*$", "", fragmento)
                 for clausula in _clausulas_del_equipo(fragmento):
                     opciones = candidatos or []
                     equipo_clausula = equipo

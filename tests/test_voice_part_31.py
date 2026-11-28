@@ -7,7 +7,7 @@ from planta_contrato import MensajeTablet
 from sistema.execution_budget import ConsumoEjecucion, ControlEjecucion, PresupuestoEjecucion
 from sistema.part_agent import AgentePartes
 from sistema.part_clarification import resolver
-from sistema.part_extraction import extraer_parte, interpretar_numero
+from sistema.part_extraction import extraer_parte, interpretar_numero, normalizar_texto
 from sistema.part_context import verificar_lectura
 from sistema.plant_tool_models import HistorialSensores, Muestra
 from test_part_clarification import catalogo, iniciar, mensaje
@@ -22,6 +22,153 @@ def derivar(texto, **kwargs):
     control = ControlEjecucion(nota.id, "prueba", PresupuestoEjecucion(), ConsumoEjecucion(),
                                inicio=time.monotonic(), reloj=time.monotonic, cancelada=lambda: False)
     return AgentePartes(definicion_planta, **kwargs).nota(control, nota, texto)
+
+
+@pytest.mark.parametrize(("alias", "tag", "medida", "variable", "valor", "unidad"), [
+    ("La uno", "B-101", "112 kilos de descarga", "presion_descarga_local", 112, "kg/cm2"),
+    ("La dos", "B-102", "succión a menos cero coma dos bar", "presion_succion", -0.2, "bar"),
+    ("La tres", "B-103", "rodamiento a cincuenta y nueve grados", "temperatura_rodamiento_ir", 59, "degC"),
+])
+@pytest.mark.parametrize(("estado", "separador", "primero_medida"), [
+    ("las correas rotas", " y ", True),
+    ("correas deshilachadas en los bordes", " ", True),
+    ("las correas bien", ", ", True),
+    ("correas fuera de su guía", " pero ", True),
+    ("las correas sin grietas", " y ", False),
+    ("las correas con marcas", " ", False),
+    ("las correas no están cuarteadas", ", ", False),
+])
+def test_dominio_estado_abierto_y_medicion(alias, tag, medida, variable, valor, unidad,
+                                          estado, separador, primero_medida):
+    clausulas = [medida, estado] if primero_medida else [estado, medida]
+    resultado = extraer_parte(f"{alias} {separador.join(clausulas)}.", definicion_planta())
+    assert not resultado.pendiente
+    assert {(f.tag, f.variable, f.valor, f.unidad, f.observacion) for f in resultado.filas} == {
+        (tag, variable, valor, unidad, None),
+        (tag, "estado_correas", None, None, normalizar_texto(estado)),
+    }
+
+
+@pytest.mark.parametrize(("texto", "filas", "pendiente"), [
+    ("La uno hace ruido en las correas deshilachadas.",
+     [("B-101", "ruido", None, "hace ruido en las correas deshilachadas")], False),
+    ("La dos vibra en el motor, el rodamiento y las correas.",
+     [("B-102", "vibracion", None, "vibra en el motor, el rodamiento y las correas")], False),
+    ("La dos hace ruido en el motor y las correas no están cuarteadas.",
+     [("B-102", "ruido", None, "hace ruido en el motor"),
+      ("B-102", "estado_correas", None, "las correas no estan cuarteadas")], False),
+    ("La dos las correas con marcas y 1640 psi de descarga y succión a 1 bar.",
+     [("B-102", "estado_correas", None, "las correas con marcas"),
+      ("B-102", "presion_descarga_local", 1640, None), ("B-102", "presion_succion", 1, None)], False),
+    ("La uno 112 kilos de descarga y las correas.",
+     [("B-101", "presion_descarga_local", 112, None)], True),
+    ("La uno 112 kilos de descarga y quizás las correas estén cuarteadas.",
+     [("B-101", "presion_descarga_local", 112, None)], True),
+    ("La uno correas rotas y no 112 kilos de descarga.",
+     [("B-101", "estado_correas", None, "correas rotas")], True),
+    ("La uno correas en buen estado y la dos motor 65 grados.",
+     [("B-101", "estado_correas", None, "correas en buen estado"),
+      ("B-102", "temperatura_motor_ir", 65, None)], False),
+    ("El primario diferencial a 0,8 bar y presión diferencial a cero coma ocho bar. "
+     "El pulmón nivel a cinco con dos metros.",
+     [("F-201A", "presion_diferencial", 0.8, None), ("TK-301", "nivel", 5.2, None)], False),
+    ("Saqué foto de la tres, las correas mordidas. La dos vibra en las correas.",
+     [("B-103", "estado_correas", None, "las correas mordidas"),
+      ("B-102", "vibracion", None, "vibra en las correas")], False),
+    ("Saqué foto de la tres y otra del motor, las correas cuarteadas.",
+     [("B-103", "estado_correas", None, "las correas cuarteadas")], False),
+    ("Saqué foto de las correas de la tres.", [], False),
+])
+def test_dominio_limites_y_evidencia(texto, filas, pendiente):
+    resultado = extraer_parte(texto, definicion_planta())
+    assert [(f.tag, f.variable, f.valor, f.observacion) for f in resultado.filas] == filas
+    assert resultado.pendiente is pendiente
+
+
+@pytest.mark.parametrize(("primera", "variable_primera", "segunda", "lectura"), [
+    ("hace ruido en el motor", "ruido", "las correas flojas", ("estado_correas", None, None)),
+    ("hace ruido en el motor", "ruido", "las correas rotas", ("estado_correas", None, None)),
+    ("hace ruido en el motor", "ruido", "las correas en buen estado", ("estado_correas", None, None)),
+    ("hace ruido en el motor", "ruido", "visor de aceite bajo", ("nivel_aceite_visor", None, None)),
+    ("visor de aceite bajo", "nivel_aceite_visor", "motor a 65 grados", ("temperatura_motor_ir", 65, "degC")),
+    ("visor de aceite bajo", "nivel_aceite_visor", "las correas rotas", ("estado_correas", None, None)),
+    ("visor de aceite bajo", "nivel_aceite_visor", "gotea por la empaquetadura", ("goteo_empaquetadura", None, None)),
+])
+def test_auditoria_separa_observaciones_nominales_coordinadas(primera, variable_primera, segunda, lectura):
+    resultado = extraer_parte(f"La uno {primera} y {segunda}.", definicion_planta())
+    variable, valor, unidad = lectura
+    assert not resultado.pendiente
+    assert [(f.tag, f.variable, f.valor, f.unidad, f.observacion) for f in resultado.filas] == [
+        ("B-101", variable_primera, None, None, primera),
+        ("B-101", variable, valor, unidad, segunda if valor is None else None),
+    ]
+
+
+@pytest.mark.parametrize("observacion", [
+    "hace ruido en el motor, el rodamiento y las correas",
+    "hace ruido en las correas deshilachadas",
+    "hace ruido bajo el motor",
+])
+def test_auditoria_conserva_el_complemento_de_ruido(observacion):
+    resultado = extraer_parte(f"La uno {observacion}.", definicion_planta())
+    assert not resultado.pendiente
+    fila, = resultado.filas
+    assert (fila.tag, fila.variable, fila.observacion) == ("B-101", "ruido", observacion)
+
+
+@pytest.mark.parametrize("fragmento", [
+    "hace ruido bajo el motor a 65 grados",
+    "visor de aceite bajo el motor a 65 grados",
+])
+def test_auditoria_bajo_preposicional_no_separa_una_medicion(fragmento):
+    resultado = extraer_parte(f"La uno {fragmento}.", definicion_planta())
+    assert not resultado.filas
+    assert resultado.segmentos_no_interpretados == [{"texto": fragmento, "motivo": "lectura_no_resuelta"}]
+
+
+@pytest.mark.parametrize("fragmento", ["las correas", "tiene las correas", "la temperatura"])
+def test_lectura_incompleta_conserva_evidencia_junto_a_medicion(fragmento):
+    resultado = extraer_parte(f"La uno ciento doce y medio kilos de descarga y {fragmento}.", definicion_planta())
+    assert [(f.variable, f.valor, f.unidad) for f in resultado.filas] == [
+        ("presion_descarga_local", 112.5, "kg/cm2"),
+    ]
+    assert resultado.segmentos_no_interpretados == [{"texto": fragmento, "motivo": "lectura_no_resuelta"}]
+
+
+def test_lista_larga_de_referencias_conserva_una_observacion():
+    observacion = "hace ruido en el motor" + ", el rodamiento" * 1300 + " y las correas"
+    resultado = extraer_parte(f"La dos {observacion}.", definicion_planta())
+    assert not resultado.pendiente
+    fila, = resultado.filas
+    assert (fila.tag, fila.variable, fila.observacion) == ("B-102", "ruido", observacion)
+
+
+def test_medicion_con_variable_antepuesta_y_componente_incompleto():
+    resultado = extraer_parte("La uno motor 65 grados el rodamiento.", definicion_planta())
+    assert [(f.variable, f.valor) for f in resultado.filas] == [("temperatura_motor_ir", 65)]
+    assert resultado.segmentos_no_interpretados == [{"texto": "el rodamiento", "motivo": "lectura_no_resuelta"}]
+
+
+def test_estado_abierto_con_equipo_ambiguo_requiere_aclaracion_y_confirmacion(tmp_path):
+    notas, _, outbox, partes, worker = preparar(tmp_path)
+    nota = crear_nota()
+    transcribir_nota(notas, nota, "La uno 112 kilos de descarga. La bomba las correas deshilachadas.")
+    assert worker.procesar_siguiente()
+    turno = partes.obtener(nota.id)
+    assert turno.estado == "aclaracion_pendiente"
+    assert [(f.tag, f.valor) for f in turno.filas] == [("B-101", 112)]
+    assert mensaje(outbox).ts == nota.ts
+    procesar(partes, worker, respuesta(turno, "La dos"))
+    borrador = partes.obtener(nota.id)
+    assert borrador.estado == "borrador_pendiente"
+    assert [(f.tag, f.variable, f.valor, f.observacion) for f in borrador.filas] == [
+        ("B-101", "presion_descarga_local", 112, None),
+        ("B-102", "estado_correas", None, "las correas deshilachadas"),
+    ]
+    _, _, _, partes, worker = preparar(tmp_path)
+    procesar(partes, worker, respuesta(borrador, "Confirmo", identificador="PARTE-FINAL"))
+    confirmado = partes.obtener(nota.id)
+    assert confirmado.estado == "confirmado" and confirmado.filas == borrador.filas
 
 
 @pytest.mark.parametrize("componente", ["motor", "rodamiento"])

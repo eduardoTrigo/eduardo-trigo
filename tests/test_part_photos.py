@@ -378,6 +378,25 @@ def test_lectura_posterior_a_foto_no_identifica_objetivo_fotografico(tmp_path, c
     assert foto["objetivo_pendiente"] is None
 
 
+@pytest.mark.parametrize(("objetivo", "asociacion"), [
+    ("de la dos", "nota"),
+    ("del manómetro de descarga de la dos", "fila"),
+])
+@pytest.mark.parametrize("separador", [", ", " y ", " "])
+def test_estado_abierto_despues_de_foto_no_define_su_objetivo(tmp_path, objetivo, separador, asociacion):
+    texto = f"La dos 1640 psi de descarga y saqué foto {objetivo}{separador}las correas cuarteadas."
+    nota, _, _, partes, _ = iniciar(tmp_path, texto, [FOTO], None)
+    parte = partes.obtener(nota.id)
+    assert parte.estado == "borrador_pendiente"
+    assert [(f.variable, f.observacion) for f in parte.filas] == [
+        ("presion_descarga_local", None), ("estado_correas", "las correas cuarteadas"),
+    ]
+    foto, = parte.contexto["fotos"]
+    assert foto["estado_asociacion"] == asociacion
+    assert foto["variable"] == ("presion_descarga_local" if asociacion == "fila" else None)
+    assert foto["objetivo_pendiente"] is None
+
+
 @pytest.mark.parametrize(("referencia", "asociable"), [
     ("del manómetro de descarga cerca de la dos", False),
     ("del manómetro de descarga de la dos junto a la tres", True),
