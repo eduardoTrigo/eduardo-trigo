@@ -171,6 +171,84 @@ def test_estado_abierto_con_equipo_ambiguo_requiere_aclaracion_y_confirmacion(tm
     assert confirmado.estado == "confirmado" and confirmado.filas == borrador.filas
 
 
+@pytest.mark.parametrize(("componente", "variable"), [
+    ("rodamiento", "temperatura_rodamiento_ir"), ("motor", "temperatura_motor_ir"),
+])
+@pytest.mark.parametrize(("lectura", "valor"), [
+    ("tiene 65 grados", 65),
+    ("tiene sesenta y cinco grados", 65),
+    ("tenía 59 grados Celsius", 59),
+    ("da 65 grados", 65),
+    ("daba sesenta y dos grados", 62),
+    ("registra 65 grados", 65),
+    ("registró 64,5 °C", 64.5),
+    ("alcanza sesenta y cuatro grados", 64),
+    ("alcanzó 63 grados", 63),
+    ("presenta 61 grados", 61),
+    ("quedó en 60 grados", 60),
+    ("quedaba a menos cinco grados", -5),
+])
+def test_p2_verbo_termico_separa_medicion_y_ruido(componente, variable, lectura, valor):
+    resultado = extraer_parte(f"La uno hace ruido en el motor y el {componente} {lectura}.", definicion_planta())
+    assert not resultado.pendiente
+    assert [(f.tag, f.variable, f.valor, f.unidad, f.observacion) for f in resultado.filas] == [
+        ("B-101", "ruido", None, None, "hace ruido en el motor"),
+        ("B-101", variable, valor, "degC", None),
+    ]
+
+
+@pytest.mark.parametrize("componente", ["motor", "rodamiento"])
+@pytest.mark.parametrize("lectura", [
+    "tiene aproximadamente 65 grados",
+    "no tiene sesenta y cinco grados",
+    "registra más o menos 65 grados",
+    "da entre sesenta y sesenta y cinco grados",
+])
+def test_p2_verbo_termico_incierto_conserva_ruido(componente, lectura):
+    clausula = f"el {componente} {lectura}"
+    resultado = extraer_parte(f"La uno hace ruido en el motor y {clausula}.", definicion_planta())
+    fila, = resultado.filas
+    assert (fila.tag, fila.variable, fila.observacion) == ("B-101", "ruido", "hace ruido en el motor")
+    assert resultado.no_interpretada and not resultado.dudas
+    assert resultado.segmentos_no_interpretados == [
+        {"texto": normalizar_texto(clausula), "motivo": "lectura_no_resuelta"},
+    ]
+
+
+@pytest.mark.parametrize(("clausula", "variable"), [
+    ("el motor tiene 65", "temperatura_motor_ir"),
+    ("el rodamiento registra sesenta y cinco", "temperatura_rodamiento_ir"),
+])
+def test_p2_verbo_termico_sin_unidad_conserva_ruido_y_pregunta(clausula, variable):
+    resultado = extraer_parte(f"La uno hace ruido en el motor y {clausula}.", definicion_planta())
+    fila, = resultado.filas
+    assert (fila.tag, fila.variable, fila.observacion) == ("B-101", "ruido", "hace ruido en el motor")
+    assert not resultado.no_interpretada
+    assert resultado.dudas == [
+        {"tipo": "unidad", "tag": "B-101", "variable": variable, "valor": 65, "unidad": None, "clausula": clausula},
+    ]
+
+
+@pytest.mark.parametrize("complemento", ["el rodamiento", "el rodamiento tiene juego", "el rodamiento presenta juego"])
+def test_p2_verbo_termico_requiere_magnitud_para_cortar(complemento):
+    observacion = f"hace ruido en el motor y {complemento}"
+    resultado = extraer_parte(f"La uno {observacion}.", definicion_planta())
+    assert not resultado.pendiente
+    fila, = resultado.filas
+    assert (fila.tag, fila.variable, fila.observacion) == ("B-101", "ruido", observacion)
+
+
+@pytest.mark.parametrize("clausula", [
+    "el motor tiene 2 tornillos",
+    "el rodamiento presenta dos arandelas",
+    "hace ruido en el motor y el rodamiento tiene dos tornillos",
+])
+def test_p2_verbo_termico_no_trata_objetos_como_magnitudes(clausula):
+    resultado = extraer_parte(f"La uno {clausula}.", definicion_planta())
+    assert not resultado.filas and not resultado.dudas
+    assert resultado.segmentos_no_interpretados == [{"texto": clausula, "motivo": "lectura_no_resuelta"}]
+
+
 @pytest.mark.parametrize("componente", ["motor", "rodamiento"])
 @pytest.mark.parametrize(("separador", "articulo", "lectura"), [
     (" y ", "el ", "a 65 grados"),

@@ -83,7 +83,8 @@ _CUANTITATIVAS = (
     ("nivel", "tanque", "nivel", {"m"}),
     ("caudal", "caudalimetro", "caudal", {"m3/d"}),
 )
-_COMPONENTES_TERMICOS = "(?:" + "|".join(n for v, _, n, _ in _CUANTITATIVAS if v.startswith("temperatura_")) + r")\b"
+_NOMBRES_TERMICOS = tuple(n for v, _, n, _ in _CUANTITATIVAS if v.startswith("temperatura_"))
+_COMPONENTES_TERMICOS = "(?:" + "|".join(_NOMBRES_TERMICOS) + r")\b"
 _VARIABLE_MEDIDA = "(?:" + "|".join(n for _, _, n, _ in _CUANTITATIVAS) + r")\b"
 _PATRONES_MEDIDA = {n: re.compile(rf"\b{n}\b") for _, _, n, _ in _CUANTITATIVAS}
 _PATRONES_MEDIDA["nivel"] = re.compile(r"\b(?:nivel|m|metros?)\b")
@@ -119,13 +120,18 @@ _INDICIO_CUALITATIVO = re.compile(
     "|".join(p for v, p in _CUALITATIVAS if v != "goteo_empaquetadura") + "|" + _GOTEO.pattern
 )
 _CABECERA_MEDIDA = re.compile(rf"{_ARTICULO}(?:(?:temperatura|presion)(?:\s+del?)?\s+)?"
-                            rf"(?:{_VARIABLE_MEDIDA})")
+                            rf"(?P<nombre>{_VARIABLE_MEDIDA})")
 _CABECERA_GENERICA = re.compile(rf"{_ARTICULO}(?:temperatura|presion)\b")
 _TEMAS_TERMICOS = re.compile(rf"{_ARTICULO}{_COMPONENTES_TERMICOS}"
                            rf"(?:\s+{_CONECTOR}\s+{_ARTICULO}{_COMPONENTES_TERMICOS})?")
 _MARCA_MEDIDA = re.compile(rf"\s+(?:(?:a|en|no|entre|{_DUDA})\b|"
                           rf"(?:esta|estaba|midio|mide|me\s+dio|se\s+midio|medio|marca|marco|indico|indica|dio)\b"
                           rf"|(?:menos\s+)?{_NUMERAL})")
+_VERBO_MAGNITUD_TERMICA = re.compile(
+    r"\s+(?:no\s+)?(?:tiene|tenia|da|daba|registra|registro|alcanza|alcanzo|presenta|quedo|quedaba)\b"
+    rf"(?:\s+(?:a|en|entre|{_DUDA})\b)*\s*"
+)
+_FIN_MAGNITUD_TERMICA = re.compile(rf"\s*(?:$|,|{_CONECTOR}\b)")
 _INICIO_OBSERVACION = re.compile(
     rf"(?:no\s+)?(?:(?:(?:hace|hay|tiene|se\s+escucha)\s+(?:un\s+)?)?{_RUIDO}|{_VIBRACION}"
     rf"|{_ESTADO_EQUIPO}|(?:sigue\s+)?{_GOTEO.pattern}|(?:tiene|presenta)\s+{_TEMA_CUALITATIVO.pattern})"
@@ -306,6 +312,10 @@ def _fila(clausula, equipo, sensores, candidatos=()):
 
     variable, _, nombre, permitidas = candidatas[0]
     numero = numeros[0]
+    if nombre in _NOMBRES_TERMICOS and (cabecera := _CABECERA_MEDIDA.match(clausula)):
+        verbo = _VERBO_MAGNITUD_TERMICA.match(clausula, cabecera.end())
+        if verbo and not _magnitud_termica(clausula, verbo.end()):
+            return None, True
     if re.search(r"\bmenos\b", clausula[:numero.start()] + " " + clausula[numero.end():]):
         return None, True
     dicho = numero.group()
@@ -408,6 +418,16 @@ def _termina_en_medicion(texto, numero, fin):
     )
 
 
+def _magnitud_termica(texto, inicio):
+    numero = _NUMEROS.match(texto, inicio)
+    if numero is None:
+        return False
+    # Una cantidad sin unidad al final de la cláusula queda para aclaración.
+    unidad = _UNIDAD.match(texto, _ESPACIOS.match(texto, numero.end()).end())
+    return bool((unidad and _UNIDADES[unidad.group()] == "degC")
+                or _FIN_MAGNITUD_TERMICA.match(texto, numero.end()))
+
+
 def _inicio_lectura(texto, posicion, cantidades=None):
     """Clasifica un comienzo posible. El contexto decide si constituye un corte."""
     posicion = _PREFIJO_LECTURA.match(texto, posicion).end()
@@ -422,6 +442,8 @@ def _inicio_lectura(texto, posicion, cantidades=None):
     if cabecera:
         termicos = _TEMAS_TERMICOS.match(texto, posicion)
         fin = termicos.end() if termicos else cabecera.end()
+        if cabecera["nombre"] in _NOMBRES_TERMICOS and (verbo := _VERBO_MAGNITUD_TERMICA.match(texto, fin)):
+            return "medicion" if _magnitud_termica(texto, verbo.end()) else "tema"
         return "medicion" if _MARCA_MEDIDA.match(texto, fin) else "tema"
     if _CABECERA_GENERICA.match(texto, posicion):
         return "tema"

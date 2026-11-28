@@ -11,6 +11,7 @@ from planta_contrato import FilaParte
 
 from sistema.part_context import ClientePlanta, MAX_BYTES_FOTO_B1
 from sistema.execution_budget import ConsumoEjecucion, ControlEjecucion, PresupuestoEjecucion
+from sistema.part_extraction import extraer_parte
 from sistema.part_memory_store import AlmacenMemoriaLocal
 from sistema.part_photos import capturar_fotos, reconsiderar_fotos
 from sistema.part_worker import WorkerPartes
@@ -375,6 +376,28 @@ def test_lectura_posterior_a_foto_no_identifica_objetivo_fotografico(tmp_path, c
     foto, = parte.contexto["fotos"]
     assert foto["estado_asociacion"] == ("fila" if variable else "nota")
     assert (foto["tag"], foto["variable"]) == ("B-102" if variable else None, variable)
+    assert foto["objetivo_pendiente"] is None
+
+
+@pytest.mark.parametrize(("complemento", "temperatura", "objetivo"), [
+    ("de la dos y el rodamiento tiene 65 grados", "temperatura_rodamiento_ir", ("nota", None, None)),
+    ("de la empaquetadura de la dos, el motor registra sesenta y cinco grados", "temperatura_motor_ir",
+     ("fila", "B-102", "goteo_empaquetadura")),
+])
+def test_p2_verbo_termico_mantiene_limite_del_objetivo_fotografico(complemento, temperatura, objetivo):
+    texto = f"La dos gotea por la empaquetadura y saqué foto {complemento}."
+    catalogo = definicion_planta()
+    resultado = extraer_parte(texto, catalogo)
+    assert not resultado.pendiente
+    assert [(f.tag, f.variable, f.valor, f.unidad) for f in resultado.filas] == [
+        ("B-102", "goteo_empaquetadura", None, None), ("B-102", temperatura, 65, "degC"),
+    ]
+    nota = crear_nota().model_copy(update={"fotos": [FOTO]})
+    control = ControlEjecucion(nota.id, "prueba", PresupuestoEjecucion(), ConsumoEjecucion(),
+                               inicio=time.monotonic(), reloj=time.monotonic, cancelada=lambda: False)
+    fotos, _ = capturar_fotos(nota, texto, catalogo, resultado.filas, None, control, None)
+    foto, = fotos
+    assert (foto["estado_asociacion"], foto["tag"], foto["variable"]) == objetivo
     assert foto["objetivo_pendiente"] is None
 
 

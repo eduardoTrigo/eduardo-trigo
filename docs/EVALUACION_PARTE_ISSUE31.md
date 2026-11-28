@@ -238,3 +238,9 @@ Pasaron los 45 casos nuevos dentro de la suite habitual con el corpus local. La 
 Se reprodujeron los siete ejemplos de la auditoría. Una conjunción delimita el estado nominal independiente y conserva las listas de componentes que describen el ruido. «Visor de aceite bajo» permite separar la lectura coordinada siguiente. El uso preposicional de «bajo» conserva el complemento.
 
 Antes del ajuste fallaron los siete ejemplos y pasaron los cinco controles negativos. Después pasaron las 215 pruebas focalizadas y, en una sola corrida de la suite habitual con el corpus local y SQLite temporal en el disco local, 861 pruebas aprobaron y 23 se omitieron. La prueba de plazo del runtime aprobó en esa corrida y también en la ejecución manual informada por el usuario, que duró 1,03 s.
+
+#### Verbos que introducen temperaturas
+
+En `dbc07b1`, «hace ruido en el motor y el rodamiento tiene 65 grados» dejaba las dos lecturas en una cláusula sin resolver. El criterio compartido por extracción y fotos reconoce «tiene», «da», «registra» y sus variantes cuando el verbo introduce una magnitud térmica. Las mediciones negadas o aproximadas conservan la observación clara y el fragmento para revisión. Una magnitud sin unidad conserva la pregunta de aclaración. Las menciones de juego y los conteos de objetos carecen de indicios térmicos suficientes para este corte. [Observación del PR #32](https://github.com/eduardoTrigo/eduardo-trigo-Novit2026/pull/32#discussion_r4728423919)
+
+En el código anterior fallaron 36 de los 42 casos nuevos. Con la corrección aprobaron las 259 pruebas focalizadas. La única corrida de la suite habitual con el corpus local obtuvo 903 aprobadas, 23 omitidas y cero fallos. `git diff --check` pasó.
