@@ -15,13 +15,18 @@ from pydantic import Field, FiniteFloat, StringConstraints, field_validator
 from sistema.plant_tool_models import Codigo, ErrorTool, Estricto, Sha256
 from sistema.postgres import ConfiguracionPostgres, ErrorConexionPostgres, conectar_postgres
 from sistema.rag_corpus import Aplicabilidad
-from sistema.rag_embeddings import ModeloEmbedding
+from sistema.rag_embeddings import (
+    ErrorEmbedding, ModeloEmbedding, PresupuestoEmbeddings, ProveedorEmbedding, TiempoEmbeddingAgotado,
+    generar_vectores,
+)
 
 
 MAX_RESULTADOS = 20
 MAX_CANDIDATOS = 100
 MAX_TEXTO = 3000
 TIMEOUT_SQL_MS = 2500
+K_RRF = 60
+PRESUPUESTO_CONSULTA = PresupuestoEmbeddings(lote=1, lote_s=8, total_s=8)
 _CORPUS_ID = re.compile(r"[0-9a-f]{64}")
 _CODIGOS = re.compile(r"(?<![\w-])(?:[a-z0-9]+(?:-[a-z0-9]+)+|f(?:0[1-9]|10))(?![\w-])", re.I | re.ASCII)
 _CITAS = re.compile(r"\b([a-z0-9]+(?:-[a-z0-9]+)+)\s*§\s*((?:[a-z]|[0-9]+)(?:\.[0-9]+)*)(?!\w|\.[0-9])",
@@ -34,6 +39,9 @@ _ALIAS = (
 )
 TipoDocumento = Literal["manual_fabricante", "manual_operadora", "contrato", "historial"]
 DocumentoId = Codigo | Literal["historial"]
+ModoBusqueda = Literal["textual", "semantica", "hibrida"]
+ModoRecuperacion = Literal["textual_postgresql", "semantica_pgvector", "hibrida_rrf"]
+MotivoFallback = Literal["espacio_no_disponible", "embedding_no_disponible", "tiempo_embedding_agotado"]
 
 
 class FiltrosManuales(Estricto):
@@ -57,6 +65,8 @@ class ConsultaManuales(Estricto):
     consulta: Annotated[str, Field(min_length=1, max_length=400)]
     filtros: FiltrosManuales = Field(default_factory=FiltrosManuales)
     top_k: Annotated[int, Field(ge=1, le=MAX_RESULTADOS)] = 5
+    modo: ModoBusqueda = "textual"
+    fallback_textual: bool = False
 
     @field_validator("consulta")
     @classmethod
@@ -84,9 +94,10 @@ class ResultadoManual(Estricto):
 
 
 class ResultadoManuales(Estricto):
-    modo: Literal["textual_postgresql"]
+    modo: ModoRecuperacion
     corpus: Sha256
     resultados: Annotated[list[ResultadoManual], Field(max_length=MAX_RESULTADOS)]
+    motivo_fallback: MotivoFallback | None = None
 
 
 class BuscadorDocumental(Protocol):
@@ -94,11 +105,9 @@ class BuscadorDocumental(Protocol):
 
 
 class BuscadorSemantico(Protocol):
-    """Futuro adaptador de citas basado en un espacio operativo validado."""
+    """Recuperación explícita a partir de un espacio de prueba validado."""
 
-    @property
-    def modelo(self) -> ModeloEmbedding: ...
-    def buscar(self, consulta: ConsultaManuales) -> list[str]: ...
+    def buscar_experimental(self, consulta: ConsultaManuales) -> ResultadoManuales: ...
 
 
 _FILAS = """
@@ -106,6 +115,23 @@ _FILAS = """
     c.metadatos#>>'{seccion,numero}', c.metadatos->>'titulo', c.id,
     (c.metadatos->>'pagina')::int, left(c.texto, %(max_texto)s), length(c.texto) > %(max_texto)s,
     (c.metadatos->>'vigente')::boolean, d.metadatos->>'revision', c.metadatos->'aplicabilidad'
+"""
+
+_FILTROS_OPERATIVOS = """
+    AND c.metadatos#>>'{aplicabilidad,estado}' <> 'no_aplicable'
+    AND (%(aplicabilidad)s::text IS NULL OR c.metadatos#>>'{aplicabilidad,estado}' = %(aplicabilidad)s)
+    AND (%(vigencia)s = 'todas'
+         OR (%(vigencia)s = 'operativa' AND (d.metadatos->>'vigente')::boolean IS DISTINCT FROM false)
+         OR (%(vigencia)s = 'vigente' AND (d.metadatos->>'vigente')::boolean)
+         OR (%(vigencia)s = 'obsoleta' AND NOT (d.metadatos->>'vigente')::boolean))
+    AND (%(tipo_documento)s::text IS NULL OR d.metadatos->>'tipo' = %(tipo_documento)s)
+    AND (%(documento)s::text IS NULL OR c.documento_id = %(documento)s)
+    AND (%(fabricante)s::text IS NULL OR lower(d.metadatos->>'fabricante') = lower(%(fabricante)s))
+    AND (%(modelo)s::text IS NULL OR c.metadatos->'modelos' ? %(modelo)s)
+    AND (%(equipo)s::text IS NULL OR c.metadatos->'equipos' ? %(equipo)s
+         OR c.metadatos#>>'{orden,equipo}' = %(equipo)s
+         OR (d.metadatos->>'tipo' IN ('manual_operadora', 'contrato')
+             AND jsonb_array_length(d.metadatos->'equipos') = 0))
 """
 
 _FTS_BASE = f"""
@@ -160,20 +186,7 @@ WITH codigos_falla AS MATERIALIZED (
     WHERE c.corpus_id = %(corpus)s
       AND (c.texto_busqueda @@ q OR lower(c.id) = ANY(%(citas)s)
            OR lower(c.documento_id) = ANY(%(codigos_min)s) OR c.id IN (SELECT id FROM codigos_falla))
-      AND c.metadatos#>>'{{aplicabilidad,estado}}' <> 'no_aplicable'
-      AND (%(aplicabilidad)s::text IS NULL OR c.metadatos#>>'{{aplicabilidad,estado}}' = %(aplicabilidad)s)
-      AND (%(vigencia)s = 'todas'
-           OR (%(vigencia)s = 'operativa' AND (d.metadatos->>'vigente')::boolean IS DISTINCT FROM false)
-           OR (%(vigencia)s = 'vigente' AND (d.metadatos->>'vigente')::boolean)
-           OR (%(vigencia)s = 'obsoleta' AND NOT (d.metadatos->>'vigente')::boolean))
-      AND (%(tipo_documento)s::text IS NULL OR d.metadatos->>'tipo' = %(tipo_documento)s)
-      AND (%(documento)s::text IS NULL OR c.documento_id = %(documento)s)
-      AND (%(fabricante)s::text IS NULL OR lower(d.metadatos->>'fabricante') = lower(%(fabricante)s))
-      AND (%(modelo)s::text IS NULL OR c.metadatos->'modelos' ? %(modelo)s)
-      AND (%(equipo)s::text IS NULL OR c.metadatos->'equipos' ? %(equipo)s
-           OR c.metadatos#>>'{{orden,equipo}}' = %(equipo)s
-           OR (d.metadatos->>'tipo' IN ('manual_operadora', 'contrato')
-               AND jsonb_array_length(d.metadatos->'equipos') = 0))
+    {_FILTROS_OPERATIVOS}
     ORDER BY puntaje DESC, c.id COLLATE "C" LIMIT %(candidatos)s
 )
 SELECT {_FILAS}, ca.puntaje::double precision
@@ -183,10 +196,20 @@ JOIN rag.documento d ON (d.corpus_id, d.id) = (c.corpus_id, c.documento_id)
 ORDER BY ca.puntaje DESC, c.id COLLATE "C" LIMIT %(top_k)s
 """
 
+_COSENO = f"""
+SELECT {_FILAS}, 1.0 - (e.vector OPERATOR(public.<=>) %(vector)s::public.vector) AS puntaje
+FROM rag.embedding e
+JOIN rag.chunk c ON (c.corpus_id, c.id) = (e.corpus_id, e.chunk_id)
+JOIN rag.documento d ON (d.corpus_id, d.id) = (c.corpus_id, c.documento_id)
+WHERE c.corpus_id = %(corpus)s AND e.espacio = %(espacio)s AND e.dimensiones = %(dimensiones)s
+{_FILTROS_OPERATIVOS}
+ORDER BY puntaje DESC, c.id COLLATE "C" LIMIT %(top_k)s
+"""
+
 _ESPACIO = """
-SELECT 1
+SELECT c.chunks
 FROM rag.indice i JOIN rag.corpus c ON c.id = i.corpus_id
-WHERE i.corpus_id = %s AND i.espacio = %s AND i.ambito = 'operativo'
+WHERE i.corpus_id = %s AND i.espacio = %s AND i.ambito = %s
   AND i.dimensiones = %s AND i.modelo = %s
   AND c.chunks = (SELECT count(*) FROM rag.embedding e
                   WHERE e.corpus_id = i.corpus_id AND e.espacio = i.espacio
@@ -212,11 +235,13 @@ def _parametros(consulta: ConsultaManuales, corpus: str, n: int) -> dict:
 
 
 class RecuperadorPostgres:
-    def __init__(self, config: ConfiguracionPostgres, corpus: str):
+    def __init__(self, config: ConfiguracionPostgres, corpus: str, *, proveedor: ProveedorEmbedding | None = None):
         if not _CORPUS_ID.fullmatch(corpus):
             raise ErrorTool("configuracion_invalida", "Se requiere un SHA-256 explícito para el corpus RAG")
         self._config = config
         self.corpus = corpus
+        self._proveedor = proveedor
+        self._modelo = proveedor.modelo.model_copy(deep=True) if proveedor is not None else None
 
     @classmethod
     def desde_entorno(cls) -> "RecuperadorPostgres":
@@ -236,7 +261,15 @@ class RecuperadorPostgres:
             yield db
 
     def buscar(self, consulta: ConsultaManuales) -> ResultadoManuales:
-        return self._buscar(consulta, base=False)
+        if consulta.modo == "textual":
+            return self._buscar(consulta, base=False)
+        return self._buscar_con_fallback(consulta, "operativo")
+
+    def buscar_experimental(self, consulta: ConsultaManuales) -> ResultadoManuales:
+        """Entrada explícita de evaluación. La tool usa buscar(), que exige ámbito operativo."""
+        if consulta.modo == "textual":
+            return self._buscar(consulta, base=False)
+        return self._buscar_con_fallback(consulta, "prueba")
 
     def buscar_base(self, consulta: ConsultaManuales) -> ResultadoManuales:
         """Variante FTS sin filtros para el comparador fuera del runtime."""
@@ -262,17 +295,86 @@ class RecuperadorPostgres:
                 raise _error_postgres(error) from None
 
     def verificar_espacio_semantico(self, modelo: ModeloEmbedding) -> None:
-        """Valida elegibilidad sin ejecutar búsqueda vectorial ni generar embeddings."""
-        disponible = None
-        if modelo.ambito == "operativo":
-            try:
-                with self._lectura() as db:
-                    disponible = db.execute(_ESPACIO, (self.corpus, modelo.identidad, modelo.dimensiones,
-                                                       Jsonb(modelo.model_dump(mode="json")))).fetchone()
-            except (psycopg.Error, ErrorConexionPostgres) as error:
-                raise _error_postgres(error) from None
-        if not disponible:
-            raise ErrorTool("espacio_no_disponible", "Se requiere un espacio operativo, completo y compatible")
+        """Valida un espacio operativo sin generar embeddings."""
+        self._verificar_espacio(modelo, "operativo")
+
+    def _verificar_espacio(self, modelo, ambito):
+        if modelo is None or modelo.ambito != ambito:
+            raise _error_espacio(ambito)
+        try:
+            with self._lectura() as db:
+                self._chunks_espacio(db, modelo, ambito)
+        except (psycopg.Error, ErrorConexionPostgres) as error:
+            raise _error_postgres(error) from None
+
+    def _chunks_espacio(self, db, modelo, ambito):
+        fila = db.execute(_ESPACIO, (self.corpus, modelo.identidad, ambito, modelo.dimensiones,
+                                    Jsonb(modelo.model_dump(mode="json")))).fetchone()
+        if fila is None:
+            raise _error_espacio(ambito)
+        return fila[0]
+
+    def _buscar_con_fallback(self, consulta, ambito):
+        try:
+            return self._buscar_vectorial(consulta, ambito)
+        except ErrorTool as error:
+            if not consulta.fallback_textual or error.codigo not in (
+                "espacio_no_disponible", "embedding_no_disponible", "tiempo_embedding_agotado",
+            ):
+                raise
+            return self._buscar(consulta, base=False).model_copy(update={"motivo_fallback": error.codigo})
+
+    def _buscar_vectorial(self, consulta, ambito):
+        modelo = self._modelo
+        self._verificar_espacio(modelo, ambito)
+        try:
+            (vector,) = generar_vectores(
+                self._proveedor, modelo, [consulta.consulta], para_consultas=True, presupuesto=PRESUPUESTO_CONSULTA,
+            )
+        except TiempoEmbeddingAgotado:
+            raise ErrorTool("tiempo_embedding_agotado", "El proveedor de embeddings excedió el plazo") from None
+        except ErrorEmbedding:
+            raise ErrorTool("embedding_no_disponible", "El proveedor de embeddings no completó la consulta") from None
+
+        hibrida = consulta.modo == "hibrida"
+        try:
+            with self._lectura() as db:
+                cantidad = self._chunks_espacio(db, modelo, ambito)
+                parametros = _parametros(consulta, self.corpus, cantidad)
+                parametros.update(espacio=modelo.identidad, vector=json.dumps(vector), dimensiones=modelo.dimensiones)
+                if hibrida:
+                    parametros["top_k"] = MAX_CANDIDATOS
+                vectoriales = db.execute(_COSENO, parametros).fetchall()
+                if hibrida:
+                    textuales = db.execute(_FTS_OPERATIVA, parametros).fetchall()
+                    filas = _fusion_rrf(textuales, vectoriales)[:consulta.top_k]
+                else:
+                    filas = vectoriales
+        except (psycopg.Error, ErrorConexionPostgres) as error:
+            raise _error_postgres(error) from None
+        return ResultadoManuales(
+            modo="hibrida_rrf" if hibrida else "semantica_pgvector", corpus=self.corpus,
+            resultados=[_resultado(fila, pos) for pos, fila in enumerate(filas, 1)],
+        )
+
+
+def _error_espacio(ambito):
+    return ErrorTool("espacio_no_disponible", f"Se requiere un espacio {ambito}, completo y compatible")
+
+
+def _fusion_rrf(textuales, vectoriales):
+    filas = {}
+    puntajes = {}
+    for ranking in (textuales, vectoriales):
+        vistos = set()
+        for posicion, fila in enumerate(ranking, 1):
+            cita = fila[5]  # ID del chunk en _FILAS.
+            if cita not in vistos:
+                vistos.add(cita)
+                filas[cita] = fila
+                puntajes[cita] = puntajes.get(cita, 0.0) + 1 / (K_RRF + posicion)
+    orden = sorted(puntajes, key=lambda cita: (-puntajes[cita], cita))
+    return [(*filas[cita][:-1], puntajes[cita]) for cita in orden]
 
 
 def _error_postgres(error: Exception) -> ErrorTool:

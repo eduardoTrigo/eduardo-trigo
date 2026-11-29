@@ -2,7 +2,37 @@
 
 ## Alcance
 
-El Issue #23 importa el corpus oficial a PostgreSQL 16 y prepara las estructuras para recuperación textual y vectorial. La ejecución es explícita y queda fuera del arranque del agente. RG-1 sigue parcial hasta que exista un índice semántico operativo y se evalúe la recuperación. TM-1 sigue parcial hasta implementar `buscar_manuales`. [Issue #23](https://github.com/eduardoTrigo/eduardo-trigo-Novit2026/issues/23)
+El Issue #23 importa el corpus oficial a PostgreSQL 16. El Issue #35 agrega la ingesta de BGE-M3 para evaluación en un espacio de prueba. La ejecución es explícita y queda fuera del arranque del agente. La habilitación de un índice semántico operativo sigue pendiente de autorización de Novit. [Issue #35](https://github.com/eduardoTrigo/eduardo-trigo-Novit2026/issues/35)
+
+## Diseño del proveedor BGE-M3
+
+El adaptador Ollama usa `POST /api/embed` y envía los textos preparados y las consultas sin prefijos añadidos. La configuración fija CPU, 8192 tokens de contexto y 1024 dimensiones. El motor efectúa la tokenización del artefacto y rechaza entradas excedidas con `truncate=false`. El contrato conserva el conteo previo para proveedores que lo implementan y admite delegar la validación al motor cuando este garantiza el rechazo sin truncamiento. La telemetría `prompt_eval_count` se registra por respuesta cuando está disponible. [API de embeddings](https://docs.ollama.com/api/embed) · [BGE-M3](https://ollama.com/library/bge-m3)
+
+Se exige el digest SHA-256 del manifiesto instalado. La identidad también incorpora la versión de Ollama, el formato, la cuantización y la configuración de inferencia. Se comprueba que la etiqueta local conserve el digest al solicitar vectores. Se validan modelo devuelto, cardinalidad, dimensión, finitud y norma distinta de cero en float32. El cliente ignora proxies del host y requiere un endpoint HTTP local configurado explícitamente.
+
+La indexación usa lotes y plazos finitos propios, separados del plazo de una consulta. El ZIP y las citas conservan sus huellas. Los vectores se generan antes de escribir en PostgreSQL y se insertan en la misma transacción que el espacio. Un índice completo y compatible se reutiliza. La preparación del modelo usa un volumen persistente y la inferencia se ensaya en una red interna, con concurrencia acotada y sin descarga durante el arranque.
+
+### Laboratorio Ollama
+
+Usa una imagen oficial de Ollama fijada por digest y un volumen nuevo dedicado al modelo. Prepara el volumen en un contenedor temporal con salida, sin publicar el servicio. Detén ese contenedor y monta el volumen en una instancia de inferencia que pertenezca solo a la red interna de la prueba. El servidor, el cliente y PostgreSQL comparten esa red. Ejecuta las verificaciones desde el cliente de esa misma red.
+
+```powershell
+$env:OLLAMA_IMAGEN = 'ollama/ollama@sha256:f478761c18fea69b1624e095bce0f8aab06825d09ccabcd0f88828db0df185ce'
+$pesos = (New-Item -ItemType Directory -Force -Path tmp/issue35/modelos).FullName
+docker pull $env:OLLAMA_IMAGEN
+docker run -d --name pia3-i35-ollama-prep --network bridge --cpus 1 --memory 3g -e OLLAMA_NO_CLOUD=1 --mount "type=bind,source=$pesos,target=/root/.ollama" $env:OLLAMA_IMAGEN
+docker exec pia3-i35-ollama-prep ollama pull bge-m3:latest
+docker stop pia3-i35-ollama-prep
+```
+
+En inferencia, usa un contenedor CPU sin puertos publicados, con presupuesto de 1 CPU y 3 GiB, una sola solicitud concurrente y un solo modelo cargado. Define `OLLAMA_NO_CLOUD=1`, `OLLAMA_NUM_PARALLEL=1` y `OLLAMA_MAX_LOADED_MODELS=1`. Obtén el digest completo de `bge-m3:latest` mediante `GET /api/tags` dentro de la red. Ejecuta la ingesta desde un cliente aislado con las credenciales PostgreSQL del rol de aplicación.
+
+```bash
+export PIA3_OLLAMA_URL=http://ollama:11434
+export PIA3_OLLAMA_BGE_M3_DIGEST='<sha256 del modelo instalado>'
+python -m sistema.rag_ingest ingestar --corpus tmp/rag-corpus-local.zip --embeddings-ollama --plazo-lote 120 --plazo-total 3600
+python -m sistema.rag_ingest verificar --id 83cfec46e9d62b88fcf0ee2767f794fa0fd64ce7277ad41e1d0ccfd20991d1a2
+```
 
 ## Procedencia y paquete
 
@@ -46,7 +76,7 @@ Son 6 documentos técnicos, 1 agrupador histórico y 701 chunks. Los textos prep
 
 El Enunciado exige un modelo de la lista cerrada de Novit. El material del Módulo 2.2 explica la técnica y el ejemplo de clase usa `bge-m3` por Ollama. La revisión del material disponible no acreditó su autorización para embeddings del TP. El cliente HTTP del ejemplo permitiría desacoplar la inferencia, con un proceso adicional que consumiría recursos de planta. Una biblioteca de inferencia directa podría evitar ese proceso si el formato de un modelo autorizado la admite. Una vez confirmada la autorización, corresponde fijar artefacto, revisión, licencia, tokenizador, dimensiones, prefijos de documento y consulta, y medir español, memoria, CPU y latencia en planta. [Contrato de embeddings](../src/sistema/rag_embeddings.py)
 
-El proveedor intercambia lotes de hasta 32 elementos. Declara tokenizer, límite, identidad, revisión y configuración compartidos por documentos y consultas. Cada lote recibe un plazo de hasta 15 s dentro de un presupuesto de 120 s. El adaptador debe respetar el plazo durante inferencia. Se validan conteos, dimensiones, finitud y representabilidad en float32. La norma debe admitir distancia coseno. Una carga admite hasta 3.000.000 de componentes. El CLI importa texto e informa por separado los embeddings operativos y de prueba. El proveedor sintético de tres dimensiones existe solo en los tests.
+El proveedor intercambia lotes de hasta 32 elementos. Declara límite, identidad, revisión y configuración compartidos por documentos y consultas. La biblioteca conserva el presupuesto de 15 s por lote y 120 s totales por defecto. La ingesta explícita con Ollama usa 8 entradas por lote, 60 s por lote y 1.800 s totales por defecto. `--lote`, `--plazo-lote` y `--plazo-total` permiten ajustarlos. Las consultas generan un vector con un plazo de 8 s. Una carga admite hasta 3.000.000 de componentes. El CLI informa por separado los embeddings operativos y de prueba. El proveedor sintético de tres dimensiones existe solo en los tests.
 
 La migración 003 crea `rag.corpus`, `rag.documento`, `rag.chunk`, `rag.indice` y `rag.embedding`. El esquema usa claves por corpus, espacio y chunk. Un espacio identifica la configuración completa del modelo, incluidas sus dimensiones y el ámbito operativo o de prueba. La base comprueba la dimensión y norma del vector y las referencias. El GIN indexa `tsvector` con configuración `spanish`. Para 701 chunks se empieza con distancia vectorial exacta. HNSW se evaluará cuando una medición justifique su costo. El rol de aplicación tiene `USAGE` del esquema y `SELECT` e `INSERT` en estas tablas. El migrador administrativo conserva su rol separado. [Migración 003](../infra/postgres/003-rag.sql) · [PostgreSQL 16 e índices de texto](https://www.postgresql.org/docs/16/textsearch-indexes.html) · [pgvector 0.8.7](https://github.com/pgvector/pgvector/blob/v0.8.7/README.md)
 

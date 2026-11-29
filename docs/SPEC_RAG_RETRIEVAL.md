@@ -12,7 +12,7 @@ El ranking se ordena por puntaje descendente y por cita con colación `C` en emp
 
 ## Contrato de la tool
 
-`consulta` admite de 1 a 400 caracteres con letras o números. `top_k` admite enteros de 1 a 20 y vale 5 por defecto. Ambos objetos, argumentos y filtros, usan Pydantic estricto y rechazan campos extra. Los filtros activos se combinan con AND.
+`consulta` admite de 1 a 400 caracteres con letras o números. `top_k` admite enteros de 1 a 20 y vale 5 por defecto. `modo` admite `textual`, `semantica` o `hibrida`. El modo predeterminado es `textual`. El argumento booleano `fallback_textual` vale `false` por defecto. Los argumentos y filtros usan Pydantic estricto y rechazan campos extra. Los filtros activos se combinan con AND.
 
 | Filtro | Comportamiento |
 | --- | --- |
@@ -24,7 +24,7 @@ El ranking se ordena por puntaje descendente y por cita con colación `C` en emp
 
 El historial devuelve la cita `historial OT-…`, el tipo `historial` y valores nulos en página, sección, revisión y vigencia. Las menciones comparativas conservan su aplicabilidad declarada. Las celdas indeterminadas mantienen esa marca y no adquieren confirmación por mencionar un equipo.
 
-La salida contiene `modo: textual_postgresql`, `corpus` y `resultados`. Cada resultado contiene documento, tipo y título, sección, cita, página, texto, revisión, vigencia, aplicabilidad con evidencia cuando existe, puntaje y posición. Se devuelven hasta 3.000 caracteres de texto por resultado y `texto_truncado` indica el recorte. Una búsqueda válida sin coincidencias devuelve una lista vacía. Los límites operativos se consultan en `consultar_equipos`. Las cantidades de referencia se consultan en `consultar_stock`.
+La salida contiene `modo`, `corpus` y `resultados`. El modo efectivo puede ser `textual_postgresql`, `semantica_pgvector` o `hibrida_rrf`. Si se usa fallback, también incluye `motivo_fallback`. Cada resultado contiene documento, tipo y título, sección, cita, página, texto, revisión, vigencia, aplicabilidad con evidencia cuando existe, puntaje y posición. Se devuelven hasta 3.000 caracteres de texto por resultado y `texto_truncado` indica el recorte. Una búsqueda válida sin coincidencias devuelve una lista vacía. Los límites operativos se consultan en `consultar_equipos`. Las cantidades de referencia se consultan en `consultar_stock`.
 
 ## Operación y fallos
 
@@ -47,7 +47,35 @@ La consulta abre una conexión mediante `ConfiguracionPostgres` y `conectar_post
 | `fuente_no_disponible` | Conexión fallida o error transitorio agotado. |
 | `tiempo_agotado` | PostgreSQL canceló la sentencia por plazo. |
 | `error_retrieval` | PostgreSQL rechazó la consulta. |
+| `espacio_no_disponible` | Espacio ausente, incompleto, incompatible o con ámbito distinto del requerido. |
+| `embedding_no_disponible` | El proveedor de embeddings falló o devolvió datos inválidos. |
+| `tiempo_embedding_agotado` | El proveedor superó el plazo de 8 s para una consulta. |
 
 ## Estado semántico
 
-El ejemplo del Módulo 2.2 usa `bge-m3`. La búsqueda en el Enunciado, el Anexo, el módulo y los materiales del curso disponibles no acreditó su autorización para embeddings del TP. El contrato `BuscadorSemantico` y la verificación de espacio operativo permiten comprobar identidad, configuración, dimensiones y cobertura antes de incorporar un adaptador. El SQL textual consulta los documentos y el espacio semántico queda sin uso en la tool. Siguen pendientes el proveedor autorizado, los embeddings reales, la búsqueda por coseno y RRF. [Mini spec de la ingesta](SPEC_RAG_INDEXACION.md) · [Resultados de evaluación](EVALUACION_RAG.md)
+El Issue #35 incorpora búsqueda vectorial exacta por coseno en pgvector y recuperación híbrida por Reciprocal Rank Fusion. Se verifica la identidad, configuración, dimensión, ámbito y cobertura del espacio más el corpus antes de consultar. Las dos ramas del ranking comparten los filtros de metadatos previos al recorte. Las citas y el texto provienen de las filas originales. Se conserva la selección explícita de revisiones históricas dentro de los filtros actuales.
+
+RRF suma `1 / (60 + posición)` por rama y considera hasta 100 candidatos de cada una, con posiciones desde 1. Fusiona por ID de chunk, desempata por ID y aplica el `top_k` al final. La rama FTS conserva los códigos y referencias técnicas. Una rama sin coincidencias aporta cero a la fusión.
+
+`buscar_manuales` conserva FTS como modo predeterminado. El recuperador permite invocar coseno y RRF con un espacio de prueba mediante una selección explícita para evaluación. El consumidor ordinario exige un espacio operativo al solicitar esas variantes. La degradación textual es optativa y devuelve el modo realmente usado. La evaluación ejecuta cada variante sin degradación y conserva los fallos por pregunta. BGE-M3 sigue pendiente de autorización oficial. [Mini spec de la ingesta](SPEC_RAG_INDEXACION.md) · [Resultados de evaluación](EVALUACION_RAG.md)
+
+```python
+import os
+
+from sistema.postgres import ConfiguracionPostgres
+from sistema.rag_ollama import EmbeddingOllama
+from sistema.rag_retrieval import ConsultaManuales, FiltrosManuales, RecuperadorPostgres
+
+buscador = RecuperadorPostgres(
+    ConfiguracionPostgres.desde_entorno(),
+    os.environ["PIA3_RAG_CORPUS_ID"],
+    proveedor=EmbeddingOllama.desde_entorno(),
+)
+consulta = ConsultaManuales(
+    consulta="¿Cómo diagnosticar cavitación por baja succión?",
+    modo="hibrida",
+    filtros=FiltrosManuales(equipo="B-101", documento="TX350-D"),
+)
+resultado = buscador.buscar_experimental(consulta)
+print(resultado.modo, [fila.cita for fila in resultado.resultados])
+```

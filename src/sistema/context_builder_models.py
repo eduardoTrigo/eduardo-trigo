@@ -10,7 +10,7 @@ from sistema.plant_tool_models import (
     Codigo, Equipo, HistorialSensores, ListaMateriales, Material, Orden, Pagina, PaginaReferencia,
     Sha256, ShaGit, Stock, Tarea, Unidad, Variable,
 )
-from sistema.rag_retrieval import ResultadoManual, ResultadoManuales
+from sistema.rag_retrieval import ModoRecuperacion, ResultadoManual, ResultadoManuales
 
 
 class ContratoContexto(BaseModel):
@@ -176,7 +176,7 @@ class DocumentoContexto(ContratoContexto):
     fuente: Literal["buscar_manuales"] = "buscar_manuales"
     obtenida_en: AwareDatetime
     corpus: Sha256
-    modo: Literal["textual_postgresql"]
+    modo: ModoRecuperacion
     resultado: ResultadoManual
 
 

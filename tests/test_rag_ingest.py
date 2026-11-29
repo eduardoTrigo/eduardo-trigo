@@ -17,7 +17,9 @@ from sistema.rag_corpus import (
     leer_corpus,
     preparar_corpus,
 )
-from sistema.rag_embeddings import ErrorEmbedding, ModeloEmbedding, generar_vectores
+from sistema.rag_embeddings import ErrorEmbedding, ModeloEmbedding, TiempoEmbeddingAgotado, generar_vectores
+from sistema.plant_tool_models import ErrorTool
+from sistema.rag_retrieval import ConsultaManuales, RecuperadorPostgres
 from sistema.rag_store import consultar_estado, ingestar
 
 
@@ -260,3 +262,38 @@ def test_permisos_y_dimension_en_postgres(postgres_rag, indice_prueba):
                 VALUES (%s, %s, %s, 3, '[1,2]'::vector)
                 """, (corpus.identidad, proveedor.modelo.identidad, corpus.chunks[0].id),
             )
+
+
+def test_coseno_y_rrf_aplican_filtros_antes_del_recorte(postgres_rag, corpus_oficial, monkeypatch):
+    corpus = preparar_corpus(corpus_oficial)
+    corpus = replace(corpus, manifiesto=corpus.manifiesto.model_copy(update={"sha_simulador": "d" * 40}))
+    proveedor = ProveedorPrueba()
+    cercania = {
+        "TX350-C §3.2": [1, 0, 0], "TX350-D §3.3": [1, 0, 0],
+        "TX350-D §3.2": [8, 0.8, 0], "TX350-D §A.1": [1, 0.5, 0],
+    }
+    por_texto = {c.texto_embedding: cercania[c.id] for c in corpus.chunks if c.id in cercania}
+    monkeypatch.setattr(proveedor, "documentos",
+                        lambda textos, **_: [por_texto.get(t, [0, 1, 0]) for t in textos])
+    monkeypatch.setattr(proveedor, "consultas", lambda textos, **_: [[1, 0, 0]])
+    ingestar(postgres_rag, corpus, proveedor=proveedor, modelo=proveedor.modelo)
+    buscador = RecuperadorPostgres(postgres_rag, corpus.identidad, proveedor=proveedor)
+    consulta = ConsultaManuales(consulta="TX350-D §3.2 aceite", top_k=1, modo="semantica")
+    resultado = buscador.buscar_experimental(consulta)
+    assert resultado.modo == "semantica_pgvector"
+    assert [fila.cita for fila in resultado.resultados] == ["TX350-D §3.2"]
+    assert resultado.resultados[0].puntaje == pytest.approx(0.995037, abs=1e-6)
+    hibrida = buscador.buscar_experimental(consulta.model_copy(update={"modo": "hibrida"}))
+    assert hibrida.modo == "hibrida_rrf" and hibrida.resultados[0].cita == "TX350-D §3.2"
+    with pytest.raises(ErrorTool) as error:
+        buscador.buscar(consulta)
+    assert error.value.codigo == "espacio_no_disponible"
+
+    def vencido(*args, **kwargs):
+        raise TiempoEmbeddingAgotado("detalle interno")
+
+    monkeypatch.setattr(proveedor, "consultas", vencido)
+    con_fallback = buscador.buscar_experimental(consulta.model_copy(update={"fallback_textual": True}))
+    assert con_fallback.modo == "textual_postgresql"
+    assert con_fallback.motivo_fallback == "tiempo_embedding_agotado"
+    assert [fila.cita for fila in con_fallback.resultados] == ["TX350-D §3.2"]

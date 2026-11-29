@@ -82,3 +82,9 @@ Este registro conserva el motivo y el estado de cada decisión. El seguimiento d
 - **Estado** · Implementado en el Issue #33. El monitor comprueba la apertura de un túnel TCP por el proxy de planta y guarda el resultado con vigencia limitada.
 - **Justificación** · El contrato documenta el proxy como ruta de salida. La API de control queda reservada al simulador y al ensayo aislado. El sondeo corre fuera del MQTT y de los workers de planta. [Contrato](https://github.com/NovitSoftware/academia2026-tp/blob/d361e2d/docs/contrato.md)
 - **Alcance** · El destino es configurable. El conteo considera únicamente fuentes de transferencias externas y hoy suma el conjunto vacío. E2 requiere una transferencia externa real para comprobar acumulación y recuperación. [Continuidad operativa](SPEC_CONTINUIDAD_OPERATIVA.md)
+
+## DT-13 · Evaluar recuperación vectorial e híbrida en un espacio de prueba
+
+- **Estado** · El Issue #35 agrega BGE-M3 por Ollama, coseno exacto y RRF. La tool conserva FTS por defecto y la autorización del modelo en Novit sigue pendiente.
+- **Justificación** · La identidad incluye el digest y la configuración efectiva. Ollama aplica el tokenizador del artefacto con `truncate=false`. La indexación explícita acepta plazos propios y no abre transacciones de escritura durante la inferencia.
+- **Alcance** · El modelo se prepara aparte. La inferencia de prueba usa CPU en una red interna y el ranking vectorial comparte filtros y citas con FTS. [Ingesta](SPEC_RAG_INDEXACION.md) · [Recuperación](SPEC_RAG_RETRIEVAL.md)

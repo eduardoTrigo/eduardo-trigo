@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import logging
 import re
 import sys
 from pathlib import Path
@@ -11,6 +12,8 @@ import psycopg
 
 from sistema.postgres import ConfiguracionPostgres, ErrorConexionPostgres
 from sistema.rag_corpus import MAX_ARCHIVO, ErrorCorpus, leer_corpus, preparar_corpus
+from sistema.rag_embeddings import ErrorEmbedding, PresupuestoEmbeddings
+from sistema.rag_ollama import EmbeddingOllama
 from sistema.rag_store import consultar_estado, ingestar
 
 
@@ -25,6 +28,10 @@ def main() -> int:
     comandos = parser.add_subparsers(dest="comando", required=True)
     carga = comandos.add_parser("ingestar", help="Importar una versión documental")
     carga.add_argument("--corpus", required=True, help="Paquete ZIP o - para leer stdin")
+    carga.add_argument("--embeddings-ollama", action="store_true", help="Generar BGE-M3 en un espacio de prueba")
+    carga.add_argument("--lote", type=int, default=8, help="Entradas por lote de indexación (1 a 32)")
+    carga.add_argument("--plazo-lote", type=int, default=60, help="Segundos por lote de indexación")
+    carga.add_argument("--plazo-total", type=int, default=1800, help="Segundos totales para los embeddings")
     verificacion = comandos.add_parser("verificar", help="Recalcular huellas y comprobar integridad")
     verificacion.add_argument("--id", type=_id_corpus, required=True)
     estadisticas = comandos.add_parser("stats", help="Consultar estadísticas por corpus y espacio")
@@ -40,11 +47,19 @@ def main() -> int:
                 with Path(args.corpus).open("rb") as archivo:
                     raw = archivo.read(MAX_ARCHIVO + 1)
             corpus = preparar_corpus(leer_corpus(raw))
-            cambios = ingestar(config, corpus)
+            opciones = {}
+            if args.embeddings_ollama:
+                logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+                presupuesto = PresupuestoEmbeddings(args.lote, args.plazo_lote, args.plazo_total)
+                proveedor = EmbeddingOllama.desde_entorno()
+                opciones = {"proveedor": proveedor, "modelo": proveedor.modelo, "presupuesto": presupuesto}
+            cambios = ingestar(config, corpus, **opciones)
             resultado = {"corpus": corpus.identidad, "cambios": cambios, "chunks": len(corpus.chunks)}
+            if opciones:
+                resultado.update(espacio=proveedor.modelo.identidad, modelo=proveedor.modelo.model_dump(mode="json"))
         else:
             resultado = {"corpus": consultar_estado(config, args.id, verificar=args.comando == "verificar")}
-    except (ErrorConexionPostgres, ErrorCorpus, ValueError) as error:
+    except (ErrorConexionPostgres, ErrorCorpus, ErrorEmbedding, ValueError) as error:
         parser.exit(1, f"{error}\n")
     except OSError:
         parser.exit(1, "No se pudo leer el paquete documental\n")
