@@ -76,3 +76,9 @@ Este registro conserva el motivo y el estado de cada decisión. El seguimiento d
 - **Estado** · Cadena determinista del parte adoptada en el Issue #29.
 - **Contexto y justificación** · LangChain organiza la extracción, el contexto y las validaciones. SQLite conserva el control de confirmación, el outbox y el consumo entre turnos. La espera del operador suspende el presupuesto activo.
 - **Evidencia y pendientes** · Se comprobó el borrador y su confirmación en SQLite con Docker sin red. El deadline cubre el flujo transcrito con límites de cancelación para operaciones nativas. Siguen pendientes el LLM autorizado y la medición de latencia desde el origen de la nota. [Mini spec](SPEC_AGENT_RUNTIME.md) · [Issue #29](https://github.com/eduardoTrigo/eduardo-trigo-Novit2026/issues/29)
+
+## DT-12 · Medir conectividad por el proxy autorizado
+
+- **Estado** · Implementado en el Issue #33. El monitor comprueba la apertura de un túnel TCP por el proxy de planta y guarda el resultado con vigencia limitada.
+- **Justificación** · El contrato documenta el proxy como ruta de salida. La API de control queda reservada al simulador y al ensayo aislado. El sondeo corre fuera del MQTT y de los workers de planta. [Contrato](https://github.com/NovitSoftware/academia2026-tp/blob/d361e2d/docs/contrato.md)
+- **Alcance** · El destino es configurable. El conteo considera únicamente fuentes de transferencias externas y hoy suma el conjunto vacío. E2 requiere una transferencia externa real para comprobar acumulación y recuperación. [Continuidad operativa](SPEC_CONTINUIDAD_OPERATIVA.md)

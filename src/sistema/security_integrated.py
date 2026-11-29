@@ -10,6 +10,7 @@ PIA3_ENABLE_OUTBOX=1.
 
 import logging
 import os
+import signal
 import threading
 from functools import partial
 from pathlib import Path
@@ -17,11 +18,8 @@ from pathlib import Path
 from sistema.b1_event_store import AlmacenEventosB1
 from sistema.b1_event_worker import WorkerEventosB1
 from sistema.b1_evidence import EnriquecedorB1
-from sistema.mqtt_client import (
-    conectar_mqtt,
-    publicar_estado,
-    INTERVALO_HEARTBEAT,
-)
+from sistema.estado_operativo import MonitorEstadoOperativo
+from sistema.mqtt_client import conectar_mqtt, ejecutar_heartbeat
 from sistema.note_store import AlmacenNotas
 from sistema.security_outbox import OutboxSeguridad
 from sistema.persistent_ingress import crear_entrada_persistente
@@ -50,26 +48,6 @@ logging.basicConfig(
 )
 
 logger = logging.getLogger(__name__)
-
-
-def ejecutar_heartbeat(cliente, detener):
-    """Publica el estado mientras el sistema este activo."""
-
-    while not detener.is_set():
-        # Esperar conexion sin bloquear indefinidamente.
-        if not cliente.conectado.wait(timeout=1.0):
-            continue
-
-        if detener.is_set():
-            break
-
-        try:
-            publicar_estado(cliente)
-        except Exception:
-            logger.exception("Error publicando heartbeat")
-
-        # Permite detener el hilo inmediatamente.
-        detener.wait(INTERVALO_HEARTBEAT)
 
 
 def main():
@@ -105,6 +83,8 @@ def main():
     logger.info("Notas agotadas: %s", almacen.agotadas())
     logger.info("Alertas pendientes: %s", outbox.pendientes())
     logger.info("Alertas agotadas: %s", outbox.agotadas())
+    logger.info("Publicaciones locales pendientes | tablet=%s | B1=%s",
+                outbox_borradores.pendientes(), outbox_b1.pendientes())
 
     if publicar:
         logger.warning("Publicacion MQTT habilitada")
@@ -147,6 +127,7 @@ def main():
     worker_borradores = None
     worker_publicacion_b1 = None
     hilo_heartbeat = None
+    monitor = MonitorEstadoOperativo.desde_entorno()
 
     detener_heartbeat = threading.Event()
     detener_sistema = threading.Event()
@@ -168,10 +149,10 @@ def main():
         cliente.loop_start()
         mqtt_iniciado = True
 
-        # Reutilizar el heartbeat oficial ya implementado.
+        monitor.iniciar()
         hilo_heartbeat = threading.Thread(
             target=ejecutar_heartbeat,
-            args=(cliente, detener_heartbeat),
+            args=(cliente, detener_heartbeat, monitor.leer),
             name="pia3-heartbeat",
             daemon=True,
         )
@@ -212,6 +193,13 @@ def main():
 
     finally:
         detener_sistema.set()
+        detener_heartbeat.set()
+        if not monitor.detener():
+            logger.error("Monitor de estado operativo sigue activo")
+        if hilo_heartbeat is not None and hilo_heartbeat.ident is not None:
+            hilo_heartbeat.join(timeout=5)
+            if hilo_heartbeat.is_alive():
+                logger.error("Hilo de heartbeat sigue activo")
 
         if not worker_partes.detener():
             logger.error("Worker de partes sigue activo")
@@ -238,12 +226,6 @@ def main():
         if worker_outbox is not None:
             if not worker_outbox.detener(timeout=10):
                 logger.error("Worker outbox sigue activo")
-
-        # Detener heartbeat.
-        detener_heartbeat.set()
-
-        if hilo_heartbeat is not None:
-            hilo_heartbeat.join(timeout=5)
 
         # Detener worker de notas.
         if notas_iniciadas:
@@ -278,4 +260,5 @@ def main():
 
 
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     main()

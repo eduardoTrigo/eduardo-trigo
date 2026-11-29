@@ -100,6 +100,8 @@ Compose asigna `HTTP_PROXY=http://enlace:3128` y `HTTPS_PROXY=http://enlace:3128
 
 La verificación del Issue #19 cubrió la resolución de Compose y el build del Dockerfile con acceso directo en una etiqueta de prueba. Las configuraciones con proxy corporativo requieren una conexión disponible desde su propio builder.
 
+El monitor comprueba el enlace externo a través de `HTTPS_PROXY`. En Compose, `PIA3_ENLACE_DESTINO` permite elegir el destino de comprobación en formato `host:puerto` y toma `example.com:443` por defecto. El agente solo abre y cierra un túnel TCP. Un sondeo fallido o vencido se refleja como `enlace_ok=false`. Los servicios de planta siguen usando la LAN. El contador público representa transferencias externas y el despliegue actual carece de destinos de sincronización externos. [Continuidad y diagnóstico](docs/SPEC_CONTINUIDAD_OPERATIVA.md)
+
 ### 3. Verificar el estado
 
 ```bash

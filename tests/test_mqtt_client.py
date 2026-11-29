@@ -10,7 +10,7 @@ from planta_contrato import EstadoSistema, Topicos
 from sistema.mqtt_client import publicar_estado
 
 
-def test_publicar_heartbeat_conexion_activa():
+def test_publicar_heartbeat_conexion_activa(monkeypatch):
     """Verifica que se publique un EstadoSistema válido."""
 
     cliente = MagicMock()
@@ -19,7 +19,8 @@ def test_publicar_heartbeat_conexion_activa():
 
     cliente.publish.return_value.rc = mqtt.MQTT_ERR_SUCCESS
 
-    publicar_estado(cliente)
+    monkeypatch.setenv("SISTEMA_NOMBRE", "PIA3-test")
+    publicar_estado(cliente, lambda: (False, 3))
 
     # Comprobar que se llamó exactamente una vez.
     cliente.publish.assert_called_once()
@@ -31,12 +32,13 @@ def test_publicar_heartbeat_conexion_activa():
 
     # Validar el JSON enviado contra Pydantic.
     estado = EstadoSistema.model_validate_json(
-        argumentos["payload"]
+        argumentos["payload"], strict=True,
     )
 
-    assert estado.sistema == "Eduardo-Trigo"
-    assert estado.enlace_ok is True
-    assert estado.pendientes_sincronizar == 0
+    assert estado.sistema == "PIA3-test"
+    assert estado.enlace_ok is False
+    assert estado.pendientes_sincronizar == 3
+    assert estado.ts.utcoffset().total_seconds() == 0
 
     # Novit exige calidad de servicio QoS 1.
     assert argumentos["qos"] == 1
@@ -51,6 +53,21 @@ def test_no_publicar_sin_conexion():
     publicar_estado(cliente)
 
     cliente.publish.assert_not_called()
+
+
+def test_heartbeat_omite_pendientes_desconocidos_y_retoma_publicacion(caplog):
+    cliente = MagicMock()
+    cliente.conectado = threading.Event()
+    cliente.conectado.set()
+    cliente.publish.return_value.rc = mqtt.MQTT_ERR_SUCCESS
+
+    publicar_estado(cliente, lambda: (True, None))
+    cliente.publish.assert_not_called()
+    assert "pendientes externos desconocidos" in caplog.text
+
+    publicar_estado(cliente, lambda: (True, 0))
+    estado = EstadoSistema.model_validate_json(cliente.publish.call_args.kwargs["payload"], strict=True)
+    assert estado.enlace_ok and estado.pendientes_sincronizar == 0
 
 
 def test_mqtt_entrega_nota_al_router(monkeypatch):

@@ -2,7 +2,7 @@
 
 ## Circuito persistente de seguridad
 
-El [Dockerfile](../Dockerfile) instala el proyecto con pip sobre Python 3.12 y ejecuta `python -m sistema.security_integrated`. El [entrypoint](../src/sistema/security_integrated.py) abre SQLite, carga Whisper, inicia el worker de notas, conecta MQTT y activa un hilo de heartbeat. Con `PIA3_ENABLE_OUTBOX=1`, valor del [Compose](../docker-compose.yml), inicia también el worker de publicaciones. La imagen usa `0` como valor por defecto.
+El [Dockerfile](../Dockerfile) instala el proyecto con pip sobre Python 3.12 y ejecuta `python -m sistema.security_integrated`. El [entrypoint](../src/sistema/security_integrated.py) abre SQLite, carga Whisper, inicia el worker de notas, conecta MQTT y activa el monitor de estado y el heartbeat. Con `PIA3_ENABLE_OUTBOX=1`, valor del [Compose](../docker-compose.yml), inicia los publicadores persistentes. La imagen usa `0` como valor por defecto.
 
 ```mermaid
 flowchart LR
@@ -34,7 +34,7 @@ El Compose monta `pia3_datos` sobre `/app/data_runtime`. Las notas y la [outbox]
 
 Al iniciar, ambos workers recuperan filas con operaciones interrumpidas. Las notas y las publicaciones usan reintentos programados con un tope de tres intentos. La outbox expone una operación de reactivación de envíos agotados. El [worker de outbox](../src/sistema/outbox_worker.py) llama al [publicador](../src/sistema/outbox_publisher.py), que espera el acuse MQTT de QoS 1 antes de confirmar el envío en SQLite. Si falla la confirmación local después del acuse, puede haber un reenvío con el mismo ID. La suscripción de entrada usa QoS 0 por defecto.
 
-El heartbeat corre en un hilo del entrypoint separado de los workers. Cuando MQTT está conectado publica `EstadoSistema` en `sistema/estado` con QoS 1 cada 30 s. `enlace_ok` y `pendientes_sincronizar` usan los valores provisionales `True` y `0`. La primera publicación depende de que termine la carga inicial de Whisper y se conecte MQTT.
+El heartbeat publica `EstadoSistema` en `sistema/estado` con QoS 1 cada 30 s mientras MQTT esté conectado. En otro hilo, el monitor comprueba una ruta TCP a través de `enlace:3128`; el latido lee la captura vigente en memoria. La primera publicación depende de que termine la carga inicial de Whisper y se conecte MQTT. Puede preceder al primer sondeo. El contador suma transferencias externas aún sin confirmación y el conjunto de fuentes actual está vacío. Los carriles MQTT y la memoria PostgreSQL funcionan en la LAN. [Semántica y límites](SPEC_CONTINUIDAD_OPERATIVA.md)
 
 ### Red y recursos
 
@@ -89,7 +89,6 @@ El ensamblador recibe datos tipados ya obtenidos, selecciona fuentes y turnos po
 ## Arquitectura propuesta para completar Entrega 1
 
 - **Parte de voz y tablet.** Seguir la validación de extracción, aclaraciones, fotos y confirmación sobre el flujo integrado. La latencia integral con voz de campo queda pendiente. [Evaluación del Issue #31](EVALUACION_PARTE_ISSUE31.md)
-- **Estado de enlace y pendientes.** Derivar del estado efectivo del sistema los campos de enlace y pendientes del latido.
 - **RAG semántico.** Agregar embeddings autorizados al corpus y evaluar coseno y fusión híbrida. El contexto del parte ya usa las lecturas de su propio flujo.
 
 El análisis completo de las causas de un escalado y la generación de órdenes de trabajo corresponden a entregas posteriores.
