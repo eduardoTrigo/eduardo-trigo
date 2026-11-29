@@ -72,11 +72,11 @@ El servidor stdio es un proceso que el cliente inicia por sesión. Publica `cons
 
 ## Ingesta documental en el Issue #23
 
-Un operador exporta un paquete desde el SHA oficial y activa la ingesta con `python -m sistema.rag_ingest`. El proceso valida las fuentes, prepara un chunk por sección u orden, y publica una versión completa de forma atómica. PostgreSQL construye un índice textual en español y separa los vectores por corpus, identidad del modelo y ámbito de uso. La preparación de embeddings ocurre antes de abrir la transacción de escritura. El proceso es independiente del arranque del agente y queda a la espera de un proveedor autorizado para generar vectores operativos. [Mini spec RAG](SPEC_RAG_INDEXACION.md)
+Un operador exporta un paquete desde el SHA oficial y activa la ingesta con `python -m sistema.rag_ingest`. El proceso valida las fuentes, prepara un chunk por sección u orden, y publica una versión completa de forma atómica. PostgreSQL construye un índice textual en español y separa los vectores por corpus, identidad del modelo y ámbito de uso. Ollama prepara los embeddings experimentales de BGE-M3 por CPU antes de la transacción de escritura. La indexación y la inferencia de prueba se ejecutan fuera del arranque del agente. Los espacios operativos requieren autorización del modelo. [Mini spec RAG](SPEC_RAG_INDEXACION.md)
 
 ## Recuperación documental en el Issue #25
 
-`buscar_manuales` reutiliza el catálogo de tools e inicia el recuperador PostgreSQL al recibir una consulta válida. El retriever lee un corpus identificado en una transacción de solo lectura y devuelve citas filtradas por sus metadatos. La evaluación de Novit se ejecuta por separado desde el checkout oficial. MCP conserva su allowlist de dos tools. [Contratos y ranking](SPEC_RAG_RETRIEVAL.md) · [Evaluación](EVALUACION_RAG.md)
+`buscar_manuales` reutiliza el catálogo de tools e inicia el recuperador PostgreSQL al recibir una consulta válida. La ruta predeterminada es FTS. Coseno y RRF comparten sus filtros y leen las citas del corpus en transacciones de solo lectura. La evaluación de Novit puede seleccionar explícitamente un espacio experimental desde su propio proceso. MCP conserva su allowlist de dos tools. [Contratos y ranking](SPEC_RAG_RETRIEVAL.md) · [Evaluación](EVALUACION_RAG.md)
 
 ## Context Builder en el Issue #27
 
@@ -89,7 +89,7 @@ El ensamblador recibe datos tipados ya obtenidos, selecciona fuentes y turnos po
 ## Arquitectura propuesta para completar Entrega 1
 
 - **Parte de voz y tablet.** Seguir la validación de extracción, aclaraciones, fotos y confirmación sobre el flujo integrado. La latencia integral con voz de campo queda pendiente. [Evaluación del Issue #31](EVALUACION_PARTE_ISSUE31.md)
-- **RAG semántico.** Agregar embeddings autorizados al corpus y evaluar coseno y fusión híbrida. El contexto del parte ya usa las lecturas de su propio flujo.
+- **RAG semántico operativo.** Confirmar la autorización del modelo y seleccionar un espacio operativo para los consumidores que correspondan. El contexto del parte usa las lecturas de su propio flujo.
 
 El análisis completo de las causas de un escalado y la generación de órdenes de trabajo corresponden a entregas posteriores.
 

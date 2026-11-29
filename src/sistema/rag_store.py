@@ -14,7 +14,9 @@ from sistema.rag_corpus import (
     identidad_corpus,
     json_canonico,
 )
-from sistema.rag_embeddings import ErrorEmbedding, ModeloEmbedding, ProveedorEmbedding, generar_vectores
+from sistema.rag_embeddings import (
+    ErrorEmbedding, ModeloEmbedding, PresupuestoEmbeddings, ProveedorEmbedding, generar_vectores,
+)
 
 
 TIMEOUT_SENTENCIA_MS = 10_000
@@ -36,6 +38,7 @@ def _hash_preparado(documentos, chunks):
 def ingestar(
     config: ConfiguracionPostgres, corpus: CorpusPreparado,
     *, proveedor: ProveedorEmbedding | None = None, modelo: ModeloEmbedding | None = None,
+    presupuesto: PresupuestoEmbeddings = PresupuestoEmbeddings(),
 ) -> bool:
     """Publica una versión nueva de forma atómica y devuelve si hubo cambios."""
     if (proveedor is None) != (modelo is None):
@@ -46,7 +49,6 @@ def ingestar(
             raise ErrorEmbedding("Proveedor incompatible con el espacio vectorial solicitado")
 
     identidad = corpus.identidad
-    espacio = modelo.identidad if modelo else None
     documentos = [d.model_dump(mode="json") for d in corpus.documentos]
     chunks = [c.model_dump(mode="json") for c in corpus.chunks]
     preparado = _hash_preparado(documentos, chunks)
@@ -56,18 +58,15 @@ def ingestar(
         ).fetchone()
         if existente and existente[0] != preparado:
             raise ErrorCorpus("La preparación cambió para la misma versión del corpus")
-        if existente and (
-            espacio is None or db.execute(
-                "SELECT 1 FROM rag.indice WHERE corpus_id = %s AND espacio = %s", (identidad, espacio),
-            ).fetchone()
-        ):
+        if existente and (modelo is None or _espacio_completo(db, identidad, modelo, len(chunks))):
             return False
 
     vectores = []
     if proveedor is not None:
         if len(chunks) * modelo.dimensiones > MAX_COMPONENTES:
             raise ErrorEmbedding("La indexación excede el presupuesto de componentes vectoriales")
-        vectores = generar_vectores(proveedor, modelo, [c["texto_embedding"] for c in chunks])
+        vectores = generar_vectores(proveedor, modelo, [c["texto_embedding"] for c in chunks],
+                                    presupuesto=presupuesto)
 
     with _conexion(config) as db:
         nuevo = db.execute(
@@ -103,6 +102,21 @@ def _insertar_documentos(db, identidad, documentos, chunks):
         )
 
 
+def _espacio_completo(db, identidad, modelo, cantidad):
+    fila = db.execute(
+        """
+        SELECT i.modelo, (SELECT count(*) FROM rag.embedding e
+                          WHERE e.corpus_id = i.corpus_id AND e.espacio = i.espacio)
+        FROM rag.indice i WHERE i.corpus_id = %s AND i.espacio = %s
+        """, (identidad, modelo.identidad),
+    ).fetchone()
+    if fila is None:
+        return False
+    if fila[0] != modelo.model_dump(mode="json") or fila[1] != cantidad:
+        raise ErrorEmbedding("El espacio existente es incompleto o incompatible")
+    return True
+
+
 def _insertar_indice(db, identidad, modelo, chunks, vectores):
     espacio = modelo.identidad
     nuevo = db.execute(
@@ -122,6 +136,8 @@ def _insertar_indice(db, identidad, modelo, chunks, vectores):
                 ((identidad, espacio, chunk["id"], modelo.dimensiones, json.dumps(vector))
                  for chunk, vector in zip(chunks, vectores, strict=True)),
             )
+    else:
+        _espacio_completo(db, identidad, modelo, len(chunks))
     return bool(nuevo)
 
 

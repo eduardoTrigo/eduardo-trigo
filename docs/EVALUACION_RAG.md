@@ -88,3 +88,94 @@ El 7/71 de BM25 en la comparación etiquetada reproduce aproximadamente una preg
 El tiempo FTS incluye conexión a PostgreSQL, SQL y validación de la respuesta. BM25 mide consultas en memoria luego de construir el índice local. PostgreSQL aislado quedó limitado a 0,5 CPU y 512 MiB y registró 35,07 MiB después de las pruebas. El contenedor de consulta tuvo 0,5 CPU, 256 MiB, cero montajes y una red interna Docker. Con el stack habitual del alumno activo, los límites asignados sumaron 4 CPU y 3,75 GiB para esa prueba. La imagen de verificación reutilizó la imagen existente del agente con los módulos de este Issue. Las pruebas de corpus, recuperación, PostgreSQL y memoria dieron 37 aprobados en el proyecto aislado.
 
 La suite habitual con el corpus oficial obtuvo 526 aprobados y 19 omitidos. Las integraciones del catálogo y de MCP, incluidas las de stdio en Docker, obtuvieron 6 aprobados. También pasaron `docker compose --env-file .env.example config --quiet` y `git diff --check`.
+
+## Issue #35 · Reproducción de las cinco variantes
+
+Una vez ingresado el espacio experimental en PostgreSQL, ejecuta el comparador desde la red aislada con `PIA3_OLLAMA_URL`, `PIA3_OLLAMA_BGE_M3_DIGEST` y las credenciales del rol de aplicación. BM25 y FTS base usan los 701 chunks completos. FTS operativo, coseno y RRF aplican los mismos filtros operativos. El JSON contiene los resultados agregados, las ocho categorías, las citas, la latencia y el error individual cuando corresponde. El evaluador cuenta un fallo de recuperación como una consulta sin citas y lo identifica en el informe. La ejecución termina con código 2 si registra fallos. El comparador deshabilita el fallback para las variantes experimentales.
+
+```bash
+PYTHONPATH=src python scripts/evaluar_rag_retrieval.py \
+  --simulador ../academia2026-tp \
+  --corpus-id 83cfec46e9d62b88fcf0ee2767f794fa0fd64ce7277ad41e1d0ccfd20991d1a2 \
+  --ollama-experimental --salida tmp/issue35/evaluacion.json
+```
+
+### Evidencia del 29 de noviembre de 2026
+
+La verificación de huellas confirmó 71 preguntas y 701 fragmentos en el checkout oficial. BM25, FTS base y FTS operativo reprodujeron los valores de la tabla histórica usando un PostgreSQL aislado. La captura con los resultados por categoría y pregunta está en `tmp/issue35/evaluacion-textual.json`. En la misma red interna pasaron 70 pruebas que incluyen el ranking por coseno y RRF con vectores sintéticos, la cobertura del espacio, el rollback de la ingesta, los filtros y la separación entre prueba y operación.
+
+La suite habitual obtuvo 936 aprobadas, 24 omitidas y cero fallos. Las omitidas corresponden a integraciones optativas de PostgreSQL y memoria (10), RAG (11), MCP (2) y tools del simulador (1). Las 11 integraciones de RAG se ejecutaron en el grupo de 70 pruebas de la red aislada.
+
+Docker Desktop guarda su disco de datos en `C:`. El espacio libre cayó de aproximadamente 1 GiB a 419 MiB durante la primera descarga. Se canceló esa descarga con la planta activa. Se usó la imagen oficial más compacta de Ollama 0.9.6 por digest y se persistieron los pesos en `L:` mediante un montaje. La instancia de inferencia forma parte de la red interna del proyecto de prueba y carece de puertos publicados. [Imagen de Ollama](https://hub.docker.com/r/ollama/ollama/tags)
+
+| Identidad y piloto sin salida externa | Resultado |
+| --- | --- |
+| Imagen `ollama/ollama` | `sha256:f478761c18fea69b1624e095bce0f8aab06825d09ccabcd0f88828db0df185ce` |
+| Modelo `bge-m3:latest` de BAAI | `sha256:7907646426070047a77226ac3e684fbbe8410524f7b4a74d02837e43f2146bab` |
+| Artefacto | GGUF F16, arquitectura `bert`, 566.703.104 parámetros, 1024 dimensiones y contexto 8192 |
+| Inferencia | Intel Core i5-8400, 1 CPU, 3 GiB, un hilo y 0 bytes de VRAM |
+| Lote piloto | 8 chunks, 1.716 tokens agregados y 39,701 s totales, incluidos 9,318 s de carga en frío |
+| Normalización y exceso de contexto | Norma L2 entre 0,99999945 y 1,00000059. Una entrada fuera de contexto recibió HTTP 400 con `truncate=false`. |
+
+El piloto incluyó el fragmento más largo del corpus. Una proyección uniforme de su tiempo de inferencia dio 2.663 s para 701 entradas. El lote contiguo más largo tiene 11.422 caracteres frente a 5.297 del piloto. Se interrumpió el arranque con 60 s por lote antes de la transacción de escritura y se fijaron 8 entradas, 120 s por lote y 3.600 s totales para la corrida completa. El lote más largo requirió 61,840 s para 3.340 tokens agregados. El plazo de 8 s por consulta experimental se aplica al motor precargado. Tras una descarga del modelo de memoria, una consulta puede agotar el plazo durante la carga en frío y usar FTS si lo pidió explícitamente.
+
+### Ingesta real
+
+La carga tardó **1.687,666 s**. Ollama atendió 88 lotes y reportó **95.929 tokens agregados**. PostgreSQL verificó 701 embeddings de 1024 dimensiones en el espacio de prueba `aceb09a6382c1af4d59e50284d7f74a51324770433d245402a3171cabd2633f2`, con una fila por chunk. El espacio sintético anterior conservó sus 701 vectores de tres dimensiones y el total de embeddings operativos fue cero. Una segunda invocación devolvió `cambios=false` en 0,525 s sin llamadas a `/api/embed`. Las huellas del corpus y la cobertura se comprobaron de nuevo con `rag_ingest verificar`.
+
+### Resultados de las cinco variantes
+
+| Métrica | BM25 | FTS base | FTS operativo | BGE-M3 coseno | FTS + BGE-M3 RRF |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Hit@1 | 0,352 | 0,127 | 0,549 | 0,634 | 0,606 |
+| Hit@3 | 0,775 | 0,394 | 0,746 | 0,817 | 0,746 |
+| Hit@5 | 0,845 | 0,493 | 0,831 | 0,845 | 0,859 |
+| Hit@10 | 0,930 | 0,704 | 0,901 | 0,915 | 0,944 |
+| Recall@1 | 0,251 | 0,106 | 0,385 | 0,418 | 0,406 |
+| Recall@3 | 0,601 | 0,308 | 0,592 | 0,622 | 0,577 |
+| Recall@5 | 0,664 | 0,378 | 0,697 | 0,681 | 0,704 |
+| Recall@10 | 0,772 | 0,585 | 0,789 | 0,770 | 0,810 |
+| MRR | 0,573 | 0,313 | 0,665 | 0,733 | 0,709 |
+| Distractor@1 | 0,056 | 0,014 | 0,000 | 0,014 | 0,014 |
+| Distractor@3 | 0,085 | 0,028 | 0,028 | 0,014 | 0,042 |
+| Distractor@5 | 0,099 | 0,042 | 0,028 | 0,014 | 0,042 |
+| Distractor@10 | 0,099 | 0,113 | 0,028 | 0,014 | 0,042 |
+| Latencia p50, ms | 0,517 | 24,321 | 75,523 | 671,338 | 674,858 |
+| Latencia p95, ms | 1,014 | 64,713 | 152,675 | 842,586 | 830,255 |
+| Rev. C antes de D | 59 | 55 | 0 | 0 | 0 |
+| Rev. C sin D en top-20 | 2 | 0 | 0 | 0 | 0 |
+| Rev. C distractora antes de D relevante | 7 | 9 | 0 | 0 | 0 |
+| Fallos | 0 | 0 | 0 | 0 | 0 |
+
+Las latencias incluyen el acceso a PostgreSQL y, cuando corresponde, la consulta a Ollama con el modelo precargado. Los registros por pregunta incluyen las citas y la latencia en `tmp/issue35/evaluacion.json`.
+
+### Resultados por categoría
+
+Cada celda indica Hit@5 / Recall@5 / MRR.
+
+| Categoría | Preguntas | BM25 | FTS base | FTS operativo | BGE-M3 coseno | FTS + BGE-M3 RRF |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Certificación | 5 | 1,000 / 0,900 / 0,700 | 1,000 / 1,000 / 0,667 | 1,000 / 1,000 / 0,867 | 1,000 / 0,900 / 0,767 | 1,000 / 1,000 / 0,900 |
+| Contrato | 7 | 0,857 / 0,762 / 0,762 | 0,429 / 0,429 / 0,335 | 0,714 / 0,714 / 0,565 | 0,857 / 0,738 / 0,735 | 0,714 / 0,714 / 0,546 |
+| Diagnóstico | 14 | 1,000 / 0,774 / 0,625 | 0,929 / 0,619 / 0,443 | 1,000 / 0,821 / 0,911 | 0,929 / 0,690 / 0,803 | 0,929 / 0,690 / 0,869 |
+| Historial | 11 | 0,818 / 0,591 / 0,498 | 0,091 / 0,045 / 0,066 | 0,545 / 0,379 / 0,336 | 0,545 / 0,364 / 0,359 | 0,636 / 0,455 / 0,402 |
+| Límites | 11 | 0,636 / 0,424 / 0,365 | 0,273 / 0,167 / 0,202 | 0,818 / 0,576 / 0,570 | 0,909 / 0,667 / 0,860 | 1,000 / 0,697 / 0,676 |
+| Operación | 11 | 0,636 / 0,606 / 0,678 | 0,545 / 0,485 / 0,465 | 1,000 / 0,909 / 0,782 | 0,727 / 0,697 / 0,749 | 0,727 / 0,697 / 0,762 |
+| Procedimiento | 8 | 1,000 / 0,646 / 0,396 | 0,125 / 0,062 / 0,134 | 0,625 / 0,438 / 0,516 | 1,000 / 0,812 / 0,775 | 1,000 / 0,812 / 0,698 |
+| Seguridad | 4 | 1,000 / 0,875 / 0,750 | 0,750 / 0,500 / 0,307 | 1,000 / 1,000 / 0,875 | 1,000 / 0,875 / 1,000 | 1,000 / 0,875 / 1,000 |
+
+Para recuperación experimental orientada a reunir varias citas, se recomienda RRF con la configuración evaluada. Lideró Hit y Recall en los cortes 5 y 10. Coseno obtuvo el mayor MRR y menos distractores, con menor Recall@5 que FTS operativo. FTS operativo mantuvo mayor Recall@5 en diagnóstico, operación y seguridad. RRF elevó Distractor@5 de 0,028 a 0,042 frente a FTS operativo. La generalización fuera de las 71 preguntas y la autorización del modelo siguen pendientes. FTS conserva el modo predeterminado.
+
+### Validación offline y recursos
+
+El laboratorio usó una red Docker `internal=true` y el cliente carecía de ruta IPv4 predeterminada. Ollama carecía de puertos publicados. La consulta sobre cavitación con filtros de B-101, Trimax Industrial, TX-350 y TX350-D devolvió `TX350-D §8.9` primero en los tres modos. Semántica e híbrida también recuperaron `TX350-D §8.17` y `TX350-D §8.4`. Se comprobó la Rev. C bajo una consulta histórica explícita, el historial OT y el mapa `MBP-4 §6.1` para `TX-T07`, `FC-T02` y `F10`. La tool ordinaria rechazó el espacio de prueba.
+
+Al detener Ollama aislado, la consulta híbrida sin fallback devolvió `embedding_no_disponible`. Con fallback explícito devolvió `textual_postgresql`, registró el mismo motivo y recuperó `TX350-D §A.1`. La consulta textual predeterminada siguió operativa. Las capturas se guardaron en `tmp/issue35/consultas-offline.json` y `tmp/issue35/fallback.json`.
+
+| Servicio aislado | Límite | CPU pico muestreado | RAM pico muestreada |
+| --- | --- | ---: | ---: |
+| Ollama | 1 CPU, 3 GiB | 101,90 % | 1.469,44 MiB |
+| PostgreSQL | 0,5 CPU, 512 MiB | 11,74 % | 46,20 MiB |
+| Cliente de pruebas | 0,5 CPU, 512 MiB | 49,37 % | 79,97 MiB |
+
+Los picos provienen de 136 muestras de Docker y el porcentaje de CPU se expresa respecto de un núcleo. El RAG experimental se ejecutó fuera del circuito de la planta activa. La evaluación mide recuperación documental y conserva la calificación oficial histórica del TP. Se detuvieron los servicios del laboratorio y se conservaron el volumen PostgreSQL, el montaje de los pesos y los artefactos de comprobación en `tmp/issue35/`. Los servicios de desarrollo siguieron activos.

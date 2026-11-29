@@ -11,7 +11,7 @@ from sistema.plant_tool_models import ErrorTool
 from sistema.plant_tools import CatalogoToolsPlanta
 from sistema.postgres import ConfiguracionPostgres, ErrorConexionPostgres
 from sistema.rag_embeddings import ModeloEmbedding
-from sistema.rag_retrieval import ConsultaManuales, RecuperadorPostgres, ResultadoManuales, _parametros
+from sistema.rag_retrieval import ConsultaManuales, RecuperadorPostgres, ResultadoManuales, _fusion_rrf, _parametros
 
 
 CORPUS = "1" * 64
@@ -89,6 +89,33 @@ def test_espacio_sintetico_se_rechaza_antes_de_conectar(monkeypatch):
     with pytest.raises(ErrorTool) as error:
         RecuperadorPostgres(CONFIG, CORPUS).verificar_espacio_semantico(modelo)
     assert error.value.codigo == "espacio_no_disponible"
+
+
+def test_rrf_fusiona_por_id_con_puntajes_por_posicion_y_empates_estables():
+    def fila(cita, puntaje):
+        return (None, None, None, None, None, cita, puntaje)
+
+    fusion = _fusion_rrf(
+        [fila("C", 90000), fila("B", 1)],
+        [fila("A", 0.9), fila("B", 0.7)],
+    )
+    assert [f[5] for f in fusion] == ["B", "A", "C"]
+    assert [f[-1] for f in fusion] == [2 / 62, 1 / 61, 1 / 61]
+    assert _fusion_rrf([], [fila("B", 0.3)]) == [fila("B", 1 / 61)]
+
+
+def test_tool_expone_modo_textual_en_fallback_explicito(monkeypatch):
+    recuperador = RecuperadorPostgres(CONFIG, CORPUS)
+    textual = ResultadoManuales(modo="textual_postgresql", corpus=CORPUS, resultados=[])
+    monkeypatch.setattr(recuperador, "_buscar", lambda *_, **__: textual)
+    tool = CatalogoToolsPlanta(retriever=recuperador)
+    with pytest.raises(ErrorTool, match="espacio"):
+        tool.ejecutar("buscar_manuales", {"consulta": "bomba", "modo": "hibrida"})
+    resultado = tool.ejecutar("buscar_manuales", {
+        "consulta": "bomba", "modo": "hibrida", "fallback_textual": True,
+    })
+    assert resultado == {"modo": "textual_postgresql", "corpus": CORPUS,
+                         "resultados": [], "motivo_fallback": "espacio_no_disponible"}
 
 
 def test_adaptador_del_evaluador_deduplica_y_separa_orden_de_distractores():
