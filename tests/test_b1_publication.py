@@ -479,6 +479,9 @@ def test_entrypoint_respeta_flag_y_publica_por_carril_b1(tmp_path, monkeypatch, 
     cliente = broker()
     monkeypatch.setattr(security_integrated, "conectar_mqtt", MagicMock(return_value=cliente))
     monkeypatch.setattr(security_integrated, "WhisperLocal", MagicMock())
+    monitor = MagicMock()
+    monitor.detener.return_value = True
+    monkeypatch.setattr(security_integrated.MonitorEstadoOperativo, "desde_entorno", lambda: monitor)
     hilos = SimpleNamespace(Event=MagicMock(), Thread=MagicMock())
     hilos.Event.return_value.wait.return_value = True
     monkeypatch.setattr(security_integrated, "threading", hilos)
@@ -495,6 +498,10 @@ def test_entrypoint_respeta_flag_y_publica_por_carril_b1(tmp_path, monkeypatch, 
 
     monkeypatch.setattr(security_integrated.WorkerOutbox, "iniciar", iniciar)
     security_integrated.main()
+    monitor.iniciar.assert_called_once_with()
+    monitor.detener.assert_called_once_with()
+    assert hilos.Thread.call_args.kwargs["target"] is security_integrated.ejecutar_heartbeat
+    assert hilos.Thread.call_args.kwargs["args"] == (cliente, hilos.Event.return_value, monitor.leer)
     (original,) = pendiente(salida)
     if habilitado == "1":
         assert publicadores == [(False, False), (True, False), (False, True)]

@@ -52,6 +52,7 @@ services:
       HTTP_PROXY: http://enlace:3128
       HTTPS_PROXY: http://enlace:3128
       NO_PROXY: broker,sim,localhost,127.0.0.1
+      PIA3_ENLACE_DESTINO: ${PIA3_ENLACE_DESTINO:-example.com:443}
 
     volumes:
       # Conserva notas y alertas ante reinicios

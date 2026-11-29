@@ -3,13 +3,14 @@
 import logging
 import os
 import threading
+from collections.abc import Callable
 from datetime import datetime, timezone
 
 import paho.mqtt.client as mqtt
-from collections.abc import Callable
 
 from planta_contrato import EstadoSistema, NotaRecorrida, RespuestaOperador, Topicos
 from pydantic import ValidationError
+from sistema.estado_operativo import LeerEstadoOperativo, estado_sin_sondeo
 from sistema.nota_router import recibir_nota_mqtt
 
 logger = logging.getLogger(__name__)
@@ -153,7 +154,7 @@ def conectar_mqtt(
     return cliente
 
 
-def publicar_estado(cliente: mqtt.Client) -> None:
+def publicar_estado(cliente: mqtt.Client, leer_estado: LeerEstadoOperativo = estado_sin_sondeo) -> None:
     """Publica el latido utilizando el contrato oficial de Novit."""
 
     if not cliente.conectado.is_set():
@@ -162,11 +163,16 @@ def publicar_estado(cliente: mqtt.Client) -> None:
         )
         return
 
+    enlace_ok, pendientes = leer_estado()
+    if pendientes is None:
+        logger.warning("Heartbeat omitido: pendientes externos desconocidos")
+        return
+
     estado = EstadoSistema(
         ts=datetime.now(timezone.utc),
         sistema=os.getenv("SISTEMA_NOMBRE", "Eduardo-Trigo"),
-        enlace_ok=True,  # Provisional: implementar detección real.
-        pendientes_sincronizar=0,  # Provisional: implementar cola.
+        enlace_ok=enlace_ok,
+        pendientes_sincronizar=pendientes,
     )
 
     resultado = cliente.publish(
@@ -187,24 +193,17 @@ def publicar_estado(cliente: mqtt.Client) -> None:
         )
 
 
-def iniciar_heartbeat(cliente: mqtt.Client) -> None:
-    """Inicia un hilo que publica un latido cada 30 segundos."""
-
-    def tarea():
-        while True:
-
-            # Bloquea el hilo hasta confirmar conexión.
-            cliente.conectado.wait()
-
-            publicar_estado(cliente)
-
-            # Espera antes del siguiente latido.
-            threading.Event().wait(INTERVALO_HEARTBEAT)
-
-    hilo = threading.Thread(
-        target=tarea,
-        daemon=True,
-        name="pia3-heartbeat",
-    )
-
-    hilo.start()
+def ejecutar_heartbeat(
+    cliente: mqtt.Client, detener: threading.Event, leer_estado: LeerEstadoOperativo = estado_sin_sondeo,
+) -> None:
+    """Publica cada 30 segundos mientras el agente está activo."""
+    while not detener.is_set():
+        if not cliente.conectado.wait(timeout=1.0):
+            continue
+        if detener.is_set():
+            break
+        try:
+            publicar_estado(cliente, leer_estado)
+        except Exception:
+            logger.exception("Error publicando heartbeat")
+        detener.wait(INTERVALO_HEARTBEAT)
