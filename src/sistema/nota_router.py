@@ -7,6 +7,8 @@ from collections.abc import Callable
 from pydantic import ValidationError
 from planta_contrato import NotaRecorrida, Topicos
 
+from sistema.note_latency import marca, registrar
+
 logger = logging.getLogger(__name__)
 
 
@@ -19,6 +21,7 @@ def recibir_nota_mqtt(
 
     if topico != Topicos.RECORRIDAS:
         return False
+    recepcion = marca()
 
     try:
         nota = NotaRecorrida.model_validate_json(payload)
@@ -30,6 +33,7 @@ def recibir_nota_mqtt(
         )
         return False
 
+    registrar(nota.id, "recepcion_mqtt", fin=recepcion, ts_nota=nota.ts.isoformat())
     if not nota.audio_url and not nota.id.startswith("VIVO-"):
         logger.warning(
             "Nota %s sin audio: requiere tratamiento separado",

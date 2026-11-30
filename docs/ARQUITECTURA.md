@@ -58,6 +58,12 @@ SQLite sigue siendo la fuente de notas, partes, episodios, evidencia y outbox. P
 
 El worker de partes descarga fotos después de preparar el mensaje de tablet. El contexto del parte y sus versiones conservan los metadatos que se proyectan en memoria. Los binarios se deduplican por SHA-256 en SQLite y se guardan junto al parte y su outbox. La descarga tiene su propio aislamiento dentro del presupuesto del turno. [Parte por voz](SPEC_PARTE_VOZ.md#fotografías)
 
+## Inferencia local experimental en el Issue #37
+
+El `WorkerPartes` puede consultar Ollama por HTTP desde su cadena de LangChain después de derivar el plan fundamentado. El adaptador tiene un aislador propio y devuelve filas propuestas. El worker usa la misma persistencia transaccional y confirmación humana. La recepción MQTT, la detección S1–S4, la clasificación B1, el heartbeat y sus outboxes siguen sus flujos independientes.
+
+El perfil `llm-experimental` conecta Ollama solo a `planta-lan`, con 1 CPU y 4 GiB. La bandera del agente se activa por separado en el laboratorio. Las marcas `latencia_nota` y `parte_runtime` enlazan recepción, cola, audio, STT, contexto, validación, persistencia y acuse del broker mediante IDs. En el ensayo con Qwen real, la nota clara cerró por fallback y un S4 independiente llegó al broker durante una generación diagnóstica. [Mini spec](SPEC_AGENT_RUNTIME.md#experimento-ollama-del-issue-37) · [Validación](VALIDACION_LLM_LOCAL.md)
+
 ## Memoria conversacional en el Issue #17
 
 SQLite registra una revisión pendiente en la misma transacción que cambia la nota, el parte o una respuesta. Un hilo independiente extrae una captura consistente, cierra la lectura SQLite y escribe en PostgreSQL. El reconocimiento local sigue al commit remoto y las revisiones menores o repetidas se descartan en PostgreSQL. La consulta por ID devuelve el documento remoto y el estado de sincronización respecto de SQLite. [Mini spec y política de memoria](SPEC_MEMORIA_CONVERSACIONAL.md)

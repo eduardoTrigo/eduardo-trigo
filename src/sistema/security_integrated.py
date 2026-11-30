@@ -92,12 +92,22 @@ def main():
         logger.info("Modo seguro: publicaciones desactivadas")
 
     logger.info("Cargando motor Whisper")
+    logging.getLogger("sistema.whisper_adapter").setLevel(logging.WARNING)
     motor = TranscripcionPrioritaria(WhisperLocal(modelo="base"), almacen.hay_seguridad_lista)
+    logger.info("Motor Whisper disponible")
     planta_partes = ClientePlanta(planta.url)
+    modelo = None
+    if os.getenv("PIA3_LLM_EXPERIMENTAL") == "1":
+        try:
+            from sistema.part_ollama import proveedor_experimental
+        except ImportError:
+            logger.warning("Adaptador Ollama experimental no disponible")
+        else:
+            modelo = proveedor_experimental()
     worker_partes = WorkerPartes(
         partes, planta_partes.catalogo, historial=planta_partes.historial, fuentes_con_timeout=True,
         transcribir_respuesta=motor.transcribir_respuesta, hay_seguridad=almacen.hay_seguridad_lista,
-        foto=planta_partes.foto_parte,
+        foto=planta_partes.foto_parte, modelo=modelo,
     )
     worker_b1 = WorkerClasificacionB1(
         AlmacenClasificacionB1(almacen.ruta), partial(planta.catalogo, requerir_sensores=True),

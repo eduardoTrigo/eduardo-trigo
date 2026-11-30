@@ -1,4 +1,7 @@
+import asyncio
 import json
+import logging
+from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 from time import perf_counter
 from types import SimpleNamespace
@@ -9,7 +12,7 @@ import paho.mqtt.client as mqtt
 import pytest
 from planta_contrato import EstadoSistema, EventoSistema, MensajeTablet, Topicos
 
-from sistema.mqtt_client import conectar_mqtt
+from sistema.mqtt_client import conectar_mqtt, publicar_estado
 from sistema.outbox_publisher import publicar_siguiente
 from sistema.part_context import ClientePlanta
 from sistema.part_worker import WorkerPartes
@@ -18,6 +21,7 @@ from sistema.security_integrated import ejecutar_heartbeat
 from sistema.security_persistent_processor import crear_procesador_persistente
 from test_part_clarification import catalogo
 from test_part_messages import preparar
+from test_part_ollama import _servidor
 from test_part_workflow import respuesta, resultado
 from test_security_messages import crear_nota
 from test_sensor_mqtt import mensaje as mensaje_sensor
@@ -31,7 +35,8 @@ from test_transcription_service import crear_wav_prueba
     ("S3", "Sale humo de la bomba."),
     ("S4", "Hay un operador herido."),
 ])
-def test_mqtt_wav_seguridad_y_parte_confirmado_tras_reinicio(tmp_path, monkeypatch, condicion, frase):
+def test_mqtt_wav_seguridad_y_parte_confirmado_tras_reinicio(tmp_path, monkeypatch, caplog, condicion, frase):
+    caplog.set_level(logging.INFO)
     notas, alertas, borradores, partes, _ = preparar(tmp_path)
     broker = MagicMock()
     broker.subscribe.return_value = (mqtt.MQTT_ERR_SUCCESS, 1)
@@ -118,6 +123,19 @@ def test_mqtt_wav_seguridad_y_parte_confirmado_tras_reinicio(tmp_path, monkeypat
     assert len(ids) == len(set(ids)) == 3
     assert all(p["qos"] == 1 for p in publicaciones)
     assert audio_urls == [nota.audio_url, alerta.audio_url] and stt.transcribir.call_count == 2
+    latencias = [json.loads(r.message.split(" ", 1)[1]) for r in caplog.records
+                 if r.message.startswith("latencia_nota ")]
+    trazas = [json.loads(r.message.split(" ", 1)[1]) for r in caplog.records
+              if r.message.startswith("parte_runtime ")]
+    for original in (nota, alerta):
+        etapas = {r["etapa"]: r for r in latencias if r["nota_id"] == original.id}
+        assert {"recepcion_mqtt", "salida_cola_seguridad", "descarga_http", "stt",
+                "persistencia_seguridad", "publicacion_mqtt", "puback_mqtt", "confirmacion_outbox"} <= etapas.keys()
+        assert etapas["recepcion_mqtt"]["ts_nota"] == original.ts.isoformat()
+        assert all(r["ts_utc"].endswith("+00:00") for r in etapas.values())
+        assert etapas["puback_mqtt"]["duracion_ms"] >= 0
+    assert any(r["etapa"] == "construir_contexto" and "ts_utc" in r for r in trazas if r["nota_id"] == nota.id)
+    assert "1640 de descarga" not in json.dumps([latencias, trazas])
     print(json.dumps({
         "prueba": "integracion_con_dobles", "condicion": condicion, "publicaciones_validas": len(ids),
         "duplicados": len(ids) - len(set(ids)), "reinicio": True,
@@ -142,6 +160,62 @@ def test_heartbeat_integrado_solicita_intervalo_y_publica_contrato():
         assert envio["topic"] == Topicos.ESTADO and envio["qos"] == 1
         EstadoSistema.model_validate_json(envio["payload"], strict=True)
     print(json.dumps({"prueba": "heartbeat_con_dobles", "publicaciones_validas": 2, "intervalo_configurado_s": 30}))
+
+
+def test_alerta_y_heartbeat_mientras_ollama_esta_en_vuelo(tmp_path, monkeypatch):
+    notas, alertas, borradores, partes, _ = preparar(tmp_path)
+    broker = MagicMock()
+    broker.subscribe.return_value = (mqtt.MQTT_ERR_SUCCESS, 1)
+    broker.publish.return_value.rc = mqtt.MQTT_ERR_SUCCESS
+    broker.publish.return_value.is_published.return_value = True
+    monkeypatch.setattr(mqtt, "Client", lambda **_: broker)
+    cliente = conectar_mqtt(crear_entrada_persistente(notas))
+    cliente.on_connect(cliente, None, None, 0, None)
+
+    monkeypatch.setattr("sistema.security_pipeline.descargar_audio", lambda _: crear_wav_prueba())
+    stt = MagicMock()
+    stt.transcribir.side_effect = ["La dos está en 1640 de descarga.", "Hay un chorro de agua a presión."]
+    procesar = crear_procesador_persistente(notas, stt)
+    nota = crear_nota()
+    alerta = nota.model_copy(update={"id": "NOTA-OLLAMA-S1"})
+
+    def recibir(nota):
+        cliente.on_message(cliente, None, SimpleNamespace(
+            topic=Topicos.RECORRIDAS, payload=nota.model_dump_json().encode(),
+        ))
+        assert procesar(notas.reclamar_siguiente())
+
+    inicio, terminar = Event(), Event()
+
+    async def chat(datos):
+        inicio.set()
+        while not terminar.is_set():
+            await asyncio.sleep(0.01)
+        return httpx.Response(503)
+
+    worker = WorkerPartes(partes, catalogo, modelo=_servidor(chat=chat))
+    recibir(nota)
+    with ThreadPoolExecutor(max_workers=1) as ejecutor:
+        resultado_parte = ejecutor.submit(worker.procesar_siguiente)
+        try:
+            assert inicio.wait(4) and not resultado_parte.done()
+            recibir(alerta)
+            assert notas.obtener_estado(alerta.id) == "completada"
+            assert publicar_siguiente(alertas, cliente)
+            evento = EventoSistema.model_validate_json(broker.publish.call_args.kwargs["payload"], strict=True)
+            assert evento.id == f"SEG-{alerta.id}-S1"
+            assert publicar_siguiente(alertas, cliente)
+            aviso = MensajeTablet.model_validate_json(broker.publish.call_args.kwargs["payload"], strict=True)
+            assert "radio" in aviso.texto and not aviso.espera_respuesta
+            publicar_estado(cliente)
+            assert broker.publish.call_args.kwargs["topic"] == Topicos.ESTADO
+            assert not resultado_parte.done()
+        finally:
+            terminar.set()
+        assert resultado_parte.result(timeout=5)
+    assert partes.obtener(nota.id).estado == "borrador_pendiente"
+    assert partes.estado_ejecucion(nota.id).consumo.reintentos == 1
+    assert publicar_siguiente(borradores, cliente)
 
 
 @pytest.mark.parametrize("carga_b1", [False, True], ids=["sin-carga", "cola-saturada"])

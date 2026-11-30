@@ -40,6 +40,8 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
       POSTGRES_CONNECT_TIMEOUT: ${POSTGRES_CONNECT_TIMEOUT:-5}
       PIA3_RAG_CORPUS_ID: ${PIA3_RAG_CORPUS_ID:-}
+      PIA3_LLM_EXPERIMENTAL: ${PIA3_LLM_EXPERIMENTAL:-0}
+      PIA3_LLM_URL: http://ollama-llm:11434
 
       # Publicacion de alertas desactivada
       # durante las pruebas iniciales
@@ -109,6 +111,38 @@ services:
       start_period: 10s
     cpus: 1.0
     mem_limit: 1g
+
+  ollama-llm:
+    profiles: [llm-experimental]
+    image: ollama/ollama:0.40.19@sha256:7e8c7ba387b11b09dcce1eff1118b1ab433564ed263434a7730c209f2ee346f4
+    pull_policy: never
+    networks:
+      - planta-lan
+    labels:
+      academia.planta: "pc"
+    environment:
+      OLLAMA_HOST: "0.0.0.0:11434"
+      OLLAMA_MODELS: /modelos
+      OLLAMA_NO_CLOUD: "1"
+      OLLAMA_NOPRUNE: "1"
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_MAX_QUEUE: "1"
+      OLLAMA_MAX_LOADED_MODELS: "1"
+      CUDA_VISIBLE_DEVICES: "-1"
+    volumes:
+      - type: bind
+        source: ${PIA3_LLM_MODELOS:-./data_runtime/modelos_llm}
+        target: /modelos
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: [CMD-SHELL, "OLLAMA_HOST=127.0.0.1:11434 ollama list"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+    cpus: 1.0
+    mem_limit: 4g
 
 networks:
   planta-lan:

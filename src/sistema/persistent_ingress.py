@@ -6,6 +6,7 @@ from collections.abc import Callable
 
 from planta_contrato import NotaRecorrida
 
+from sistema.note_latency import marca, registrar
 from sistema.note_store import AlmacenNotas
 
 logger = logging.getLogger(__name__)
@@ -18,9 +19,11 @@ def crear_entrada_persistente(
 
     def recibir_nota(nota: NotaRecorrida) -> bool:
         try:
+            inicio = marca()
             nueva = almacen.guardar(nota)
 
             if nueva:
+                registrar(nota.id, "ingreso_durable", inicio=inicio)
                 logger.info(
                     "Nota %s guardada en SQLite",
                     nota.id,
