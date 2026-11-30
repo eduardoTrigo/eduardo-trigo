@@ -97,11 +97,12 @@ test -e .env || cp .env.example .env
 
 Completa `POSTGRES_ADMIN_PASSWORD` y `POSTGRES_PASSWORD` en `.env` con dos contraseñas aleatorias distintas generadas por un gestor de contraseñas. Usa comillas simples si contienen `$`. El archivo está excluido de Git. [Plantilla `.env.example`](.env.example)
 
-Prepara los pesos STT antes del primer arranque. El Compose principal selecciona `small` y lee `data_runtime/modelos_stt/small-536b066` en solo lectura. `PIA3_STT_MODELOS_DIR` permite cambiar el directorio padre y `PIA3_STT_MODELO=base` selecciona la alternativa preparada. [Descarga previa, verificación y uso con el corrector](docs/VALIDACION_STT_SEGURIDAD.md#preparación-y-corrector-oficial)
+Prepara los pesos STT en el host, desde el repositorio del agente, antes de iniciar Docker Compose.
 
-```bash
-python scripts/preparar_modelos_stt.py
-```
+- **Primera instalación.** Ejecuta `python scripts/preparar_modelos_stt.py --descargar` para preparar los archivos faltantes y verificar su SHA-256.
+- **Pesos ya preparados.** Ejecuta `python scripts/preparar_modelos_stt.py` sin `--descargar` para verificar su integridad.
+
+El Compose principal selecciona `small` y monta `data_runtime/modelos_stt` en solo lectura. El agente carga `small-536b066` y funciona offline. Para usar otro directorio padre, configura `PIA3_STT_MODELOS_DIR`. Si indicas al script un `--destino` alternativo, configura esa misma ruta en `PIA3_STT_MODELOS_DIR` para Compose. `PIA3_STT_MODELO=base` selecciona la alternativa preparada. [Descarga previa, verificación y uso con el corrector](docs/VALIDACION_STT_SEGURIDAD.md#preparación-y-corrector-oficial)
 
 | Variables | Uso |
 | --- | --- |

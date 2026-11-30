@@ -4,7 +4,13 @@ Usar una planta de demostración con proyecto, redes y volúmenes propios. La pr
 
 ## 1. Arranque y verificación
 
-1. Preparar los cuatro archivos de `small` con la revisión fijada. En el repositorio del agente, ejecutar `python scripts/preparar_modelos_stt.py`. Si los archivos preparados viven fuera de `data_runtime/modelos_stt`, configurar `PIA3_STT_MODELOS_DIR` con el directorio padre. El montaje es de solo lectura.
+1. Preparar los cuatro archivos de `small` en el host, desde el repositorio del agente, antes de iniciar Docker Compose.
+
+   - **Primera instalación.** Ejecutar `python scripts/preparar_modelos_stt.py --descargar` para preparar los archivos faltantes y verificar su SHA-256.
+   - **Pesos ya preparados.** Ejecutar `python scripts/preparar_modelos_stt.py` sin `--descargar` para verificar su integridad.
+
+   Si los pesos están fuera de `data_runtime/modelos_stt`, configurar `PIA3_STT_MODELOS_DIR` con el directorio padre. Si se usa `--destino` en el script, configurar la misma ruta en `PIA3_STT_MODELOS_DIR` para Compose. Docker Compose monta los pesos en solo lectura y el agente funciona offline.
+
 2. Preparar `.env` a partir de `.env.example` y configurar contraseñas distintas para los roles PostgreSQL administrativo y de aplicación. En una base existente, aplicar las migraciones que falten. [Instalación y migraciones](../README.md#postgresql-16-con-pgvector)
 3. Levantar la planta desde su directorio con `docker compose up -d`. Desde el repositorio del agente, ejecutar lo siguiente.
 
