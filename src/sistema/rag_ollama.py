@@ -70,7 +70,8 @@ class EmbeddingOllama:
         return self.documentos(textos, timeout_s=timeout_s)
 
     def _cliente(self):
-        return httpx.AsyncClient(base_url=self._url, trust_env=False, follow_redirects=False,
+        # _identificar y _generar limitan todas las solicitudes con asyncio.timeout.
+        return httpx.AsyncClient(base_url=self._url, trust_env=False, follow_redirects=False,  # nosec B113
                                  transport=self._transporte, timeout=None)
 
     async def _verificar_digest(self, cliente):

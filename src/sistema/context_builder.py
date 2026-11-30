@@ -366,7 +366,7 @@ class _Seleccion:
         citas = {d.resultado.cita: d for d in self.documentos if d.resultado.tipo_documento != "historial"}
         resultados = []
         vistos = set()
-        for limite in sorted(self.solicitud.datos.limites_documentales, key=lambda l: l.model_dump_json()):
+        for limite in sorted(self.solicitud.datos.limites_documentales, key=lambda item: item.model_dump_json()):
             clave = limite.model_dump_json()
             if clave in vistos:
                 self.marcar("buscar_manuales", "duplicado")

@@ -3,7 +3,8 @@
 import argparse
 import json
 import re
-import subprocess
+# Git local con argv, sin shell.
+import subprocess  # nosec B404
 from io import BytesIO
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
@@ -28,11 +29,12 @@ def exportar(repo: Path, commit: str, destino: Path) -> None:
         raise ValueError("Se requiere el SHA completo del commit oficial")
     repo = repo.resolve(strict=True)
     git = ["git", "-c", f"safe.directory={repo.as_posix()}", "-C", str(repo)]
-    confirmado = subprocess.check_output([*git, "rev-parse", "--verify", f"{commit}^{{commit}}"])
+    # El SHA cumple el formato completo y FUENTES contiene las rutas constantes.
+    confirmado = subprocess.check_output([*git, "rev-parse", "--verify", f"{commit}^{{commit}}"])  # nosec B603
     if confirmado.decode().strip() != commit:
         raise ValueError("La referencia debe identificar exactamente el commit oficial")
     fuentes = {
-        nombre: subprocess.check_output([*git, "show", f"{commit}:{ruta}"])
+        nombre: subprocess.check_output([*git, "show", f"{commit}:{ruta}"])  # nosec B603
         for nombre, ruta in FUENTES.items()
     }
     ordenes = json.loads(fuentes["ordenes.json"])

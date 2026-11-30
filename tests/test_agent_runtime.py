@@ -1,6 +1,7 @@
 import json
 import logging
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from threading import Event
 from time import monotonic
@@ -8,7 +9,9 @@ from time import monotonic
 import pytest
 from langchain_core.runnables import RunnableSequence
 
-from sistema.execution_budget import ConsumoEjecucion, ControlEjecucion, CorteEjecucion, PresupuestoEjecucion
+from sistema.execution_budget import (
+    AisladorLecturas, ConsumoEjecucion, ControlEjecucion, CorteEjecucion, PresupuestoEjecucion,
+)
 from sistema.part_agent import ModeloNoDisponible
 from sistema.part_worker import WorkerPartes
 from sistema.plant_tool_models import HistorialSensores, Muestra
@@ -38,33 +41,55 @@ def test_cadena_real_persiste_consumo_y_requiere_operador(tmp_path):
     assert final.consumo.pasos > primero.consumo.pasos and final.consumo.interacciones == 1
 
 
-def test_timeout_real_descarta_resultado_tardio_y_protege_alerta(tmp_path):
+def test_plazo_real_de_lectura_reserva_tiempo_para_el_cierre():
+    liberar = Event()
+    presupuesto = PresupuestoEjecucion(tiempo_s=0.25, reserva_cierre_s=0.05)
+    aislador = AisladorLecturas()
+    inicio = monotonic()
+    control = ControlEjecucion("nota", "turno", presupuesto, ConsumoEjecucion(),
+                               inicio=inicio, reloj=monotonic, cancelada=lambda: False)
+    try:
+        with pytest.raises(CorteEjecucion, match="^timeout_global$"):
+            aislador.invocar(lambda: liberar.wait(3), control)
+        assert 0.20 <= monotonic() - inicio < 1.5
+    finally:
+        liberar.set()
+
+
+def test_timeout_descarta_resultado_tardio_y_protege_alerta(tmp_path):
     notas, alertas, borradores, partes, _ = preparar(tmp_path)
-    en_curso, liberar, regreso = Event(), Event(), Event()
+    en_curso, vencer, liberar, regreso = Event(), Event(), Event(), Event()
+    catalogo = definicion_planta()
 
     def catalogo_lento():
         en_curso.set()
-        liberar.wait(3)
+        assert liberar.wait(15)
         regreso.set()
-        return definicion_planta()
+        return catalogo
 
     nota = crear_nota()
     transcribir_nota(notas, nota, "La dos está en 1640 de descarga")
     worker = WorkerPartes(partes, catalogo_lento, presupuesto=PresupuestoEjecucion(
         tiempo_s=0.25, reserva_cierre_s=0.05,
-    ))
-    try:
-        inicio = monotonic()
-        assert worker.procesar_siguiente()
-        assert en_curso.is_set() and not regreso.is_set() and monotonic() - inicio < 1.5
-        assert partes.obtener(nota.id).estado == "revision_manual"
-        assert partes.estado_ejecucion(nota.id).motivo == "timeout_global"
-        alarma = nota.model_copy(update={"id": "NOTA-RUNTIME-S1"})
-        transcribir_nota(notas, alarma, "Hay un chorro de agua a presión")
-        assert alertas.pendientes() == 2
-    finally:
-        liberar.set()
-    assert regreso.wait(1) and borradores.pendientes() == 0
+    ), reloj=lambda: 0.21 if vencer.is_set() else 0.0)
+    with ThreadPoolExecutor(max_workers=1) as ejecutor:
+        turno = ejecutor.submit(worker.procesar_siguiente)
+        try:
+            assert en_curso.wait(5)
+            alarma = nota.model_copy(update={"id": "NOTA-RUNTIME-S1"})
+            transcribir_nota(notas, alarma, "Hay un chorro de agua a presión")
+            assert alertas.pendientes() == 2 and not turno.done()
+
+            vencer.set()
+            assert turno.result(timeout=5) and not regreso.is_set()
+            assert partes.obtener(nota.id).estado == "revision_manual"
+            assert partes.estado_ejecucion(nota.id).motivo == "timeout_global"
+        finally:
+            liberar.set()
+
+    assert regreso.wait(5)
+    assert partes.obtener(nota.id).estado == "revision_manual"
+    assert borradores.pendientes() == 0
 
 
 @pytest.mark.parametrize(("limite", "motivo"), [
