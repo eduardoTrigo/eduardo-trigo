@@ -41,14 +41,16 @@ evaluacion/     Evaluación y métricas
 Crear y activar un entorno virtual en Windows (Git Bash):
 
 ```bash
-py -3 -m venv .venv
+py -3.12 -m venv .venv
 source .venv/Scripts/activate
 ```
 
-Instalar el proyecto y sus dependencias:
+Instalar el proyecto y sus dependencias de prueba con las versiones de CI:
 
 ```bash
-python -m pip install -e ".[dev]"
+python -m pip install -c requirements/ci-constraints.txt pip
+python -m pip install --build-constraint requirements/ci-constraints.txt \
+  -c requirements/runtime-constraints.txt -c requirements/ci-constraints.txt -e ".[dev]"
 ```
 
 Comprobar el contrato oficial:
@@ -56,6 +58,10 @@ Comprobar el contrato oficial:
 ```bash
 python -c "from planta_contrato import EstadoSistema; print('Contrato Novit instalado correctamente')"
 ```
+
+## Integración continua
+
+Los PR a `main` y los push a esa rama validan Pytest con el corpus oficial, Ruff, Bandit, pip-audit, Gitleaks y Docker Compose. La CI usa Python 3.12 y conserva informes técnicos temporales. Las integraciones con servicios y la evaluación oficial se ejecutan de forma explícita en entornos aislados. [Controles, instalación reproducible y comandos locales](docs/DEVSECOPS.md)
 
 ## Estado del desarrollo
 

@@ -71,22 +71,17 @@ El espacio libre en C: pasó de 11,33 GB a 11,32 GB al terminar la preparación.
 | `tokenizer.json` | `fb7b63191e9bb045082c79fd742a3106a12c99513ab30df4a0d47fa6cb6fd0ab` | `fb7b63191e9bb045082c79fd742a3106a12c99513ab30df4a0d47fa6cb6fd0ab` |
 | `vocabulary.txt` | `34ce3fe1c5041027b3f8d42912270993f986dbc4bb34cf27f951e34a1e453913` | `34ce3fe1c5041027b3f8d42912270993f986dbc4bb34cf27f951e34a1e453913` |
 
-1. Desde el repositorio del alumno, prepara `data_runtime/modelos_stt/small-536b066` con los cuatro archivos anteriores. Puedes copiar una carpeta ya verificada. En una instalación nueva con acceso al repositorio de pesos, esta descarga previa se hace en el host, antes de iniciar Compose. Para preparar `base`, cambia `modelo`, `revision` y `carpeta` a `base`, `ebe41f70d5b6dfa9166e2c581c45c9c0cfc57b66` y `base-ebe41f7`, respectivamente.
+1. Desde el repositorio del alumno, verifica la carpeta `data_runtime/modelos_stt/small-536b066` con el script de preparación. Puedes copiar una carpeta ya verificada. En una instalación nueva, ejecuta con `--descargar` en el host, antes de iniciar Compose. El script reutiliza los archivos válidos y compara cada descarga con el SHA-256 de la tabla antes de publicarla.
 
    ```bash
-   modelo=small
-   revision=536b0662742c02347bc0e980a01041f333bce120
-   carpeta=small-536b066
-   destino="${PIA3_STT_MODELOS_DIR:-./data_runtime/modelos_stt}/$carpeta"
-   mkdir -p "$destino"
-   for archivo in config.json model.bin tokenizer.json vocabulary.txt; do
-     curl -fL --output "$destino/$archivo" \
-       "https://huggingface.co/Systran/faster-whisper-$modelo/resolve/$revision/$archivo" || exit 1
-   done
-   (cd "$destino" && sha256sum config.json model.bin tokenizer.json vocabulary.txt)
+   python scripts/preparar_modelos_stt.py
+   # Solo para aprovisionar archivos faltantes antes de iniciar Compose:
+   # python scripts/preparar_modelos_stt.py --descargar
+   # Para verificar la alternativa:
+   # python scripts/preparar_modelos_stt.py --modelo base
    ```
 
-2. Comprueba los cuatro SHA-256 contra la tabla. Si usas otra ubicación, exporta `PIA3_STT_MODELOS_DIR` con la ruta del directorio padre accesible para Docker. Para instalar solo `small`, basta su carpeta. Selecciona `PIA3_STT_MODELO=base` únicamente con `base-ebe41f7` preparado.
+2. Si usas otra ubicación, exporta `PIA3_STT_MODELOS_DIR` con la ruta del directorio padre accesible para Docker o indica ese directorio al script con `--destino`. Para instalar solo `small`, basta su carpeta. Selecciona `PIA3_STT_MODELO=base` únicamente con `base-ebe41f7` preparado. [Script y revisiones exactas](../scripts/preparar_modelos_stt.py)
 3. Con las credenciales de PostgreSQL configuradas según el README, ejecuta `docker compose -f docker-compose.yml config --quiet` desde el repositorio del alumno. Para el corrector, exporta las variables de STT en la misma sesión que lanza Python. Para usar el directorio predeterminado, omite la exportación de `PIA3_STT_MODELOS_DIR`.
 
    ```bash

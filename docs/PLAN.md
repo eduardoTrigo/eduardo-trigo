@@ -80,13 +80,14 @@ Los resultados oficiales del [Issue #11](EVALUACION_ISSUE11.md) corresponden a l
 | 5 | Tools y MCP | [#19 · Siete consultas de solo lectura](https://github.com/eduardoTrigo/eduardo-trigo-Novit2026/issues/19) y [#21 · Dos tools por MCP](https://github.com/eduardoTrigo/eduardo-trigo-Novit2026/issues/21). | El catálogo local incorpora `buscar_manuales` en el Issue #25. |
 | 6 | RAG y contexto de entrega | [#23 · Ingesta](https://github.com/eduardoTrigo/eduardo-trigo-Novit2026/issues/23), [#25 · Recuperación y evaluación](https://github.com/eduardoTrigo/eduardo-trigo-Novit2026/issues/25), [#27 · Context Builder](https://github.com/eduardoTrigo/eduardo-trigo-Novit2026/issues/27) y [#35 · Coseno y RRF](https://github.com/eduardoTrigo/eduardo-trigo-Novit2026/issues/35). | Ingesta, FTS, recuperación experimental, evaluador y contexto estructurado disponibles. La activación operativa requiere un modelo autorizado. |
 | 7 | Continuidad y estado operativo | [#33 · Heartbeat y continuidad](https://github.com/eduardoTrigo/eduardo-trigo-Novit2026/issues/33) | Monitoreo por proxy y conteo de fuentes externas. E2 requiere un destino de sincronización operativo. [Especificación](SPEC_CONTINUIDAD_OPERATIVA.md) |
+| 8 | Controles de integración continua | [#41 · Pipeline DevSecOps](https://github.com/eduardoTrigo/eduardo-trigo-Novit2026/issues/41) | Revisar el parche y verificar los checks en Actions. [Controles y comandos](DEVSECOPS.md) |
 
 ## Riesgos conocidos
 
 - **Arranque sin Internet.** La corrida observada hizo peticiones a Hugging Face antes del primer latido. Un volumen de modelos vacío o una condición de enlace adversa puede dejar al agente sin inicializar.
 - **Demora y regresiones de seguridad.** Las colas son secuenciales. Descarga, STT y acuses comparten el presupuesto de 30 s. Los tests de texto cubren frases elegidas y aún falta comprobar la robustez con voz de campo.
 - **Persistencia y recepción.** MQTT entra con QoS 0 por defecto. La recuperación protege las notas ya guardadas. IDs repetidos entre corridas pueden omitir una nota y QoS 1 puede provocar reenvíos tras una confirmación local incompleta.
-- **Versiones.** El contrato se instala desde una referencia Git sin SHA fijado. El desfasaje de imagen observado muestra por qué conviene registrar la versión instalada y la imagen de cada prueba.
+- **Versiones.** El contrato se fija por SHA y la CI comprueba la procedencia instalada. El desfasaje de imagen observado muestra por qué conviene registrar la versión instalada y la imagen de cada prueba. [Constraints y auditoría](DEVSECOPS.md#dependencias-y-herramientas)
 - **Memoria del parte.** El contrato `FilaParte` tiene `tag`, `variable`, `valor`, `unidad` y `observacion`. El diseño del parte persistido debe representar hora y asociación de fotos y conservar la validez del payload oficial de la tablet.
 
 ## Próximo paso
@@ -95,4 +96,4 @@ Tras la revisión humana del Issue #17, aplicar la migración a instalaciones ex
 
 Para RAG, seleccionar la versión ingresada mediante `PIA3_RAG_CORPUS_ID`. El proveedor BGE-M3 es experimental y su autorización sigue pendiente. [Búsqueda y configuración](SPEC_RAG_RETRIEVAL.md)
 
-Continuar provisionalmente con `faster-whisper base` en las pruebas técnicas. La autorización oficial puede verificarse en paralelo. El arranque sin Internet con caché vacía sigue pendiente.
+Verificar los checks del Issue #41 en Actions tras la revisión del parche. El Issue #43 repite la evaluación oficial con el modelo `faster-whisper small` preparado de antemano. `base` queda disponible como alternativa. [Preparación offline](VALIDACION_STT_SEGURIDAD.md)

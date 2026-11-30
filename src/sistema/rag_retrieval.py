@@ -134,6 +134,7 @@ _FILTROS_OPERATIVOS = """
              AND jsonb_array_length(d.metadatos->'equipos') = 0))
 """
 
+# Solo se interpolan fragmentos SQL constantes. Las consultas usan parámetros del driver.
 _FTS_BASE = f"""
 WITH consulta AS (
     SELECT coalesce(string_agg(quote_literal(lexema), ' | ' ORDER BY lexema), '')::tsquery AS q
@@ -145,7 +146,7 @@ JOIN rag.documento d ON (d.corpus_id, d.id) = (c.corpus_id, c.documento_id)
 CROSS JOIN consulta
 WHERE c.corpus_id = %(corpus)s AND c.texto_busqueda @@ q
 ORDER BY puntaje DESC, c.id COLLATE "C" LIMIT %(top_k)s
-"""
+"""  # nosec B608
 
 _FTS_OPERATIVA = f"""
 WITH codigos_falla AS MATERIALIZED (
@@ -194,7 +195,7 @@ FROM candidatos ca
 JOIN rag.chunk c ON c.corpus_id = %(corpus)s AND c.id = ca.id
 JOIN rag.documento d ON (d.corpus_id, d.id) = (c.corpus_id, c.documento_id)
 ORDER BY ca.puntaje DESC, c.id COLLATE "C" LIMIT %(top_k)s
-"""
+"""  # nosec B608
 
 _COSENO = f"""
 SELECT {_FILAS}, 1.0 - (e.vector OPERATOR(public.<=>) %(vector)s::public.vector) AS puntaje
@@ -204,7 +205,7 @@ JOIN rag.documento d ON (d.corpus_id, d.id) = (c.corpus_id, c.documento_id)
 WHERE c.corpus_id = %(corpus)s AND e.espacio = %(espacio)s AND e.dimensiones = %(dimensiones)s
 {_FILTROS_OPERATIVOS}
 ORDER BY puntaje DESC, c.id COLLATE "C" LIMIT %(top_k)s
-"""
+"""  # nosec B608
 
 _ESPACIO = """
 SELECT c.chunks

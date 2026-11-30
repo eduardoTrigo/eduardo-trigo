@@ -11,7 +11,7 @@ flowchart LR
     DB --> W["Worker persistente"]
     W --> H["HTTP · descarga del WAV"]
     H --> V["Validación WAV"]
-    V --> S["STT local · Whisper base"]
+    V --> S["STT local · Whisper small"]
     S --> D["Detector S1–S4"]
     D --> T["Transacción · completa nota y encola mensajes"]
     T --> O["SQLite · outbox"]
@@ -91,6 +91,10 @@ El ensamblador recibe datos tipados ya obtenidos, selecciona fuentes y turnos po
 ## Runtime del parte en el Issue #29
 
 `WorkerPartes` ejecuta una `RunnableSequence` por turno con extracción o interpretación, Context Builder y validación estructurada. La cadena produce un plan y el worker entrega la persistencia al almacén existente. SQLite registra la reserva del turno, el consumo y el estado, junto con mensaje y outbox cuando corresponde. El circuito de seguridad conserva sus propios workers y el catálogo del parte tiene una caché independiente. [Mini spec y evidencia](SPEC_AGENT_RUNTIME.md)
+
+## Validación de cambios
+
+GitHub Actions ejecuta la suite habitual con dobles y con el corpus oficial verificado. Comprueba procedencia del contrato, analiza el código y las dependencias, examina el historial en busca de secretos y resuelve Compose con la plantilla de entorno. Los ensayos con servicios, modelos e infraestructura de la planta conservan sus entornos de ejecución dedicados. [Pipeline de CI](DEVSECOPS.md)
 
 ## Arquitectura propuesta para completar Entrega 1
 

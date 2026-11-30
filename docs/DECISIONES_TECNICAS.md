@@ -100,3 +100,9 @@ Este registro conserva el motivo y el estado de cada decisión. El seguimiento d
 - **Estado** · Small multilingüe es el candidato operativo y el predeterminado del Compose que lee el corrector. Ambos modelos se preparan antes del arranque y se montan en solo lectura. `PIA3_STT_MODELO=base` selecciona la alternativa explícita. La autorización académica está pendiente.
 - **Justificación** · Small D detectó los siete casos inseguros reservados, obtuvo cero falsas alarmas en 15 controles y llegó a 8/10 con los WAV históricos. El mayor coste de STT mantuvo la entrega S1 por debajo de 30 s en fuga-sin-enlace.
 - **Alcance** · Se conserva un único motor residente. Las reglas de seguridad cubren dos variantes lingüísticas con términos de riesgo explícitos. El detector mantiene la validación de negaciones y la independencia del proveedor LLM. [Validación STT](VALIDACION_STT_SEGURIDAD.md)
+
+## DT-16 · Fijar el contrato y los entornos de CI con pip
+
+- **Estado** · Implementación local del Issue #41, pendiente de la primera corrida en Actions.
+- **Justificación** · El SHA identifica el contrato instalado en el entorno validado. Las constraints separan versiones operativas y de desarrollo, conservan los marcadores de plataforma y permiten auditar el entorno instalado.
+- **Alcance** · La CI corre en un runner hospedado y prepara el corpus desde su propio SHA. Compose se comprueba de forma estática. Gitleaks revisa el historial y los controles publican informes técnicos saneados. [Pipeline y límites](DEVSECOPS.md)

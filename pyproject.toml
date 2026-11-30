@@ -19,17 +19,26 @@ dependencies = [
 
     # Motor local STT y version compatible de PyAV
     "faster-whisper==1.2.1",
-    "av==18.1.0",
+    "av==18.1.1",
 
     # Contrato oficial de Academia Novit
-    "planta-contrato @ git+https://github.com/NovitSoftware/academia2026-tp.git#subdirectory=contrato"
+    "planta-contrato @ git+https://github.com/NovitSoftware/academia2026-tp.git@ab65b95e911731351dba395817a74a8cc60da2b2#subdirectory=contrato"
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest>=8,<10",
-    "pytest-asyncio>=0.24,<2"
+    "pytest-asyncio>=0.24,<2",
+    "PyYAML>=6,<7"
 ]
+
+[tool.pytest.ini_options]
+asyncio_default_fixture_loop_scope = "function"
+junit_logging = "no"
+junit_log_passing_tests = false
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

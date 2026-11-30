@@ -18,5 +18,6 @@
 ## Antes de entregar
 
 - Revisar el diff y ejecutar `git diff --check`. Verificar el alcance y la presencia de todos los entregables.
+- Aplicar los [controles DevSecOps](docs/DEVSECOPS.md) pertinentes. Para cambios de Python, ejecutar las pruebas focalizadas y Ruff. Revisar Bandit, pip-audit, Gitleaks y Compose según el alcance. Las corridas habituales usan el corpus oficial y las integraciones reales se habilitan de forma explícita.
 - Informar los archivos modificados, pruebas y resultados, verificaciones pendientes y riesgos. Distinguir inspección de código, pruebas automatizadas y evidencia con el simulador.
 - Obtener autorización humana antes de hacer commits, push, merge o eliminar datos.

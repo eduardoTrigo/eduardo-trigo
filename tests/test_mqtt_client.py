@@ -73,7 +73,7 @@ def test_heartbeat_omite_pendientes_desconocidos_y_retoma_publicacion(caplog):
 def test_mqtt_entrega_nota_al_router(monkeypatch):
     """El callback MQTT entrega una nota válida al router."""
 
-    from unittest.mock import MagicMock, patch
+    from unittest.mock import MagicMock
 
     from sistema.mqtt_client import conectar_mqtt
     from test_security_messages import crear_nota

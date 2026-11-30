@@ -51,6 +51,7 @@ def crear_cola_memoria(db: sqlite3.Connection) -> None:
         ("respuesta_nueva", "INSERT ON respuestas_parte", _NOTA_DE_RESPUESTA, "NULL"),
         ("respuesta_actualizada", "UPDATE ON respuestas_parte", _NOTA_DE_RESPUESTA, "NULL"),
     ):
+        # Las interpolaciones provienen de la tupla de disparadores y constantes SQL.
         db.execute(f"""
             CREATE TRIGGER IF NOT EXISTS memoria_{nombre} AFTER {evento}
             BEGIN
@@ -61,12 +62,13 @@ def crear_cola_memoria(db: sqlite3.Connection) -> None:
                     actualizada_en = excluded.actualizada_en,
                     resuelta_en = COALESCE(memoria_pendiente.resuelta_en, excluded.resuelta_en);
             END
-        """)
+        """)  # nosec B608
     if not existia:
+        # _AHORA es una expresión SQL constante.
         db.execute(f"""
             INSERT INTO memoria_pendiente (nota_id, actualizada_en)
             SELECT id, {_AHORA} FROM notas ORDER BY rowid
-        """)
+        """)  # nosec B608
 
 
 class AlmacenMemoriaLocal:

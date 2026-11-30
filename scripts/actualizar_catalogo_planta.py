@@ -4,7 +4,8 @@ import argparse
 import hashlib
 import json
 import re
-import subprocess
+# Git local con argv, sin shell.
+import subprocess  # nosec B404
 from pathlib import Path
 
 import yaml
@@ -22,7 +23,8 @@ def main():
     archivos = {}
 
     def leer(nombre):
-        datos = subprocess.check_output([*git, "show", f"{args.sha}:{nombre}"])
+        # SHA validado y nombres de blobs definidos por el exportador.
+        datos = subprocess.check_output([*git, "show", f"{args.sha}:{nombre}"])  # nosec B603
         archivos[nombre] = hashlib.sha256(datos).hexdigest()
         return datos.decode("utf-8")
 

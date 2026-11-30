@@ -178,7 +178,8 @@ def test_f_presupuesto_compacta_recuperables_y_falla_si_entrada_no_cabe():
     assert r.uso.aproximado and r.uso.reserva_salida > 0
     assert r.uso.bytes_serializados == len(r.serializar_contexto().encode())
     assert any(d.estado in ("compactado", "omitido_presupuesto") for d in r.decisiones)
-    contador = lambda texto: len(texto.encode())
+    def contador(texto):
+        return len(texto.encode())
     real = construir_contexto(entrada(presupuesto=Presupuesto(entrada=4500, reserva_salida=500, ventana=4000)),
                                contar_tokens=contador)
     assert not real.uso.aproximado and real.uso.entrada_disponible == 2500
