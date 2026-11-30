@@ -1,0 +1,211 @@
+import asyncio
+import json
+import logging
+from threading import Event
+
+import httpx
+import pytest
+
+from sistema.execution_budget import CorteEjecucion, PresupuestoEjecucion
+from sistema.part_agent import ModeloNoDisponible, SalidaModelo
+from sistema.part_ollama import DIGEST, MODELO, VERSION, ExtraccionOllama, proveedor_experimental
+from test_agent_runtime import _fila_modelo, _nota_modelo
+
+
+CONTEXTO = '{"entrada_actual":{"nota":"INYECCION DE PRUEBA"}}'
+RESPUESTA = {
+    "model": MODELO, "done": True, "done_reason": "stop", "prompt_eval_count": 120, "eval_count": 20,
+    "message": {"role": "assistant", "content": '{"filas":[]}'},
+}
+
+
+def _servidor(respuesta=None, *, version=VERSION, digest=DIGEST, chat=None):
+    async def responder(request):
+        if request.url.path == "/api/version":
+            return httpx.Response(200, json={"version": version})
+        if request.url.path == "/api/tags":
+            return httpx.Response(200, json={"models": [{"name": MODELO, "digest": digest}]})
+        assert request.url.path == "/api/chat"
+        if chat:
+            return await chat(json.loads(request.content))
+        return httpx.Response(200, json=respuesta if respuesta is not None else RESPUESTA)
+
+    return ExtraccionOllama("http://ollama-llm:11434", transporte=httpx.MockTransport(responder))
+
+
+def test_ollama_contrato_estructurado_y_limites():
+    async def chat(datos):
+        assert datos["model"] == MODELO and datos["runner"] == "llamacpp"
+        assert datos["stream"] is datos["think"] is datos["truncate"] is datos["shift"] is False
+        assert datos["options"] == {
+            "temperature": 0, "num_ctx": 8192, "num_predict": 900, "num_thread": 1, "num_gpu": 0,
+        }
+        assert list(datos["format"]["properties"]) == ["filas"]
+        assert datos["format"]["additionalProperties"] is False
+        assert "tools" not in datos
+        sistema, usuario = datos["messages"]
+        assert sistema["role"] == "system" and "INYECCION" not in sistema["content"]
+        assert usuario == {"role": "user", "content": CONTEXTO}
+        return httpx.Response(200, json=RESPUESTA)
+
+    proveedor = _servidor(chat=chat)
+    salida = SalidaModelo.model_validate(proveedor.extraer(CONTEXTO, timeout=0.5, max_tokens=900))
+    assert salida.filas == []
+    assert (salida.tokens_entrada, salida.tokens_salida) == (120, 20)
+
+
+@pytest.mark.parametrize("contenido", [
+    "malformado", '{"filas":[],"extra":1}', '{"filas":{}}', '{"filas":[{"valor":"1"}]}',
+    '{"filas":[],"filas":[]}', '{"filas":[],"tokens_entrada":1}',
+])
+def test_ollama_rechaza_salida_invalida(contenido):
+    respuesta = RESPUESTA | {"message": {"role": "assistant", "content": contenido}}
+    with pytest.raises(CorteEjecucion, match="salida_invalida"):
+        _servidor(respuesta).extraer(CONTEXTO, timeout=0.5, max_tokens=900)
+
+
+@pytest.mark.parametrize("cambios,motivo", [
+    ({"done": False}, "salida_invalida"),
+    ({"done_reason": "length"}, "salida_invalida"),
+    ({"model": "otro:latest"}, "modelo_incompatible"),
+    ({"message": RESPUESTA["message"] | {"tool_calls": [{}]}}, "salida_invalida"),
+])
+def test_ollama_rechaza_respuesta_incompleta_o_incompatible(cambios, motivo):
+    with pytest.raises(CorteEjecucion, match=motivo):
+        _servidor(RESPUESTA | cambios).extraer(CONTEXTO, timeout=0.5, max_tokens=900)
+
+
+@pytest.mark.parametrize("cambios", [{"version": "0.9.6"}, {"digest": "0" * 64}])
+def test_ollama_verifica_identidad_antes_de_enviar_contexto(cambios):
+    async def chat(datos):
+        pytest.fail("El contexto se envió a un servidor incompatible")
+
+    with pytest.raises(CorteEjecucion, match="modelo_incompatible"):
+        _servidor(chat=chat, **cambios).extraer(CONTEXTO, timeout=0.5, max_tokens=900)
+
+
+def test_ollama_cancela_espera_http_y_admite_otro_intento():
+    llamadas = []
+
+    async def chat(datos):
+        llamadas.append("inicio")
+        if len(llamadas) == 1:
+            try:
+                await asyncio.sleep(3)
+            finally:
+                llamadas.append("cancelado")
+        return httpx.Response(200, json=RESPUESTA)
+
+    proveedor = _servidor(chat=chat)
+    with pytest.raises(TimeoutError):
+        proveedor.extraer(CONTEXTO, timeout=0.1, max_tokens=900)
+    assert llamadas == ["inicio", "cancelado"]
+    assert proveedor.extraer(CONTEXTO, timeout=0.5, max_tokens=900)["filas"] == []
+
+
+def test_ollama_indisponible():
+    async def chat(datos):
+        return httpx.Response(503, text="EVIDENCIA PRIVADA")
+
+    with pytest.raises(ModeloNoDisponible, match="Ollama") as error:
+        _servidor(chat=chat).extraer(CONTEXTO, timeout=0.5, max_tokens=900)
+    assert "EVIDENCIA PRIVADA" not in str(error.value)
+
+
+def test_proveedor_desactivado_por_defecto_y_configuracion_invalida(monkeypatch, caplog):
+    monkeypatch.delenv("PIA3_LLM_EXPERIMENTAL", raising=False)
+    monkeypatch.setenv("PIA3_LLM_URL", "http://usuario:privado@dominio.example")
+    assert proveedor_experimental() is None
+    assert not caplog.records
+    monkeypatch.setenv("PIA3_LLM_EXPERIMENTAL", "1")
+    assert proveedor_experimental() is None
+    assert "privado" not in caplog.text
+    monkeypatch.delenv("PIA3_LLM_URL")
+    assert isinstance(proveedor_experimental(), ExtraccionOllama)
+
+
+@pytest.mark.parametrize("filas,contadores,fallback", [
+    ([_fila_modelo()], {}, None),
+    ([_fila_modelo() | {"valor": 1700}], {}, "salida_invalida"),
+    ([_fila_modelo() | {"tag": "B-999"}], {}, "salida_invalida"),
+    ([_fila_modelo() | {"variable": "inexistente"}], {}, "salida_invalida"),
+    ([_fila_modelo() | {"unidad": "bar"}], {}, "salida_invalida"),
+    ([_fila_modelo() | {"valor": float("inf")}], {}, "salida_invalida"),
+    ([_fila_modelo(), _fila_modelo()], {}, "salida_invalida"),
+    ([_fila_modelo() | {"extra": True}], {}, "salida_invalida"),
+    ([_fila_modelo()], {"eval_count": 901}, "tokens_agotados"),
+    ([_fila_modelo()], {"prompt_eval_count": 4201}, "tokens_agotados"),
+    ([_fila_modelo()], {"eval_count": True}, None),
+], ids=["igual", "inventada", "equipo", "variable", "unidad", "no-finito", "duplicado",
+        "campo", "exceso-salida", "exceso-entrada", "sin-medicion-completa"])
+def test_ollama_en_worker_conserva_filas_y_contabiliza(tmp_path, caplog, filas, contadores, fallback):
+    respuesta = RESPUESTA | {"message": {"role": "assistant", "content": json.dumps({"filas": filas})},
+                             "eval_duration": 200_000_000} | contadores
+    with caplog.at_level(logging.INFO):
+        nota, partes, bandeja = _nota_modelo(tmp_path, _servidor(respuesta))
+    parte = partes.obtener(nota.id)
+    assert parte.estado == "borrador_pendiente" and parte.filas[0].valor == 1640
+    assert bandeja.pendientes() == 1
+    consumo = partes.estado_ejecucion(nota.id).consumo
+    assert consumo.intentos_modelo == 1 and consumo.reintentos == 0
+    if contadores.get("eval_count") is True:
+        assert consumo.usos_modelo_medidos == 0 and consumo.tokens_salida == 900
+        assert consumo.tokens_salida_reales is None
+    else:
+        assert consumo.usos_modelo_medidos == 1
+        assert consumo.tokens_entrada_reales == respuesta["prompt_eval_count"]
+        assert consumo.tokens_salida_reales == respuesta["eval_count"]
+
+    registro = [json.loads(r.message.split(" ", 1)[1]) for r in caplog.records
+                if r.message.startswith(("parte_runtime ", "latencia_nota "))]
+    cierre = next(r for r in registro if r["etapa"] == "cierre")
+    assert cierre["fallback"] == fallback
+    assert cierre["intentos_sin_conteo_modelo"] == 1 - consumo.usos_modelo_medidos
+    assert any(r["etapa"] == "metricas_ollama" and r["nota_id"] == nota.id
+               and r["eval_duration_ns"] == 200_000_000 for r in registro)
+    assert "1640 de descarga" not in json.dumps(registro)
+
+
+def test_ollama_reintento_ante_indisponibilidad_preserva_reservas(tmp_path, caplog):
+    intentos = []
+
+    async def chat(datos):
+        intentos.append(datos["options"]["num_predict"])
+        return httpx.Response(503)
+
+    with caplog.at_level(logging.INFO, logger="sistema.execution_budget"):
+        nota, partes, bandeja = _nota_modelo(tmp_path, _servidor(chat=chat))
+    consumo = partes.estado_ejecucion(nota.id).consumo
+    assert intentos == [900, 900]
+    assert consumo.reintentos == 1 and consumo.tokens_salida == 1800
+    assert consumo.tokens_entrada_reales is consumo.tokens_salida_reales is None
+    assert partes.obtener(nota.id).estado == "borrador_pendiente" and bandeja.pendientes() == 1
+    assert '"fallback": "reintentos_agotados"' in caplog.text
+
+
+def test_resultado_tardio_no_cambia_el_fallback_persistido(tmp_path, caplog):
+    reloj = [10.0]
+    liberar, entregada = Event(), Event()
+
+    class ProveedorTardio:
+        nombre, revision = MODELO, DIGEST
+
+        def extraer(self, contexto_json, *, timeout, max_tokens):
+            reloj[0] = 11.85
+            liberar.wait(5)
+            entregada.set()
+            return {"filas": [_fila_modelo() | {"valor": 1700}], "tokens_entrada": 1, "tokens_salida": 2}
+
+    try:
+        with caplog.at_level(logging.INFO, logger="sistema.execution_budget"):
+            nota, partes, bandeja = _nota_modelo(
+                tmp_path, ProveedorTardio(), PresupuestoEjecucion(tiempo_s=3), reloj=lambda: reloj[0],
+            )
+        assert not entregada.is_set()
+    finally:
+        liberar.set()
+    assert entregada.wait(2)
+    parte, estado = partes.obtener(nota.id), partes.estado_ejecucion(nota.id)
+    assert parte.estado == "borrador_pendiente" and parte.filas[0].valor == 1640
+    assert estado.consumo.tokens_salida == 900 and estado.consumo.tokens_salida_reales is None
+    assert bandeja.pendientes() == 1 and '"resultado": "TimeoutError"' in caplog.text

@@ -6,6 +6,7 @@ from collections.abc import Callable
 
 from planta_contrato import NotaRecorrida
 
+from sistema.note_latency import marca, registrar
 from sistema.note_store import AlmacenNotas
 from sistema.security_pipeline import analizar_nota
 from sistema.security_messages import crear_mensajes_seguridad
@@ -30,12 +31,7 @@ def crear_procesador_persistente(
             resultado = analizar_nota(
                 audio_url=nota.audio_url,
                 motor=motor,
-            )
-
-            logger.info(
-                "TRANSCRIPCION | %s | %s",
-                nota.id,
-                resultado.texto,
+                nota_id=nota.id,
             )
 
             eventos, tablet = crear_mensajes_seguridad(
@@ -43,6 +39,7 @@ def crear_procesador_persistente(
                 resultado.condiciones,
             )
 
+            inicio = marca()
             completada = completar_con_alertas(
                 almacen=almacen,
                 nota_id=nota.id,
@@ -50,6 +47,8 @@ def crear_procesador_persistente(
                 tablet=tablet,
                 transcripcion=resultado.texto,
             )
+            registrar(nota.id, "persistencia_seguridad", inicio=inicio,
+                      resultado="ok" if completada else "sin_cambios")
 
             if not completada:
                 logger.error(

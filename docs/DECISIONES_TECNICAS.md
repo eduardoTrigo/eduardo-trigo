@@ -88,3 +88,9 @@ Este registro conserva el motivo y el estado de cada decisión. El seguimiento d
 - **Estado** · El Issue #35 agrega BGE-M3 por Ollama, coseno exacto y RRF. La tool conserva FTS por defecto y la autorización del modelo en Novit sigue pendiente.
 - **Justificación** · La identidad incluye el digest y la configuración efectiva. Ollama aplica el tokenizador del artefacto con `truncate=false`. La indexación explícita acepta plazos propios y no abre transacciones de escritura durante la inferencia.
 - **Alcance** · El modelo se prepara aparte. La inferencia de prueba usa CPU en una red interna y el ranking vectorial comparte filtros y citas con FTS. [Ingesta](SPEC_RAG_INDEXACION.md) · [Recuperación](SPEC_RAG_RETRIEVAL.md)
+
+## DT-14 · Acotar las propuestas del LLM local al parte fundamentado
+
+- **Estado** · El perfil y la bandera están desactivados por defecto. El ensayo CPU obtuvo JSON estructurado en diagnóstico, y la generación caliente excedió el plazo del adaptador. Se conserva el modo operativo determinista. La autorización académica de Qwen3.5:2b permanece pendiente.
+- **Justificación** · Validar la compatibilidad con las filas fundamentadas mantiene el estado, las mediciones y el cierre en el flujo existente. El intento HTTP tiene presupuesto propio dentro del plazo activo y usa el reintento compartido. La falta de respuesta conserva las reservas como consumo desconocido.
+- **Alcance** · El servicio lee pesos preparados en un directorio aparte, por CPU y en la red interna de planta. La latencia integral se mide con identificadores correlacionables y los límites del Anexo. [Runtime](SPEC_AGENT_RUNTIME.md) · [Validación](VALIDACION_LLM_LOCAL.md)

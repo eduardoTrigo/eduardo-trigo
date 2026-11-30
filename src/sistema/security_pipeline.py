@@ -4,6 +4,7 @@
 from dataclasses import dataclass
 
 from sistema.audio_service import descargar_audio
+from sistema.note_latency import medir
 from sistema.transcription_service import (
     MotorTranscripcion,
     transcribir_audio,
@@ -23,12 +24,15 @@ class ResultadoAnalisis:
 def analizar_nota(
     audio_url: str,
     motor: MotorTranscripcion,
+    *,
+    nota_id: str | None = None,
 ) -> ResultadoAnalisis:
     """Descarga, transcribe y analiza una nota."""
 
-    audio = descargar_audio(audio_url)
-
-    texto = transcribir_audio(audio, motor)
+    with medir(nota_id, "descarga_http"):
+        audio = descargar_audio(audio_url)
+    with medir(nota_id, "stt"):
+        texto = transcribir_audio(audio, motor)
 
     condiciones = detectar_condiciones_inseguras(texto)
 

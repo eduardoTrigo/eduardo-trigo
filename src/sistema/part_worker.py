@@ -75,6 +75,8 @@ class WorkerPartes:
         identificador, previo, recuperacion = reserva
         control = ControlEjecucion(nota.id, identificador, self.presupuesto, previo, inicio=inicio,
                                    reloj=self.reloj, cancelada=self.detencion.is_set)
+        control.traza("inicio_turno", "operador" if respuesta is not None else "nota")
+        inicio_cierre = self.reloj()
         try:
             if recuperacion == "interrumpida":
                 raise CorteEjecucion("ejecucion_interrumpida")
@@ -89,6 +91,7 @@ class WorkerPartes:
             if plan.resultado == "requiere_stt":
                 estado = "espera_stt"
             control.iniciar_cierre(estado)
+            inicio_cierre = self.reloj()
             if respuesta is None:
                 aplicado = self.almacen.guardar(nota, plan.estado, plan.filas, plan.mensaje,
                                                 plan.contexto, ejecucion=control, archivos_fotos=plan.archivos_fotos)
@@ -99,7 +102,7 @@ class WorkerPartes:
                 )
         except sqlite3.IntegrityError:
             self.almacen.registrar_reversion(control)
-            control.traza("cierre", "persistencia_revertida")
+            control.traza("cierre", "persistencia_revertida", inicio=inicio_cierre)
             raise
         except (CorteEjecucion, ImportError, ValueError, sqlite3.OperationalError) as error:
             if isinstance(error, CorteEjecucion) and error.motivo == "reserva_perdida":
@@ -113,6 +116,7 @@ class WorkerPartes:
             else:
                 motivo = "salida_invalida"
             control.iniciar_cierre("revision_manual", motivo)
+            inicio_cierre = self.reloj()
             if respuesta is None:
                 aplicado = self.almacen.guardar(nota, "revision_manual", [], None, ejecucion=control)
             else:
@@ -120,7 +124,7 @@ class WorkerPartes:
                     respuesta, "corte_ejecucion", nuevo_estado="revision_manual", fase=fase, ejecucion=control,
                 )
         control.medir()
-        control.traza("cierre", "persistido" if aplicado else "sin_cambios")
+        control.traza("cierre", "persistido" if aplicado else "sin_cambios", inicio=inicio_cierre)
         return aplicado
 
     def _parte_vigente(self, respuesta: RespuestaOperador) -> ParteGuardado | None:

@@ -8,6 +8,8 @@ from pathlib import Path
 
 from planta_contrato import NotaRecorrida
 
+from sistema.note_latency import registrar
+
 
 class AlmacenNotas:
     """Persiste notas y controla sus reintentos."""
@@ -85,7 +87,7 @@ class AlmacenNotas:
 
             fila = db.execute(
                 """
-                SELECT id, payload
+                SELECT id, payload, actualizado, intentos
                 FROM notas
                 WHERE estado = 'pendiente'
                   AND intentos < ?
@@ -110,9 +112,12 @@ class AlmacenNotas:
                 (fila["id"],),
             )
 
-            return NotaRecorrida.model_validate_json(
+            nota = NotaRecorrida.model_validate_json(
                 fila["payload"]
             )
+        registrar(nota.id, "salida_cola_seguridad", intento=fila["intentos"] + 1,
+                  desde_cola_sqlite_utc=fila["actualizado"])
+        return nota
 
     def completar(self, nota_id: str) -> bool:
         with self._conectar() as db:

@@ -31,15 +31,28 @@ from sistema.plant_tools import paginar_resultado
 _FILAS = TypeAdapter(list[FilaParte])
 _ESPERA = {"borrador_pendiente", "aclaracion_pendiente"}
 _TEXTO_MAX = 32000
+_PLAZO_MODELO_S = 4.0
+_RESERVA_FALLBACK_S = 1.0
 
 
 class ModeloNoDisponible(Exception):
     """Fallo transitorio de un adaptador de extracción."""
 
 
-class SalidaModelo(BaseModel):
+class PropuestaRechazada(CorteEjecucion):
+    """Respuesta inutilizable con contadores del motor cuando están disponibles."""
+
+    def __init__(self, motivo: str, tokens: tuple[int | None, int | None]):
+        super().__init__(motivo)
+        self.tokens = tokens
+
+
+class PropuestaFilas(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
     filas: list[FilaParte]
+
+
+class SalidaModelo(PropuestaFilas):
     tokens_entrada: Conteo | None = None
     tokens_salida: Conteo | None = None
 
@@ -92,6 +105,7 @@ class AgentePartes:
         self._modelo = modelo
         self._foto = foto
         self._aislador = AisladorLecturas()
+        self._aislador_modelo = AisladorLecturas()
         self._aislador_fotos = AisladorLecturas()
         ensamblar = RunnableLambda(self._ensamblar, name="contexto_parte")
         salida = RunnableLambda(self._validar_salida, name="validacion_salida")
@@ -320,12 +334,21 @@ class AgentePartes:
         control.modo = "adaptador"
         control.modelo, control.revision_modelo = modelo.nombre, modelo.revision
         while True:
+            plazo = min(_PLAZO_MODELO_S, control.plazo_lectura() - _RESERVA_FALLBACK_S)
             try:
+                if plazo <= 0:
+                    raise CorteEjecucion("plazo_modelo_agotado")
+
                 def solicitar():
-                    return modelo.extraer(turno.contexto.serializar_contexto(), timeout=control.plazo_lectura(),
+                    contexto = turno.contexto.serializar_contexto()
+                    timeout = min(plazo, control.plazo_lectura() - _RESERVA_FALLBACK_S)
+                    if timeout <= 0:
+                        raise TimeoutError("Plazo de inferencia agotado")
+                    return modelo.extraer(contexto, timeout=timeout,
                                           max_tokens=control.presupuesto.reserva_salida)
 
-                respuesta = control.paso("proponer_extraccion", solicitar, aislador=self._aislador,
+                respuesta = control.paso("proponer_extraccion", solicitar, aislador=self._aislador_modelo,
+                                         plazo_local=plazo,
                                          antes=lambda: control.reservar_modelo(estimados))
                 salida = control.paso("validar_modelo", lambda: SalidaModelo.model_validate(respuesta, strict=True))
                 if salida.tokens_entrada is not None and salida.tokens_salida is not None:
@@ -334,9 +357,17 @@ class AgentePartes:
                     raise CorteEjecucion("salida_invalida")
                 return
             except (ModeloNoDisponible, TimeoutError):
-                if control.reintentar():
+                if control.plazo_lectura() > _RESERVA_FALLBACK_S and control.reintentar():
                     continue
                 motivo = "reintentos_agotados" if control.consumo.reintentos else "modelo_no_disponible"
+            except PropuestaRechazada as error:
+                motivo = error.motivo
+                entrada, salida = error.tokens
+                if entrada is not None and salida is not None:
+                    try:
+                        control.ajustar_modelo(estimados, entrada, salida)
+                    except CorteEjecucion as exceso:
+                        motivo = exceso.motivo
             except ValidationError:
                 motivo = "salida_invalida"
             except CorteEjecucion as error:

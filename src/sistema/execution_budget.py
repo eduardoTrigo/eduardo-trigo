@@ -6,6 +6,7 @@ import math
 import threading
 import time
 from collections.abc import Callable
+from datetime import datetime, timezone
 from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -200,9 +201,11 @@ class ControlEjecucion:
     def traza(self, etapa, resultado, *, inicio=None, herramienta=None, argumentos=None):
         logger.info("parte_runtime %s", json.dumps({
             "nota_id": self.nota_id, "ejecucion_id": self.id, "etapa": etapa, "resultado": resultado,
+            "ts_utc": datetime.now(timezone.utc).isoformat(),
             "modo": self.modo, "modelo": self.modelo, "revision_modelo": self.revision_modelo, "costo": None,
             "herramienta": herramienta, "argumentos": argumentos,
             "duracion_ms": round((self.reloj() - (self.inicio if inicio is None else inicio)) * 1000, 2),
             "restante_ms": int(self.restante() * 1000),
             "consumo": self.consumo.model_dump(), "motivo": self.motivo, "fallback": self.fallback,
+            "intentos_sin_conteo_modelo": self.consumo.intentos_modelo - self.consumo.usos_modelo_medidos,
         }, ensure_ascii=True))

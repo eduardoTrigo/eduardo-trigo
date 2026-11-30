@@ -12,3 +12,5 @@ tests
 docs
 evaluacion
 tmp
+data_runtime/modelos_llm
+data_runtime/ollama_04019
