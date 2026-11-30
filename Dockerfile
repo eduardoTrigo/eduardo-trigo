@@ -28,10 +28,12 @@ RUN mkdir -p /app/data_runtime /app/modelos
 
 # Copiar configuracion y codigo
 COPY pyproject.toml ./
+COPY requirements/runtime-constraints.txt ./requirements/
 COPY src/ ./src/
 
-# Instalar las dependencias
-RUN python -m pip install --no-cache-dir .
+# Usar la versión auditada de pip y las dependencias operativas fijadas.
+RUN python -m pip install --no-cache-dir pip==26.3 && \
+    python -m pip install --no-cache-dir -c requirements/runtime-constraints.txt .
 
 # Ejecutar el sistema integrado de seguridad
 CMD ["python", "-m", "sistema.security_integrated"]
