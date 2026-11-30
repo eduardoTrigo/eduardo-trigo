@@ -87,6 +87,8 @@ test -e .env || cp .env.example .env
 
 Completa `POSTGRES_ADMIN_PASSWORD` y `POSTGRES_PASSWORD` en `.env` con dos contraseñas aleatorias distintas generadas por un gestor de contraseñas. Usa comillas simples si contienen `$`. El archivo está excluido de Git. [Plantilla `.env.example`](.env.example)
 
+Prepara los pesos STT antes del primer arranque. El Compose principal selecciona `small` y lee `data_runtime/modelos_stt/small-536b066` en solo lectura. `PIA3_STT_MODELOS_DIR` permite cambiar el directorio padre y `PIA3_STT_MODELO=base` selecciona la alternativa preparada. [Descarga previa, verificación y uso con el corrector](docs/VALIDACION_STT_SEGURIDAD.md#preparación-y-corrector-oficial)
+
 Con las credenciales definidas, el arranque estándar inicia el agente y PostgreSQL. Si el volumen de PostgreSQL ya existía antes del Issue #17, aplica primero la migración de memoria. [Migración 002](#migración-y-consulta-de-memoria-conversacional)
 
 ```bash
@@ -261,6 +263,8 @@ Los comandos `ingestar`, `stats` y `verificar` se ejecutan con el rol de aplicac
 `construir_contexto` recibe la nota y lecturas ya obtenidas. Ordena reglas, documentos, memoria y resultados de tools, conserva la autoridad y procedencia de los datos y aplica un presupuesto configurable. El componente es independiente del arranque del agente. [Contrato y ejemplo Docker de solo lectura](docs/SPEC_CONTEXT_BUILDER.md)
 
 ## Runtime del parte
+
+El reconocimiento de recorridas usa vocabulario técnico general en faster-whisper. Small multilingüe en CPU e INT8 es el candidato operativo de Entrega 1. En el ensayo de `fuga-sin-enlace`, entregó alerta y aviso S1 en 8,106 s. La autorización académica del modelo sigue pendiente. [Resultados de STT y configuración evaluada](docs/VALIDACION_STT_SEGURIDAD.md)
 
 `WorkerPartes` ejecuta una cadena determinista de LangChain desde la nota transcrita y en los turnos del operador. SQLite conserva el presupuesto por nota y registra el borrador y su publicación en la misma transacción. El plazo activo provisional es de 10 s y excluye la espera humana y los ciclos de audio y STT. [Contrato, cortes y verificación](docs/SPEC_AGENT_RUNTIME.md)
 

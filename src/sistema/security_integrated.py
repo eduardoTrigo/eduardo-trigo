@@ -39,7 +39,7 @@ from sistema.postgres import ConfiguracionPostgres
 from sistema.sensor_store import AlmacenSensoresB1
 from sistema.sensor_worker import WorkerSensoresB1
 from sistema.transcription_service import TranscripcionPrioritaria
-from sistema.whisper_adapter import WhisperLocal
+from sistema.whisper_adapter import WhisperLocal, ruta_modelo_operativo
 
 
 logging.basicConfig(
@@ -52,6 +52,7 @@ logger = logging.getLogger(__name__)
 
 def main():
     logger.info("Iniciando seguridad integrada PIA-3")
+    ruta_modelo = ruta_modelo_operativo()
 
     ruta = Path(
         os.getenv(
@@ -91,10 +92,11 @@ def main():
     else:
         logger.info("Modo seguro: publicaciones desactivadas")
 
-    logger.info("Cargando motor Whisper")
+    logger.info("Cargando motor Whisper desde %s", ruta_modelo)
     logging.getLogger("sistema.whisper_adapter").setLevel(logging.WARNING)
-    motor = TranscripcionPrioritaria(WhisperLocal(modelo="base"), almacen.hay_seguridad_lista)
-    logger.info("Motor Whisper disponible")
+    whisper = WhisperLocal(modelo=str(ruta_modelo), solo_local=True)
+    motor = TranscripcionPrioritaria(whisper, almacen.hay_seguridad_lista)
+    logger.info("Motor Whisper disponible (%s)", ruta_modelo.name)
     planta_partes = ClientePlanta(planta.url)
     modelo = None
     if os.getenv("PIA3_LLM_EXPERIMENTAL") == "1":

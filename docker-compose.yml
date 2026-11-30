@@ -47,8 +47,9 @@ services:
       # durante las pruebas iniciales
       PIA3_ENABLE_OUTBOX: "1"
 
-      # Cache de modelos STT
-      HF_HOME: /app/modelos
+      # Modelos STT preparados en el host antes del arranque
+      PIA3_STT_MODELO: ${PIA3_STT_MODELO-small}
+      HF_HUB_OFFLINE: "1"
 
       # Proxy de la planta
       HTTP_PROXY: http://enlace:3128
@@ -60,8 +61,13 @@ services:
       # Conserva notas y alertas ante reinicios
       - pia3_datos:/app/data_runtime
 
-      # Evita descargar Whisper en cada recreacion
-      - pia3_modelos:/app/modelos
+      # Los pesos sobreviven a la limpieza de volúmenes del corrector
+      - type: bind
+        source: ${PIA3_STT_MODELOS_DIR:-./data_runtime/modelos_stt}
+        target: /modelos-stt
+        read_only: true
+        bind:
+          create_host_path: false
 
     cpus: 2.0
     mem_limit: 2g
@@ -151,5 +157,4 @@ networks:
 
 volumes:
   pia3_datos:
-  pia3_modelos:
   pia3_postgres:

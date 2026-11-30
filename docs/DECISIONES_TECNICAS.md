@@ -94,3 +94,9 @@ Este registro conserva el motivo y el estado de cada decisión. El seguimiento d
 - **Estado** · El perfil y la bandera están desactivados por defecto. El ensayo CPU obtuvo JSON estructurado en diagnóstico, y la generación caliente excedió el plazo del adaptador. Se conserva el modo operativo determinista. La autorización académica de Qwen3.5:2b permanece pendiente.
 - **Justificación** · Validar la compatibilidad con las filas fundamentadas mantiene el estado, las mediciones y el cierre en el flujo existente. El intento HTTP tiene presupuesto propio dentro del plazo activo y usa el reintento compartido. La falta de respuesta conserva las reservas como consumo desconocido.
 - **Alcance** · El servicio lee pesos preparados en un directorio aparte, por CPU y en la red interna de planta. La latencia integral se mide con identificadores correlacionables y los límites del Anexo. [Runtime](SPEC_AGENT_RUNTIME.md) · [Validación](VALIDACION_LLM_LOCAL.md)
+
+## DT-15 · Seleccionar small con vocabulario de planta para Entrega 1
+
+- **Estado** · Small multilingüe es el candidato operativo y el predeterminado del Compose que lee el corrector. Ambos modelos se preparan antes del arranque y se montan en solo lectura. `PIA3_STT_MODELO=base` selecciona la alternativa explícita. La autorización académica está pendiente.
+- **Justificación** · Small D detectó los siete casos inseguros reservados, obtuvo cero falsas alarmas en 15 controles y llegó a 8/10 con los WAV históricos. El mayor coste de STT mantuvo la entrega S1 por debajo de 30 s en fuga-sin-enlace.
+- **Alcance** · Se conserva un único motor residente. Las reglas de seguridad cubren dos variantes lingüísticas con términos de riesgo explícitos. El detector mantiene la validación de negaciones y la independencia del proveedor LLM. [Validación STT](VALIDACION_STT_SEGURIDAD.md)

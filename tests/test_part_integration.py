@@ -220,7 +220,7 @@ def test_alerta_y_heartbeat_mientras_ollama_esta_en_vuelo(tmp_path, monkeypatch)
 
 @pytest.mark.parametrize("carga_b1", [False, True], ids=["sin-carga", "cola-saturada"])
 @pytest.mark.parametrize(("texto", "codigo"), [
-    ("¿Hay un choro de agua presión sale agua presión en la bomba?", None),
+    ("¿Hay un choro de agua presión sale agua presión en la bomba?", "S1"),
     ("Hay oloracas, se siente oloracas.", None),
     ("Ahí un buen juego, está saliendo un modo de la bomba.", None),
     ("Hay una persona herida, una persona está lesionada.", "S4"),

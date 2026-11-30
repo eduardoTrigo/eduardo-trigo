@@ -7,6 +7,8 @@ Autorización oficial de Novit: no confirmada.
 
 import io
 import logging
+import os
+from pathlib import Path
 from time import monotonic
 
 from faster_whisper import WhisperModel
@@ -14,12 +16,34 @@ from faster_whisper import WhisperModel
 logger = logging.getLogger(__name__)
 _PLAZO_RESPUESTA = 5.0
 _TOKENS_RESPUESTA = 48
+VOCABULARIO_RECORRIDA = (
+    "Manómetro, bombeo, caudal, descarga, succión, diferencial, empaquetadura, rodamiento, "
+    "válvula, presión, agua, gas, humo, fuego, lesión, operador, grados, psi, bar, kilogramos."
+)
+_DIRECTORIOS_STT = {"small": "small-536b066", "base": "base-ebe41f7"}
+
+
+def ruta_modelo_operativo(raiz: Path = Path("/modelos-stt")) -> Path:
+    """Selecciona un solo artefacto preparado en el montaje de STT."""
+    nombre = os.getenv("PIA3_STT_MODELO", "small")
+    if nombre not in _DIRECTORIOS_STT:
+        raise ValueError(f"PIA3_STT_MODELO inválido: {nombre!r}. Seleccione small o base.")
+    return raiz / _DIRECTORIOS_STT[nombre]
 
 
 class WhisperLocal:
     """Motor de transcripción ejecutado en CPU."""
 
-    def __init__(self, modelo: str = "base"):
+    def __init__(self, modelo: str = "base", *, solo_local: bool = False):
+        if solo_local:
+            ruta = Path(modelo)
+            requeridos = ("config.json", "model.bin", "tokenizer.json", "vocabulary.txt")
+            faltantes = [nombre for nombre in requeridos if not (ruta / nombre).is_file()]
+            if faltantes:
+                raise FileNotFoundError(
+                    f"Modelo STT local incompleto en {ruta}. Faltan {', '.join(faltantes)}. "
+                    "Prepare los pesos antes de iniciar el agente."
+                )
         logger.info("Cargando modelo STT: %s", modelo)
 
         self.modelo = WhisperModel(
@@ -28,6 +52,7 @@ class WhisperLocal:
             compute_type="int8",
             cpu_threads=4,
             num_workers=1,
+            local_files_only=solo_local,
         )
 
         logger.info("Modelo STT cargado")
@@ -42,6 +67,7 @@ class WhisperLocal:
             language="es",
             beam_size=1,
             vad_filter=False,
+            hotwords=VOCABULARIO_RECORRIDA,
         )
 
         texto = " ".join(

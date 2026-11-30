@@ -210,10 +210,12 @@ def test_entrypoint_conecta_worker_y_publicadores_sin_repetir_stt(tmp_path, monk
     transcribir_nota(notas, nota, "La dos está en 1640 de descarga")
     monkeypatch.setenv("PIA3_DB_PATH", str(ruta))
     monkeypatch.setenv("PIA3_ENABLE_OUTBOX", "1")
+    monkeypatch.setenv("PIA3_STT_MODELO", "base")
     monkeypatch.setattr(security_integrated, "conectar_mqtt", MagicMock())
     monkeypatch.setattr(security_integrated, "ejecutar_heartbeat", MagicMock())
     whisper = MagicMock()
-    monkeypatch.setattr(security_integrated, "WhisperLocal", lambda **opciones: whisper)
+    cargar_whisper = MagicMock(return_value=whisper)
+    monkeypatch.setattr(security_integrated, "WhisperLocal", cargar_whisper)
     monkeypatch.setattr(security_integrated.WorkerPersistente, "iniciar", lambda self: None)
     monkeypatch.setattr(security_integrated.ClientePlanta, "catalogo", lambda self, **kw: definicion_planta())
     monkeypatch.setattr(security_integrated.ClientePlanta, "historial", lambda *args, **kw: [], raising=False)
@@ -227,6 +229,7 @@ def test_entrypoint_conecta_worker_y_publicadores_sin_repetir_stt(tmp_path, monk
     monkeypatch.setattr(WorkerPartes, "iniciar", un_ciclo_y_salir)
     security_integrated.main()
 
+    cargar_whisper.assert_called_once_with(modelo=str(security_integrated.ruta_modelo_operativo()), solo_local=True)
     carriles = [llamada.kwargs["outbox"].borradores for llamada in publicadores.call_args_list]
     assert carriles == [False, True]
     assert OutboxSeguridad(ruta, borradores=True).reclamar()["id"] == f"PARTE-{nota.id}-1"
