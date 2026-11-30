@@ -96,6 +96,8 @@ El ensamblador recibe datos tipados ya obtenidos, selecciona fuentes y turnos po
 
 GitHub Actions ejecuta la suite habitual con dobles y con el corpus oficial verificado. Comprueba procedencia del contrato, analiza el código y las dependencias, examina el historial en busca de secretos y resuelve Compose con la plantilla de entorno. Los ensayos con servicios, modelos e infraestructura de la planta conservan sus entornos de ejecución dedicados. [Pipeline de CI](DEVSECOPS.md)
 
+El build Docker aplica las mismas constraints operativas que la CI. La evaluación de Entrega 1 identifica la imagen, su inventario Linux y la revisión de la planta oficial. El laboratorio conserva los alias lógicos de red de los servicios y asigna nombres físicos y medios de almacenamiento propios. [Evaluación final](EVALUACION_FINAL_ENTREGA1.md)
+
 ## Arquitectura propuesta para completar Entrega 1
 
 - **Parte de voz y tablet.** Seguir la validación de extracción, aclaraciones, fotos y confirmación sobre el flujo integrado. La latencia integral con voz de campo queda pendiente. [Evaluación del Issue #31](EVALUACION_PARTE_ISSUE31.md)

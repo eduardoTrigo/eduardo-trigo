@@ -63,9 +63,11 @@ python -c "from planta_contrato import EstadoSistema; print('Contrato Novit inst
 
 Los PR a `main` y los push a esa rama validan Pytest con el corpus oficial, Ruff, Bandit, pip-audit, Gitleaks y Docker Compose. La CI usa Python 3.12 y conserva informes técnicos temporales. Las integraciones con servicios y la evaluación oficial se ejecutan de forma explícita en entornos aislados. [Controles, instalación reproducible y comandos locales](docs/DEVSECOPS.md)
 
-## Estado del desarrollo
+## Estado de Entrega 1
 
 El agente recibe recorridas por MQTT, transcribe audio en la planta, detecta condiciones de seguridad, procesa partes y clasifica partes confirmados y desvíos de sensores con reglas B1. SQLite conserva las notas, los partes, las decisiones y la outbox. PostgreSQL permite recuperar la memoria conversacional por nota.
+
+El perfil estándar usa Whisper `small` preparado localmente, procesamiento determinista para partes y seguridad, y FTS para consultas documentales cuando se carga el corpus. `base` queda como alternativa. Qwen y el espacio semántico de BGE-M3 se evaluaron como experimentos. [Informe técnico](INFORME.md) · [Evaluación final](docs/EVALUACION_FINAL_ENTREGA1.md) · [Matriz de requisitos](docs/TRAZABILIDAD_ENTREGA1.md) · [Guía de demostración](docs/GUIA_DEMO_ENTREGA1.md)
 
 ## Arquitectura
 
@@ -74,6 +76,8 @@ El agente y PostgreSQL se ejecutan en la planta. El STT y las decisiones de segu
 ## Ejecución con Docker
 
 La solución se ejecuta junto al simulador oficial PIA-3 de Academia Novit 2026.
+
+Se requiere Docker con Compose v2, Git, Python 3.12 para preparación y pruebas, las credenciales PostgreSQL de la instalación y los pesos STT preparados. El build aplica las constraints operativas Linux e instala el contrato desde la revisión Git declarada en `pyproject.toml`. [Dependencias y build](docs/DEVSECOPS.md#dependencias-y-herramientas)
 
 ### 1. Levantar el simulador oficial
 
@@ -93,7 +97,20 @@ test -e .env || cp .env.example .env
 
 Completa `POSTGRES_ADMIN_PASSWORD` y `POSTGRES_PASSWORD` en `.env` con dos contraseñas aleatorias distintas generadas por un gestor de contraseñas. Usa comillas simples si contienen `$`. El archivo está excluido de Git. [Plantilla `.env.example`](.env.example)
 
-Prepara los pesos STT antes del primer arranque. El Compose principal selecciona `small` y lee `data_runtime/modelos_stt/small-536b066` en solo lectura. `PIA3_STT_MODELOS_DIR` permite cambiar el directorio padre y `PIA3_STT_MODELO=base` selecciona la alternativa preparada. [Descarga previa, verificación y uso con el corrector](docs/VALIDACION_STT_SEGURIDAD.md#preparación-y-corrector-oficial)
+Prepara los pesos STT en el host, desde el repositorio del agente, antes de iniciar Docker Compose.
+
+- **Primera instalación.** Ejecuta `python scripts/preparar_modelos_stt.py --descargar` para preparar los archivos faltantes y verificar su SHA-256.
+- **Pesos ya preparados.** Ejecuta `python scripts/preparar_modelos_stt.py` sin `--descargar` para verificar su integridad.
+
+El Compose principal selecciona `small` y monta `data_runtime/modelos_stt` en solo lectura. El agente carga `small-536b066` y funciona offline. Para usar otro directorio padre, configura `PIA3_STT_MODELOS_DIR`. Si indicas al script un `--destino` alternativo, configura esa misma ruta en `PIA3_STT_MODELOS_DIR` para Compose. `PIA3_STT_MODELO=base` selecciona la alternativa preparada. [Descarga previa, verificación y uso con el corrector](docs/VALIDACION_STT_SEGURIDAD.md#preparación-y-corrector-oficial)
+
+| Variables | Uso |
+| --- | --- |
+| `POSTGRES_ADMIN_USER`, `POSTGRES_ADMIN_PASSWORD` | Administración e inicialización. |
+| `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_HOST`, `POSTGRES_PORT` | Conexión de aplicación. Los valores predeterminados de Compose apuntan al servicio `postgres`. |
+| `PIA3_STT_MODELO`, `PIA3_STT_MODELOS_DIR` | Modelo preparado y directorio padre de sus archivos. |
+| `PIA3_RAG_CORPUS_ID` | Identidad que devuelve la ingesta en PostgreSQL. |
+| `PIA3_ENLACE_DESTINO`, `PIA3_LLM_EXPERIMENTAL` | Destino del sondeo por proxy y bandera del adaptador de laboratorio, desactivada por defecto. |
 
 Con las credenciales definidas, el arranque estándar inicia el agente y PostgreSQL. Si el volumen de PostgreSQL ya existía antes del Issue #17, aplica primero la migración de memoria. [Migración 002](#migración-y-consulta-de-memoria-conversacional)
 
@@ -135,9 +152,19 @@ docker compose stop agente-planta postgres
 ### Servicios del simulador
 
 - Visor 3D: http://localhost:8080
+- Plano 2D: http://localhost:8081
 - API Swagger: http://localhost:8100/docs
 - Broker MQTT desde Windows: localhost:1883
 - Broker MQTT desde Docker: broker:1883
+- PostgreSQL solo en la red de planta: postgres:5432
+
+## Pruebas y evaluación de Entrega 1
+
+Para la suite habitual, prepara el ZIP del corpus oficial con el exportador y configura `PIA3_RAG_CORPUS` antes de ejecutar `python -m pytest tests/ -q -rs`. Las integraciones optativas necesitan sus propios servicios, credenciales y banderas. La CI prepara el corpus, corre las pruebas y publica informes saneados. [Comandos y grupos de pruebas](docs/DEVSECOPS.md#corpus-y-suite-habitual)
+
+El corrector de Entrega 1 ejecuta exclusivamente `martes-tranquilo` y `fuga-sin-enlace` en un laboratorio con proyectos, redes y volúmenes propios. El corrector reinicia los volúmenes de su alumno entre escenarios. La evaluación final detalla el protocolo, puntaje y límites. [Reproducción de la evaluación](docs/EVALUACION_FINAL_ENTREGA1.md#reproducción)
+
+Los tiempos de seguridad se midieron para el S1 oficial y la cobertura de voz real S2–S4 permanece limitada. El indicador de pendientes externos requiere una fuente y destino de transferencias para demostrar acumulación y vaciado. [Limitaciones y trazabilidad](docs/TRAZABILIDAD_ENTREGA1.md)
 
 ## Tools de consulta de planta
 
@@ -194,7 +221,7 @@ Para abrir una conexión desde Python, `ConfiguracionPostgres.desde_entorno()` l
 
 ### Migración y consulta de memoria conversacional
 
-En un volumen nuevo, la imagen aplica `001` y `002` en orden. Sobre un volumen que ya tiene `001`, inicia PostgreSQL y envía el archivo idempotente con `psql` como administrador. El comando usa su volumen existente y también funciona si el contenedor todavía carece del montaje de `002`. [Migración 002](infra/postgres/002-memoria.sql)
+En un volumen nuevo, la imagen aplica `001`, `002` y `003` en orden. Sobre un volumen que ya tiene `001`, inicia PostgreSQL y envía el archivo idempotente con `psql` como administrador. El comando usa su volumen existente y también funciona si el contenedor todavía carece del montaje de `002`. [Migración 002](infra/postgres/002-memoria.sql)
 
 ```bash
 docker compose up -d --no-deps --wait postgres

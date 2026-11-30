@@ -106,3 +106,9 @@ Este registro conserva el motivo y el estado de cada decisión. El seguimiento d
 - **Estado** · Implementación local del Issue #41, pendiente de la primera corrida en Actions.
 - **Justificación** · El SHA identifica el contrato instalado en el entorno validado. Las constraints separan versiones operativas y de desarrollo, conservan los marcadores de plataforma y permiten auditar el entorno instalado.
 - **Alcance** · La CI corre en un runner hospedado y prepara el corpus desde su propio SHA. Compose se comprueba de forma estática. Gitleaks revisa el historial y los controles publican informes técnicos saneados. [Pipeline y límites](DEVSECOPS.md)
+
+## DT-17 · Aplicar las constraints operativas al build Docker
+
+- **Estado** · Adoptada y verificada en Linux en el Issue #43.
+- **Justificación** · La imagen del agente debe ejecutar las dependencias auditadas. El Dockerfile copia las constraints de runtime y las aplica a pip. Las herramientas de prueba y auditoría se ejecutan fuera de la imagen operativa.
+- **Alcance** · El inventario de Linux y la procedencia del contrato se cotejan con la imagen evaluada. La etiqueta de la imagen base y los repositorios del sistema siguen teniendo sus propios ciclos de actualización. [Evidencia de imagen y dependencias](EVALUACION_FINAL_ENTREGA1.md#imagen-y-entorno)

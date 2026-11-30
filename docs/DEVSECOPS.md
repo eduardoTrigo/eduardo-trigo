@@ -14,11 +14,13 @@ Cada check falla cuando uno de sus controles falla. En el job de Python, los con
 
 ## Dependencias y herramientas
 
-El entorno de CI usa Python 3.12 y pip 26.3. [Las constraints operativas](../requirements/runtime-constraints.txt) conservan las versiones efectivas de runtime. [Las constraints de CI](../requirements/ci-constraints.txt) fijan las versiones de Pytest y de las herramientas de análisis y build. Los marcadores identifican las dependencias exclusivas de Windows. El runner cachea descargas de pip según el manifiesto y ambos archivos. El proveedor del runner mantiene la revisión de mantenimiento de Python 3.12. Estas constraints fijan versiones, mientras que el índice distribuye las ruedas para cada plataforma. El build del Dockerfile se valida por separado en el entorno de entrega.
+El entorno de CI usa Python 3.12 y pip 26.3. [Las constraints operativas](../requirements/runtime-constraints.txt) conservan las versiones efectivas de runtime. [Las constraints de CI](../requirements/ci-constraints.txt) fijan las versiones de Pytest y de las herramientas de análisis y build. Los marcadores identifican las dependencias exclusivas de Windows. El runner cachea descargas de pip según el manifiesto y ambos archivos. El proveedor del runner mantiene la revisión de mantenimiento de Python 3.12. Estas constraints fijan versiones, mientras que el índice distribuye las ruedas para cada plataforma. El Dockerfile aplica las constraints operativas. La evaluación de Entrega 1 coteja lo instalado y `pip check` en la imagen Linux. [Evaluación final](EVALUACION_FINAL_ENTREGA1.md#imagen-y-entorno)
 
 `planta-contrato` 0.2.0 se fija en `pyproject.toml` al SHA `ab65b95e911731351dba395817a74a8cc60da2b2`, el instalado en el entorno que validó esta base. El workflow comprueba URL, subdirectorio, tipo de VCS y commit con los metadatos de instalación. Para actualizar el contrato, cotejar los tópicos, modelos y payloads con el simulador correspondiente. El SHA del corpus se controla de forma independiente y ambos coinciden en esta revisión.
 
 La CI rechaza versiones retiradas del índice, aunque todavía carezcan de un aviso en PyPI. PyAV pasa del 18.1.0 retirado por un defecto de memoria al 18.1.1. PyAV procesa el audio entregado a faster-whisper. Se conserva faster-whisper 1.2.1 y su configuración. [Versión retirada](https://pypi.org/project/av/18.1.0/) · [Versión corregida](https://pypi.org/project/av/18.1.1/)
+
+En el Issue #43, la auditoría de la imagen identificó seis avisos distintos en pip 25.0.1 heredado de la base. El Dockerfile fija pip 26.3 antes de instalar el proyecto. El inventario de la imagen se audita por separado de las herramientas de CI. [Evaluación de Entrega 1](EVALUACION_FINAL_ENTREGA1.md#imagen-y-entorno)
 
 ### Ejecución local
 
@@ -59,7 +61,7 @@ El exportador requiere una ruta de salida nueva. En PowerShell, configurar la va
 | --- | --- |
 | Suite habitual | MQTT, STT, seguridad, partes, B1, memoria, MCP, RAG y runtime con pruebas locales y dobles. Las pruebas de metadatos RAG usan el corpus oficial. |
 | Integraciones optativas | PostgreSQL y pgvector por `PIA3_POSTGRES_INTEGRATION`, `PIA3_RAG_INTEGRATION` y `PIA3_RETRIEVAL_INTEGRATION`. MCP Docker por `PIA3_MCP_DOCKER_IMAGE`. Tools con simulador por `PIA3_TOOLS_INTEGRATION`. |
-| Evaluación oficial | Escenarios y rúbrica de Novit en un proyecto y volúmenes acordados. Programada para el Issue #43. |
+| Evaluación oficial | Los dos escenarios obligatorios y la rúbrica de Novit en el laboratorio aislado del Issue #43. |
 | Modelos reales | Ensayos explícitos de STT, Qwen y BGE-M3 en laboratorio. Los pesos y la inferencia se preparan fuera de CI. |
 
 Los casos omitidos figuran como `skipped` en Pytest. Las integraciones se ejecutan con las instrucciones de sus especificaciones y con servicios aislados. [Integración PostgreSQL](../README.md#pruebas-de-integración-y-persistencia-aisladas) · [MCP](SPEC_MCP.md) · [Evaluación STT](VALIDACION_STT_SEGURIDAD.md)
