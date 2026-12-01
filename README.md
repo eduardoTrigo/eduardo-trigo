@@ -221,7 +221,7 @@ Para abrir una conexión desde Python, `ConfiguracionPostgres.desde_entorno()` l
 
 ### Migración y consulta de memoria conversacional
 
-En un volumen nuevo, la imagen aplica `001`, `002` y `003` en orden. Sobre un volumen que ya tiene `001`, inicia PostgreSQL y envía el archivo idempotente con `psql` como administrador. El comando usa su volumen existente y también funciona si el contenedor todavía carece del montaje de `002`. [Migración 002](infra/postgres/002-memoria.sql)
+En un volumen nuevo, la imagen aplica las migraciones `001` a `004` en orden. Sobre un volumen que ya tiene `001`, inicia PostgreSQL y envía el archivo idempotente de memoria con `psql` como administrador. El comando usa su volumen existente y también funciona si el contenedor todavía carece del montaje de `002`. [Migración 002](infra/postgres/002-memoria.sql)
 
 ```bash
 docker compose up -d --no-deps --wait postgres
@@ -237,6 +237,10 @@ docker compose exec -T agente-planta python -m sistema.part_memory NOTA-00001
 ```
 
 `sincronizacion` indica `sincronizada` cuando coinciden las revisiones, `pendiente` cuando PostgreSQL tiene una copia anterior o ninguna y `sin_referencia_local` si solo existe la versión remota. `desalineada` identifica una revisión remota superior a la local y `no_encontrada` indica ausencia en ambas. El agente sigue procesando en SQLite si PostgreSQL falla y retoma los pendientes con espera creciente. El timeout SQL del repositorio es de 3 segundos. La política propone 90 días desde el cierre conocido de una conversación y deja la limpieza automática para una etapa posterior. [Mini spec y política de memoria](docs/SPEC_MEMORIA_CONVERSACIONAL.md)
+
+### Persistencia de órdenes de Entrega 2
+
+El esquema `ordenes` conserva revisiones, reservas, comandos, outbox y checkpoints. Para una base existente administrada y autorizada, aplicar `004` explícitamente después de `001` a `003` y comprobar su versión. El flujo de órdenes se conectará en E2-04. [Migración 004 y laboratorio](docs/SPEC_PERSISTENCIA_ORDENES.md#aplicación-de-la-migración)
 
 ### Pruebas de integración y persistencia aisladas
 

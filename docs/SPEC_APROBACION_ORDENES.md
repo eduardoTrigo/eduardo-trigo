@@ -28,7 +28,7 @@ El commit revisado `2bc72c0` registró **1143 aprobadas, 24 omitidas y cero fall
 
 La corrección local del PR #48 añadió 22 casos. La regresión con el corpus oficial obtuvo **1165 aprobadas, 24 omitidas y cero fallos**. Ruff y Bandit pasaron.
 
-Los adaptadores futuros deben construir la evidencia desde fuentes acreditadas. Un objeto tipado valida la forma de la afirmación. La autenticación, la reserva real, la vigencia al despacho, la recuperación de comandos y la persistencia del snapshot y su decisión corresponden a E2-03 y E2-09. Los límites de frescura llegan desde el llamador y se validan contra la hora de planta suministrada.
+Los adaptadores deben construir la evidencia desde fuentes acreditadas. Un objeto tipado valida la forma de la afirmación. E2-03 implementa compromisos locales, vigencia al primer envío, recuperación de comandos y almacenamiento del snapshot. E2-09 debe autenticar a los actores. Los límites de frescura llegan desde el llamador y se validan contra la hora de planta suministrada. [Autoridad de los datos](SPEC_PERSISTENCIA_ORDENES.md#autoridad-y-datos)
 
 ## Contratos internos y evolución
 
@@ -43,7 +43,7 @@ Los adaptadores futuros deben construir la evidencia desde fuentes acreditadas. 
 | `DecisionAutomatica` | Resultado propuesto `Aprobada` o `PendienteAprobacion`, resultado por regla, motivos enumerados y mensaje legible, costo exacto si se conoce, referencias, versión de reglas y condición de publicación. |
 | `ComandoTransicion`, `Autoridad` y `LiberacionEjecucion` | ID de comando, acción, orden y revisión esperada, motivo e instante. La autoridad acreditada y la confirmación de recursos para el plan llegan por contratos separados. |
 
-`evaluar_aprobacion(entrada_validada) -> DecisionAutomatica` es determinista con los mismos datos y versión de reglas. El adaptador de lecturas fija el instante de evaluación y marca vacíos. La función carece de dependencias de red, base, reloj, modelos y MQTT. El servicio de órdenes de E2-03 deberá validar estado, revisión, reserva y autoridad en la transacción. El tipo oficial `OrdenSistema` define la salida descrita en el [workflow](SPEC_WORKFLOW_ORDENES.md).
+`evaluar_aprobacion(entrada_validada) -> DecisionAutomatica` es determinista con los mismos datos y versión de reglas. El adaptador de lecturas fija el instante de evaluación y marca vacíos. La función carece de dependencias de red, base, reloj, modelos y MQTT. El servicio de órdenes de E2-03 valida estado, revisión, reserva y autoridad en la transacción y construye la liberación. El tipo oficial `OrdenSistema` define la salida descrita en el [workflow](SPEC_WORKFLOW_ORDENES.md).
 
 ## Fuentes y validación
 
@@ -93,7 +93,7 @@ Las tools y modelos operan con esquemas cerrados, permisos de lectura, fuentes i
 
 El planificador puede autorizar manualmente una `PendienteAprobacion` por excepción o rechazarla. La autorización exige ver el riesgo, contar con una orden válida, documentar las condiciones de ejecución y resolver los bloqueos operativos relevantes. Se conserva el resultado automático original. Para daño grave se exige revisión de la evidencia y motivo explícito de la autorización. Las decisiones para stock central o afectación de inyección deben acreditar logística y coordinación antes de liberar la orden. Una orden pendiente por dato corregible puede actualizar evidencia. La promoción de una pendiente publicada a aprobada pasa por una decisión humana registrada. Cambiar tareas o ejecutor después de pedir aprobación invalida la decisión pendiente para la revisión anterior.
 
-Supervisor cierra personal propio y el inspector observa o certifica contratista desde la revisión ejecutada. Rechazar aprobación o emitir observación requiere motivo. El dominio rechaza acciones con rol incorrecto, versión vencida, estado terminal, certificación sin ejecución o con diferencias sin resolver, cierre de contratista por supervisor y transiciones como `Aprobada → Borrador` y `PendienteAprobacion → Ejecutada`. Una propuesta del modelo o una respuesta de tablet carecen de autoridad de escritura. El dominio detecta IDs de comando ya usados. E2-03 deberá devolver el resultado original de un reintento idéntico y auditar el reuso con distinto contenido. [Workflow y reanudación](SPEC_WORKFLOW_ORDENES.md)
+Supervisor cierra personal propio y el inspector observa o certifica contratista desde la revisión ejecutada. Rechazar aprobación o emitir observación requiere motivo. El dominio rechaza acciones con rol incorrecto, versión vencida, estado terminal, certificación sin ejecución o con diferencias sin resolver, cierre de contratista por supervisor y transiciones como `Aprobada → Borrador` y `PendienteAprobacion → Ejecutada`. Una propuesta del modelo o una respuesta de tablet carecen de autoridad de escritura. E2-03 devuelve el resultado original de un reintento idéntico y rechaza el reuso del ID con otro contenido. [Workflow y reanudación](SPEC_WORKFLOW_ORDENES.md)
 
 ## Pruebas, aceptación y Definition of Done
 

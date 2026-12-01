@@ -1,0 +1,379 @@
+import os
+import sqlite3
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
+from dataclasses import replace
+from datetime import timedelta
+from decimal import Decimal
+from threading import Barrier
+from uuid import uuid4
+
+import psycopg
+import pytest
+from planta_contrato import EventoSistema, OrdenSistema, TipoEvento
+
+from sistema.ordenes.checkpoint import CheckpointOrdenes, RepositorioCheckpoints
+from sistema.ordenes.estados import Autoridad, CierreVerificado, ComandoTransicion
+from sistema.ordenes.inbox import CapturaEscalado, InboxOrdenes, TraspasoB1
+from sistema.ordenes.modelos import Intervalo, MaterialNecesario, PlanOrden
+from sistema.ordenes.outbox import ConciliacionEnvio, OutboxOrdenes
+from sistema.ordenes.persistencia import ConflictoOrden, RepositorioOrdenes, desde_jsonb, documento
+from sistema.ordenes.recursos import InventarioOrdenes, SaldoApertura
+from sistema.ordenes.reglas_aprobacion import EvaluacionAprobacion
+from sistema.ordenes.servicio import ServicioOrdenes, SolicitudComando
+from sistema.postgres import ConfiguracionPostgres
+
+
+pytestmark = pytest.mark.skipif(
+    os.getenv("PIA3_ORDENES_INTEGRATION") != "1",
+    reason="Requiere PostgreSQL 16 aislado con la migración 004",
+)
+
+
+@pytest.fixture
+def repositorio():
+    config = ConfiguracionPostgres.desde_entorno()
+    if not config.base.startswith("pia3_i49") or config.usuario.endswith("_admin"):
+        pytest.fail("El ensayo exige una base de laboratorio pia3_i49 y el rol operativo")
+    return RepositorioOrdenes(config)
+
+
+def escalado(instante, equipo="B-102", *, id=None):
+    return EventoSistema(id=id or f"EV-{uuid4().hex}", equipo=equipo, origen="sensor",
+                         tipo=TipoEvento.escalado, ts=instante, resumen="Ensayo aislado")
+
+
+def nueva_orden(repo, base, *, equipo="B-102", inicio=None):
+    evento = escalado(base.instante, equipo)
+    correlacion = InboxOrdenes(repo).recibir(CapturaEscalado(evento=evento, revision=0))
+    identidad = base.identidad.model_copy(update={
+        "id": f"OT-{uuid4().hex}", "correlation_id": correlacion,
+        "evento_ids": (evento.id,), "equipo_observado": equipo,
+    })
+    plan = base.plan.model_copy(update={"equipo": equipo})
+    impacto = base.continuidad.valor
+    cambios = {"equipo": equipo}
+    if inicio is not None:
+        ventana = Intervalo(desde=inicio, hasta=inicio + timedelta(hours=6))
+        cambios.update(intervencion=ventana, reserva=impacto.reserva.model_copy(update={"disponibilidad": ventana}))
+    continuidad = base.continuidad.model_copy(update={"valor": impacto.model_copy(update=cambios)})
+    riesgo = base.riesgo.model_copy(update={"valor": base.riesgo.valor.model_copy(update={"equipo": equipo})})
+    return base.model_copy(update={
+        "identidad": identidad, "plan": plan, "continuidad": continuidad, "riesgo": riesgo,
+    })
+
+
+def solicitud(entrada, fuente, accion="aprobar_automaticamente", *, rol="sistema", id=None):
+    identidad = entrada.identidad
+    return SolicitudComando(
+        comando=ComandoTransicion(
+            id=id or f"CMD-{uuid4().hex}", orden_id=identidad.id, revision_esperada=identidad.revision,
+            accion=accion, ts=entrada.instante,
+        ),
+        autoridad=Autoridad(actor_id=f"actor-{rol}", rol=rol, acreditacion=fuente("identidad")),
+        evaluacion=entrada if accion in ("aprobar_automaticamente", "aprobar", "enviar_revision") else None,
+    )
+
+
+def apertura(repo, repuesto, cantidad, fuente, *, almacen="yacimiento"):
+    InventarioOrdenes(repo).registrar_apertura(SaldoApertura(
+        codigo=repuesto.codigo, unidad=repuesto.unidad, almacen=almacen, cantidad=Decimal(cantidad),
+        fuente=fuente("inventario"), autorizacion="LAB49-SALDO",
+    ))
+
+
+def competidores(repo, *solicitudes):
+    barrera = Barrier(len(solicitudes))
+
+    def ejecutar(pedido):
+        barrera.wait(timeout=10)
+        return ServicioOrdenes(RepositorioOrdenes(repo.config)).ejecutar(pedido)
+
+    with ThreadPoolExecutor(max_workers=len(solicitudes)) as pool:
+        return list(pool.map(ejecutar, solicitudes))
+
+
+def test_esquema_nuevo_y_privilegios_operativos(repositorio):
+    with repositorio.transaccion() as db:
+        assert db.info.server_version // 10000 == 16
+        assert db.execute("SELECT version FROM ordenes.esquema").fetchone() == (1,)
+        assert db.execute("""
+            SELECT has_schema_privilege('ordenes', 'CREATE'),
+                   has_table_privilege('ordenes.revision', 'UPDATE'),
+                   has_table_privilege('ordenes.comando', 'DELETE')
+        """).fetchone() == (False, False, False)
+    with pytest.raises(psycopg.errors.InsufficientPrivilege), repositorio.transaccion() as db:
+        db.execute("CREATE TABLE ordenes.ddl_operativo (id int)")
+
+
+def test_inbox_parametrizado_replay_y_evidencia_tardia(repositorio, instante, tmp_path):
+    inbox = InboxOrdenes(repositorio)
+    evento = escalado(instante, id=f"{uuid4().hex}'; SELECT 1; --")
+    inicial = CapturaEscalado(evento=evento, revision=0)
+    tardia = CapturaEscalado(evento=evento, revision=2, evidencia={"muestras": 4})
+    with pytest.raises(ConflictoOrden):
+        inbox.recibir(tardia)
+    correlacion = inbox.recibir(inicial)
+    assert InboxOrdenes(repositorio).recibir(inicial) == correlacion
+    assert inbox.recibir(tardia) == correlacion
+    with pytest.raises(ConflictoOrden):
+        inbox.recibir(tardia.model_copy(update={"evidencia": {"muestras": 5}}))
+    with repositorio.transaccion() as db:
+        assert db.execute("""
+            SELECT revision, evidencia FROM ordenes.inbox WHERE evento_id = %s ORDER BY revision
+        """, (evento.id,)).fetchall() == [(0, None), (2, {"muestras": 4})]
+
+    ruta = tmp_path / "b1.sqlite"
+    evento = escalado(instante)
+    with closing(sqlite3.connect(ruta)) as local, local:
+        local.execute("CREATE TABLE eventos_b1 (id TEXT, detalle TEXT, contexto TEXT, intentos_contexto INTEGER)")
+        local.execute("CREATE TABLE outbox (id TEXT, payload TEXT, es_b1 INTEGER)")
+        local.execute("INSERT INTO eventos_b1 VALUES (?, ?, ?, ?)", (evento.id, "{}", "registrado", 1))
+        local.execute("INSERT INTO outbox VALUES (?, ?, 1)", (evento.id, evento.model_dump_json()))
+
+    def interrumpir(captura):
+        inbox.recibir(captura)
+        raise OSError("Sin acuse local después del commit PostgreSQL")
+
+    with pytest.raises(OSError, match="Sin acuse local"):
+        TraspasoB1(ruta, interrumpir).transferir_siguiente()
+    with closing(sqlite3.connect(ruta)) as local:
+        assert local.execute("SELECT count(*) FROM entregas_ordenes_b1").fetchone() == (0,)
+    relay = TraspasoB1(ruta, InboxOrdenes(RepositorioOrdenes(repositorio.config)).recibir)
+    assert relay.transferir_siguiente() and relay.transferir_siguiente()
+    assert not relay.transferir_siguiente()
+    with repositorio.transaccion() as db:
+        filas = db.execute("""
+            SELECT i.revision, e.correlation_id FROM ordenes.inbox i
+            JOIN ordenes.evento e ON e.id = i.evento_id WHERE e.id = %s ORDER BY i.revision
+        """, (evento.id,)).fetchall()
+        assert [revision for revision, _ in filas] == [0, 2]
+        assert filas[0][1] == filas[1][1]
+
+
+def test_proceso_interrumpido_reanuda_orden_pendiente_y_comando(repositorio, entrada, fuente):
+    entrada = nueva_orden(repositorio, entrada)
+    borrador = repositorio.guardar_borrador(entrada)
+    assert repositorio.guardar_borrador(entrada) == borrador
+    with pytest.raises(ConflictoOrden):
+        repositorio.guardar_borrador(entrada.model_copy(update={"inventario": ()}))
+    checkpoint = CheckpointOrdenes(
+        thread_id=entrada.identidad.correlation_id, correlation_id=entrada.identidad.correlation_id,
+        version_workflow="ensayo-1", revision=0, nodo="decidir", estado={"orden": borrador.identidad.id},
+        deadline=entrada.instante + timedelta(minutes=1), espera="servicio",
+    )
+    RepositorioCheckpoints(repositorio).guardar(checkpoint)
+    pedido = solicitud(entrada, fuente, "enviar_revision")
+    codigo = """
+import os
+import sys
+from sistema.ordenes.persistencia import RepositorioOrdenes
+from sistema.ordenes.servicio import ServicioOrdenes, SolicitudComando
+from sistema.postgres import ConfiguracionPostgres
+servicio = ServicioOrdenes(RepositorioOrdenes(ConfiguracionPostgres.desde_entorno()))
+servicio.ejecutar(SolicitudComando.model_validate_json(sys.stdin.buffer.read(), strict=True))
+os._exit(37)
+"""
+    proceso = subprocess.run(
+        [sys.executable, "-B", "-c", codigo], input=pedido.model_dump_json().encode(), timeout=20, check=False,
+    )
+    assert proceso.returncode == 37
+    reiniciado = RepositorioOrdenes(repositorio.config)
+    assert RepositorioCheckpoints(reiniciado).obtener(checkpoint.thread_id) == checkpoint
+    resultado = ServicioOrdenes(reiniciado).ejecutar(pedido)
+    assert resultado.orden.estado.value == "PendienteAprobacion"
+    assert reiniciado.obtener(borrador.identidad.id) == resultado.orden
+    assert resultado.orden.identidad.revision == 1
+    assert resultado.orden.identidad.correlation_id == borrador.identidad.correlation_id
+    nuevo = checkpoint.model_copy(update={
+        "revision": 1, "nodo": "revision", "espera": "planificador", "comandos_confirmados": (pedido.comando.id,),
+    })
+    RepositorioCheckpoints(reiniciado).guardar(nuevo)
+    assert RepositorioCheckpoints(reiniciado).obtener(nuevo.thread_id) == nuevo
+    with reiniciado.transaccion() as db:
+        snapshot, costo = db.execute("""
+            SELECT snapshot, costo_usd FROM ordenes.revision WHERE orden_id = %s AND revision = 1
+        """, (borrador.identidad.id,)).fetchone()
+        assert desde_jsonb(EvaluacionAprobacion, snapshot).inventario == ()
+        assert costo == Decimal(1900)
+        assert db.execute("SELECT count(*) FROM ordenes.outbox WHERE orden_id = %s",
+                          (borrador.identidad.id,)).fetchone() == (2,)
+
+    identidad = resultado.orden.identidad
+    tarde = solicitud(entrada.model_copy(update={"identidad": identidad}), fuente, "rechazar", rol="planificador")
+    tarde = tarde.model_copy(update={"comando": tarde.comando.model_copy(update={"motivo": "Consulta pendiente"})})
+    assert ServicioOrdenes(reiniciado).ejecutar(tarde).orden.estado.value == "Rechazada"
+    assert ServicioOrdenes(reiniciado).ejecutar(pedido) == resultado
+    with pytest.raises(ConflictoOrden, match="revisión esperada"):
+        ServicioOrdenes(reiniciado).ejecutar(solicitud(entrada, fuente, "enviar_revision"))
+    adulterado = pedido.model_copy(update={"autoridad": pedido.autoridad.model_copy(update={"actor_id": "otro"})})
+    with pytest.raises(ConflictoOrden):
+        ServicioOrdenes(reiniciado).ejecutar(adulterado)
+
+
+def test_ultima_unidad_y_comando_simultaneo(repositorio, entrada, fuente):
+    repuesto = MaterialNecesario(codigo="FC-CART-25", unidad="unidad", cantidad=Decimal(48))
+    apertura(repositorio, repuesto, 48, fuente)
+    plan = PlanOrden(equipo="F-201A", tareas=("T-F-CAR",), materiales=(repuesto,))
+    impacto = entrada.continuidad.valor.model_copy(update={
+        "equipo": plan.equipo, "tareas": plan.tareas, "detiene_equipo": False,
+    })
+    base = entrada.model_copy(update={
+        "plan": plan, "continuidad": entrada.continuidad.model_copy(update={"valor": impacto}),
+    })
+    a, b = [nueva_orden(repositorio, base, equipo="F-201A") for _ in range(2)]
+    for captura in (a, b):
+        repositorio.guardar_borrador(captura)
+    pedidos = [solicitud(captura, fuente) for captura in (a, b)]
+    resultados = competidores(repositorio, *pedidos)
+    assert sorted(r.orden.estado.value for r in resultados) == ["Aprobada", "Borrador"]
+    assert any(r.bloqueo == "recursos_no_confirmados" for r in resultados)
+    for pedido, resultado in zip(pedidos, resultados, strict=True):
+        assert ServicioOrdenes(repositorio).ejecutar(pedido) == resultado
+    with repositorio.transaccion() as db:
+        assert db.execute("SELECT count(*), sum(cantidad) FROM ordenes.reserva_material WHERE codigo = %s",
+                          (repuesto.codigo,)).fetchone() == (1, Decimal(48))
+
+
+def test_reserva_bombas_incompatible_y_rollback(repositorio, entrada, fuente, kit, monkeypatch):
+    apertura(repositorio, kit, 4, fuente)
+    a, b = [nueva_orden(repositorio, entrada, equipo=equipo) for equipo in ("B-101", "B-102")]
+    for captura in (a, b):
+        repositorio.guardar_borrador(captura)
+    resultados = competidores(repositorio, solicitud(a, fuente), solicitud(b, fuente))
+    assert sorted(r.orden.estado.value for r in resultados) == ["Aprobada", "Borrador"]
+    assert any("reserva_bomba" in r.recursos_faltantes for r in resultados)
+
+    c = nueva_orden(repositorio, entrada, inicio=entrada.instante + timedelta(hours=6))
+    borrador = repositorio.guardar_borrador(c)
+    pedido = solicitud(c, fuente)
+
+    transaccion = repositorio.transaccion
+    escrituras = (
+        "UPDATE ordenes.orden", "INSERT INTO ordenes.revision", "INSERT INTO ordenes.reserva_material",
+        "INSERT INTO ordenes.reserva_bomba", "INSERT INTO ordenes.outbox", "INSERT INTO ordenes.comando",
+    )
+    for etapa in escrituras:
+        for antes in (True, False):
+            @contextmanager
+            def interrumpida():
+                with transaccion() as db:
+                    class ConexionInterrumpida:
+                        def execute(self, sql, *args):
+                            if not sql.strip().startswith(etapa):
+                                return db.execute(sql, *args)
+                            if not antes:
+                                db.execute(sql, *args)
+                            raise RuntimeError("Caída transaccional")
+
+                    yield ConexionInterrumpida()
+
+            with monkeypatch.context() as parche:
+                parche.setattr(repositorio, "transaccion", interrumpida)
+                with pytest.raises(RuntimeError, match="transaccional"):
+                    ServicioOrdenes(repositorio).ejecutar(pedido)
+            assert repositorio.obtener(c.identidad.id) == borrador
+            with repositorio.transaccion() as db:
+                assert db.execute("""
+                    SELECT (SELECT count(*) FROM ordenes.revision WHERE orden_id = %s),
+                           (SELECT count(*) FROM ordenes.reserva_material WHERE orden_id = %s),
+                           (SELECT count(*) FROM ordenes.reserva_bomba WHERE orden_id = %s),
+                           (SELECT count(*) FROM ordenes.comando WHERE id = %s),
+                           (SELECT count(*) FROM ordenes.outbox WHERE orden_id = %s)
+                """, (c.identidad.id, c.identidad.id, c.identidad.id, pedido.comando.id,
+                      c.identidad.id)).fetchone() == (1, 0, 0, 0, 1)
+    r1, r2 = competidores(repositorio, pedido, pedido)
+    assert r1 == r2 and r1.orden.estado.value == "Aprobada"
+
+
+def test_outbox_fencing_ambiguedad_reenvio_y_vigencia(repositorio, entrada, fuente, kit):
+    base_outbox = os.getenv("PIA3_ORDENES_OUTBOX_DB", "pia3_i49_outbox")
+    if not base_outbox.startswith("pia3_i49_"):
+        pytest.fail("El ensayo de outbox requiere su base aislada")
+    config = replace(repositorio.config, base=base_outbox)
+    repo = RepositorioOrdenes(config)
+    entrada = nueva_orden(repo, entrada)
+    apertura(repo, kit, 1, fuente)
+    repo.guardar_borrador(entrada)
+    servicio = ServicioOrdenes(repo)
+    resultado = servicio.ejecutar(solicitud(entrada, fuente))
+    assert resultado.orden.estado.value == "Aprobada"
+    cola = OutboxOrdenes(repo)
+    barrera = Barrier(2)
+
+    def reclamar():
+        barrera.wait(timeout=10)
+        return OutboxOrdenes(RepositorioOrdenes(config)).reclamar()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futuros = [pool.submit(reclamar) for _ in range(2)]
+        reclamos = [futuro.result() for futuro in futuros]
+    efectivos = [reclamo for reclamo in reclamos if reclamo is not None]
+    assert len(efectivos) == 1
+    preliminar = efectivos[0]
+    assert preliminar.revision == 0 and cola.reclamar() is None
+
+    def vencer(reclamo):
+        with repo.transaccion() as db:
+            db.execute("""
+                UPDATE ordenes.outbox SET lease_hasta = clock_timestamp() - interval '1 second'
+                WHERE orden_id = %s AND revision = %s
+            """, (reclamo.orden_id, reclamo.revision))
+        assert cola.recuperar() == 1
+
+    vencer(preliminar)
+    assert cola.empezar(preliminar, entrada.instante) is None
+    primero = cola.reclamar()
+    emitido = cola.empezar(primero, entrada.instante)
+    assert emitido.reclamo.revision == 0
+    assert desde_jsonb(OrdenSistema, documento(emitido.payload)) == emitido.payload
+    vencer(primero)
+    assert not cola.confirmar(primero) and cola.reclamar() is None
+
+    evidencia = ConciliacionEnvio(
+        id=f"REC-{uuid4().hex}", orden_id=entrada.identidad.id, revision=0, resultado="sin_envio",
+        emisor_inactivo=True, autoridad=Autoridad(
+            actor_id="planificador", rol="planificador", acreditacion=fuente("identidad"),
+        ),
+        evidencia=fuente("ejecucion"), instante=entrada.instante,
+    )
+    cola.conciliar(evidencia)
+    cola.conciliar(evidencia)
+    repetido = cola.reclamar()
+    assert cola.empezar(repetido, entrada.instante).payload == emitido.payload
+    assert cola.fallar(repetido, sin_envio=True)
+    assert cola.reclamar() is None
+    with repo.transaccion() as db:
+        db.execute("""
+            UPDATE ordenes.outbox SET proximo_intento = clock_timestamp() WHERE orden_id = %s AND revision = 0
+        """, (entrada.identidad.id,))
+    reintento = cola.reclamar()
+    assert cola.empezar(reintento, entrada.instante).payload == emitido.payload
+    assert cola.confirmar(reintento)
+    aprobado = cola.reclamar()
+    assert aprobado.revision == 1
+    assert cola.empezar(aprobado, entrada.instante).payload.estado.value == "Aprobada"
+    vencer(aprobado)
+    identidad_aprobada = resultado.orden.identidad
+    ejecutar = solicitud(entrada.model_copy(update={"identidad": identidad_aprobada}), fuente, "registrar_ejecucion")
+    ejecutar = ejecutar.model_copy(update={"cierre": CierreVerificado(
+        identidad=identidad_aprobada, nota_id="NOTA-LAB", diferencias_pendientes=False, fuente=fuente("ejecucion"),
+    )})
+    with pytest.raises(ConflictoOrden, match="conciliación"):
+        servicio.ejecutar(ejecutar)
+    assert repo.obtener(entrada.identidad.id) == resultado.orden
+    cola.conciliar(evidencia.model_copy(update={"id": f"REC-{uuid4().hex}", "revision": 1}))
+    aprobado = cola.reclamar()
+    assert cola.empezar(aprobado, entrada.instante + timedelta(hours=1)) is None
+    with repo.transaccion() as db:
+        assert db.execute("""
+            SELECT estado, motivo FROM ordenes.outbox WHERE orden_id = %s AND revision = 1
+        """, (entrada.identidad.id,)).fetchone() == ("bloqueado", "autorizacion_fuera_de_vigencia")
+        assert db.execute("""
+            SELECT liberada_en FROM ordenes.reserva_material WHERE orden_id = %s
+        """, (entrada.identidad.id,)).fetchone() == (None,)
+        assert db.execute("""
+            SELECT liberada_en FROM ordenes.reserva_bomba WHERE orden_id = %s
+        """, (entrada.identidad.id,)).fetchall() == [(None,), (None,)]

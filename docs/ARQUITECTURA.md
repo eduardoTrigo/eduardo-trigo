@@ -96,7 +96,11 @@ El ensamblador recibe datos tipados ya obtenidos, selecciona fuentes y turnos po
 
 El paquete [sistema.ordenes](../src/sistema/ordenes/) reúne propuestas sin autoridad, hechos tipados con procedencia, evaluación determinista, transiciones y proyección oficial. Usa el mismo catálogo empaquetado que las tools y lee directamente los numerales de precio y cantidad como decimales. El saldo y los compromisos llegan en un snapshot operativo separado. Una evaluación favorable informa una intención. La transición a Aprobada exige una liberación acreditada por el servicio responsable para esa revisión y ese plan.
 
-Este dominio aún funciona de forma aislada. E2-03 integrará autoridad de los datos, reservas, concurrencia, persistencia y outbox. E2-04 conectará los escalados. El adaptador genera `OrdenSistema` con los modelos del paquete oficial. [Reglas y contratos](SPEC_APROBACION_ORDENES.md) · [Workflow](SPEC_WORKFLOW_ORDENES.md)
+El adaptador genera `OrdenSistema` con los modelos del paquete oficial. E2-04 conectará los escalados al dominio y al almacenamiento de órdenes. [Reglas y contratos](SPEC_APROBACION_ORDENES.md) · [Workflow](SPEC_WORKFLOW_ORDENES.md)
+
+## Persistencia de órdenes en el Issue #49
+
+SQLite conserva el escalado B1 y la entrega local. Un relay explícito transfiere su evento y evidencia por revisión a `ordenes` en PostgreSQL. El servicio de dominio controla la revisión, revalida los recursos, registra el resultado original de cada comando y confirma reservas y outbox junto con la transición. El checkpoint de ejecución usa el identificador del incidente y reanuda a partir de los comandos confirmados. [Persistencia, límites y migración](SPEC_PERSISTENCIA_ORDENES.md)
 
 ## Validación de cambios
 

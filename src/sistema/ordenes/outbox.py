@@ -1,0 +1,181 @@
+"""Reclamo con fencing y bloqueo durable de envíos de resultado incierto."""
+
+from collections.abc import Callable
+from datetime import datetime
+from typing import Literal
+from uuid import UUID, uuid4
+
+from planta_contrato import OrdenSistema, Topicos
+from psycopg.types.json import Jsonb
+from pydantic import AwareDatetime
+
+from sistema.ordenes.estados import Autoridad
+from sistema.ordenes.modelos import ContratoOrden, Fuente, Identificador, Revision
+from sistema.ordenes.persistencia import ConflictoOrden, RepositorioOrdenes, bloquear, desde_jsonb, documento
+
+
+ResultadoEnvio = Literal["ack", "sin_envio", "desconocido"]
+
+
+class Reclamo(ContratoOrden):
+    orden_id: Identificador
+    revision: Revision
+    token: UUID
+
+
+class PublicacionOrden(ContratoOrden):
+    reclamo: Reclamo
+    topico: Literal["sistema/ordenes"] = Topicos.ORDENES
+    payload: OrdenSistema
+
+
+class ConciliacionEnvio(ContratoOrden):
+    id: Identificador
+    orden_id: Identificador
+    revision: Revision
+    resultado: Literal["enviado", "sin_envio"]
+    emisor_inactivo: Literal[True]
+    autoridad: Autoridad
+    evidencia: Fuente
+    instante: AwareDatetime
+
+
+class OutboxOrdenes:
+    def __init__(self, repositorio: RepositorioOrdenes):
+        self.repositorio = repositorio
+
+    def reclamar(self, *, lease_s: int = 15) -> Reclamo | None:
+        if type(lease_s) is not int or not 1 <= lease_s <= 60:
+            raise ValueError("El plazo de reclamo debe estar entre 1 y 60 segundos")
+        token = uuid4()
+        with self.repositorio.transaccion() as db:
+            fila = db.execute("""
+                WITH siguiente AS (
+                    SELECT p.orden_id, p.revision FROM ordenes.outbox p
+                    WHERE p.estado = 'pendiente' AND p.proximo_intento <= clock_timestamp()
+                      AND NOT EXISTS (
+                          SELECT 1 FROM ordenes.outbox anterior
+                          WHERE anterior.orden_id = p.orden_id AND anterior.revision < p.revision
+                            AND anterior.estado <> 'enviado'
+                      )
+                    ORDER BY p.proximo_intento, p.creado_en, p.orden_id, p.revision
+                    LIMIT 1 FOR UPDATE OF p SKIP LOCKED
+                )
+                UPDATE ordenes.outbox p SET estado = 'reclamado', reclamo = %s,
+                    lease_hasta = clock_timestamp() + make_interval(secs => %s)
+                FROM siguiente s WHERE (p.orden_id, p.revision) = (s.orden_id, s.revision)
+                RETURNING p.orden_id, p.revision
+            """, (token, lease_s)).fetchone()
+        return Reclamo(orden_id=fila[0], revision=fila[1], token=token) if fila else None
+
+    def empezar(self, reclamo: Reclamo, instante_planta: datetime) -> PublicacionOrden | None:
+        if instante_planta.utcoffset() is None:
+            raise ValueError("El despacho exige hora de planta con zona")
+        with self.repositorio.transaccion() as db:
+            # Antes de entregar el payload al transporte se registra la frontera durable de envío incierto.
+            fila = db.execute("""
+                WITH objetivo AS (
+                    SELECT orden_id, revision, (valido_hasta IS NULL OR
+                        valido_desde <= %s AND %s < valido_hasta) AS vigente
+                    FROM ordenes.outbox WHERE orden_id = %s AND revision = %s
+                        AND estado = 'reclamado' AND reclamo = %s AND lease_hasta > clock_timestamp()
+                    FOR UPDATE
+                )
+                UPDATE ordenes.outbox p SET estado = CASE WHEN s.vigente THEN 'enviando' ELSE 'bloqueado' END,
+                    reclamo = CASE WHEN s.vigente THEN p.reclamo END,
+                    lease_hasta = CASE WHEN s.vigente THEN p.lease_hasta END,
+                    intentos = p.intentos + s.vigente::int,
+                    motivo = CASE WHEN NOT s.vigente THEN 'autorizacion_fuera_de_vigencia' END
+                FROM objetivo s WHERE (p.orden_id, p.revision) = (s.orden_id, s.revision)
+                RETURNING p.estado, p.payload
+            """, (instante_planta, instante_planta, reclamo.orden_id, reclamo.revision, reclamo.token)).fetchone()
+            if not fila or fila[0] != "enviando":
+                return None
+            return PublicacionOrden(reclamo=reclamo, payload=desde_jsonb(OrdenSistema, fila[1]))
+
+    def confirmar(self, reclamo: Reclamo) -> bool:
+        with self.repositorio.transaccion() as db:
+            cambio = db.execute("""
+                UPDATE ordenes.outbox
+                SET estado = 'enviado', enviado_en = clock_timestamp(), reclamo = NULL, lease_hasta = NULL, motivo = NULL
+                WHERE orden_id = %s AND revision = %s AND estado = 'enviando'
+                    AND reclamo = %s AND lease_hasta > clock_timestamp()
+            """, (reclamo.orden_id, reclamo.revision, reclamo.token))
+            return cambio.rowcount == 1
+
+    def fallar(self, reclamo: Reclamo, *, sin_envio: bool) -> bool:
+        with self.repositorio.transaccion() as db:
+            cambio = db.execute("""
+                UPDATE ordenes.outbox SET estado = CASE WHEN NOT %s THEN 'ambiguo'
+                    WHEN intentos >= 8 THEN 'bloqueado' ELSE 'pendiente' END,
+                    motivo = CASE WHEN %s THEN 'sin_envio_confirmado' ELSE 'entrega_incierta' END,
+                    proximo_intento = clock_timestamp() + make_interval(secs => least(60, power(2, least(intentos, 6)))),
+                    reclamo = NULL, lease_hasta = NULL
+                WHERE orden_id = %s AND revision = %s AND estado = 'enviando'
+                    AND reclamo = %s AND lease_hasta > clock_timestamp()
+            """, (sin_envio, sin_envio, reclamo.orden_id, reclamo.revision, reclamo.token))
+            return cambio.rowcount == 1
+
+    def recuperar(self) -> int:
+        with self.repositorio.transaccion() as db:
+            cambio = db.execute("""
+                UPDATE ordenes.outbox SET estado = CASE WHEN estado = 'reclamado' THEN 'pendiente' ELSE 'ambiguo' END,
+                    motivo = CASE WHEN estado = 'reclamado' THEN 'reclamo_vencido' ELSE 'envio_interrumpido' END,
+                    reclamo = NULL, lease_hasta = NULL
+                WHERE lease_hasta <= clock_timestamp()
+            """)
+            return cambio.rowcount
+
+    def conciliar(self, decision: ConciliacionEnvio) -> None:
+        decision = ConciliacionEnvio.model_validate(decision)
+        if (
+            decision.autoridad.rol != "planificador" or not decision.autoridad.vigente(decision.instante)
+            or decision.evidencia.origen != "ejecucion" or not decision.evidencia.vigente(decision.instante)
+        ):
+            raise ConflictoOrden("La conciliación requiere autoridad y evidencia del transporte vigentes")
+        datos = documento(decision)
+        with self.repositorio.transaccion() as db:
+            bloquear(db, f"conciliacion:{decision.id}")
+            guardada = db.execute("""
+                SELECT documento FROM ordenes.conciliacion WHERE id = %s
+            """, (decision.id,)).fetchone()
+            if guardada:
+                if guardada != (datos,):
+                    raise ConflictoOrden("Identificador de conciliación reutilizado con otro contenido")
+                return
+            cambio = db.execute("""
+                UPDATE ordenes.outbox SET estado = CASE WHEN %s THEN 'enviado' ELSE 'pendiente' END,
+                    enviado_en = CASE WHEN %s THEN clock_timestamp() END,
+                    proximo_intento = clock_timestamp(), motivo = 'conciliado'
+                WHERE orden_id = %s AND revision = %s AND estado = 'ambiguo'
+            """, (decision.resultado == "enviado", decision.resultado == "enviado", decision.orden_id,
+                  decision.revision))
+            if cambio.rowcount != 1:
+                raise ConflictoOrden("La publicación no está en conciliación")
+            db.execute("INSERT INTO ordenes.conciliacion VALUES (%s, %s, %s, %s)",
+                       (decision.id, decision.orden_id, decision.revision, Jsonb(datos)))
+
+
+class RelayOrdenes:
+    """Adaptador inactivo hasta que un llamador le proporcione un transporte con plazo acotado."""
+
+    def __init__(self, outbox: OutboxOrdenes, enviar: Callable[[PublicacionOrden], ResultadoEnvio]):
+        self.outbox = outbox
+        self.enviar = enviar
+
+    def publicar_siguiente(self, instante_planta: datetime) -> bool:
+        reclamo = self.outbox.reclamar(lease_s=15)
+        if reclamo is None:
+            return False
+        publicacion = self.outbox.empezar(reclamo, instante_planta)
+        if publicacion is None:
+            return True
+        try:
+            resultado = self.enviar(publicacion)
+        except (OSError, TimeoutError):
+            resultado = "desconocido"
+        if resultado == "ack":
+            self.outbox.confirmar(reclamo)
+        else:
+            self.outbox.fallar(reclamo, sin_envio=resultado == "sin_envio")
+        return True
