@@ -1,6 +1,7 @@
 """Transiciones puras con evidencias aportadas por los servicios autorizados."""
 
 from datetime import datetime, timezone
+from decimal import Decimal
 from types import MappingProxyType
 from typing import Annotated, Literal
 
@@ -99,6 +100,7 @@ class OrdenTrabajo(ContratoOrden):
     estado: EstadoOrden = EstadoOrden.borrador
     plan: PlanPublicable | None = None
     evaluacion: DecisionAutomatica | None = None
+    evaluacion_aprobacion: DecisionAutomatica | None = None
     historial: tuple[RegistroTransicion, ...] = ()
     liberacion: LiberacionEjecucion | None = None
     cierre: CierreVerificado | None = None
@@ -107,6 +109,11 @@ class OrdenTrabajo(ContratoOrden):
     @property
     def ultima_transicion(self) -> RegistroTransicion | None:
         return self.historial[-1] if self.historial else None
+
+    @property
+    def costo_repuestos_usd(self) -> Decimal | None:
+        decision = self.evaluacion_aprobacion or self.evaluacion
+        return decision.costo_repuestos_usd if decision is not None else None
 
     @property
     def motivo(self) -> str | None:
@@ -165,9 +172,22 @@ class OrdenTrabajo(ContratoOrden):
             self.liberacion and self.liberacion.plan != self.plan
         ):
             raise ValueError("Liberación ausente o incompatible con la aprobación")
+        autorizada = self.evaluacion_aprobacion
+        if aprobacion is None and autorizada is not None:
+            raise ValueError("Una evaluación de autorización requiere una aprobación registrada")
+        if aprobacion is not None:
+            cmd = aprobacion.comando
+            if (
+                autorizada is None
+                or autorizada.identidad != self.identidad.model_copy(update={"revision": cmd.revision_esperada})
+                or autorizada.instante.astimezone(timezone.utc) != cmd.ts.astimezone(timezone.utc)
+                or autorizada.plan_publicable != self.plan
+                or cmd.accion == "aprobar_automaticamente" and autorizada != self.evaluacion
+            ):
+                raise ValueError("Evaluación de autorización incompatible con la aprobación y su liberación")
         if (
             aprobacion and aprobacion.comando.accion == "aprobar"
-            and any(m.codigo == "danio_estructural_grave" for m in self.evaluacion.motivos)
+            and any(m.codigo == "danio_estructural_grave" for m in (*self.evaluacion.motivos, *autorizada.motivos))
             and not aprobacion.comando.motivo
         ):
             raise ValueError("La autorización ante daño estructural grave requiere motivo")
@@ -205,8 +225,15 @@ def _evaluar_transicion(orden, cmd, evaluacion, destino) -> DecisionAutomatica:
     ):
         raise TransicionInvalida("La decisión requiere una evaluación de esta revisión en el instante del comando")
     decision = evaluar_aprobacion(evaluacion)
-    if not decision.publicable or decision.plan_publicable != orden.plan or decision.estado_propuesto != destino:
-        raise TransicionInvalida("La decisión evaluada no autoriza esta transición del borrador")
+    if (
+        decision.plan_publicable != orden.plan
+        or cmd.accion != "aprobar" and decision.estado_propuesto != destino
+    ):
+        raise TransicionInvalida("La decisión evaluada no autoriza este plan y transición")
+    if destino == EstadoOrden.aprobada and decision.costo_repuestos_usd is None:
+        raise TransicionInvalida("La aprobación requiere el costo vigente acreditado")
+    if cmd.accion == "aprobar" and any(m.codigo == "riesgo_estructural_no_verificado" for m in decision.motivos):
+        raise TransicionInvalida("La aprobación requiere una evaluación vigente del riesgo estructural")
     return decision
 
 
@@ -246,11 +273,13 @@ def aplicar_transicion(
     if orden.plan is None:
         raise TransicionInvalida("La orden todavía carece de un plan publicable")
 
-    decision = orden.evaluacion
+    decision, autorizada = orden.evaluacion, orden.evaluacion_aprobacion
     if origen == EstadoOrden.borrador:
         decision = _evaluar_transicion(orden, comando, evaluacion, destino)
+    if destino == EstadoOrden.aprobada:
+        autorizada = decision if origen == EstadoOrden.borrador else _evaluar_transicion(orden, comando, evaluacion, destino)
     requiere_motivo = accion in ("rechazar", "observar") or (
-        accion == "aprobar" and any(m.codigo == "danio_estructural_grave" for m in decision.motivos)
+        accion == "aprobar" and any(m.codigo == "danio_estructural_grave" for m in (*decision.motivos, *autorizada.motivos))
     )
     if requiere_motivo and comando.motivo is None:
         raise TransicionInvalida("La decisión requiere un motivo explícito")
@@ -268,6 +297,7 @@ def aplicar_transicion(
         return OrdenTrabajo(
             identidad=orden.identidad.model_copy(update={"revision": orden.identidad.revision + 1}),
             ts=comando.ts, estado=destino, plan=orden.plan, evaluacion=decision, historial=(*orden.historial, registro),
+            evaluacion_aprobacion=autorizada,
             liberacion=liberacion if destino == EstadoOrden.aprobada else orden.liberacion,
             cierre=cierre if destino == EstadoOrden.ejecutada else orden.cierre,
             habilita=habilita if destino == EstadoOrden.certificada else None,

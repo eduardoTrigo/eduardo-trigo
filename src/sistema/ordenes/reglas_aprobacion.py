@@ -353,6 +353,23 @@ def evaluar_aprobacion(entrada: EvaluacionAprobacion) -> DecisionAutomatica:
         return _evaluar(EvaluacionAprobacion.model_validate(entrada))
 
 
+def riesgo_resuelto(
+    antecedente: EvaluacionAprobacion | None, entrada: EvaluacionAprobacion, decision: DecisionAutomatica,
+) -> bool:
+    if any(m.codigo == "riesgo_estructural_no_verificado" for m in decision.motivos):
+        return False
+    if antecedente is None:
+        return True
+    previo = antecedente.riesgo.leer(antecedente.instante, "inspeccion", "vision_validada")
+    vigente = entrada.riesgo.leer(entrada.instante, "inspeccion", "vision_validada")
+    if previo is None or vigente is None or vigente.equipo != previo.equipo:
+        return False
+    return vigente.resultado == "grave" or (
+        entrada.riesgo.fuente.observada_en.astimezone(timezone.utc)
+        > antecedente.riesgo.fuente.observada_en.astimezone(timezone.utc)
+    )
+
+
 def _evaluar(entrada: EvaluacionAprobacion) -> DecisionAutomatica:
     tareas, motivos_tareas = _verificar_tareas(entrada)
     completas = bool(tareas) and all(m.codigo == "tarea_no_estandar" for m in motivos_tareas)

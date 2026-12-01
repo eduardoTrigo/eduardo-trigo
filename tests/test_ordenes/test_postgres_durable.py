@@ -15,13 +15,13 @@ import pytest
 from planta_contrato import EventoSistema, OrdenSistema, TipoEvento
 
 from sistema.ordenes.checkpoint import CheckpointOrdenes, RepositorioCheckpoints
-from sistema.ordenes.estados import Autoridad, CierreVerificado, ComandoTransicion
+from sistema.ordenes.estados import Autoridad, CierreVerificado, ComandoTransicion, HabilitaVerificada, TransicionInvalida
 from sistema.ordenes.inbox import CapturaEscalado, InboxOrdenes, TraspasoB1
-from sistema.ordenes.modelos import Hecho, Intervalo, MaterialNecesario, PlanOrden, TareaManual
+from sistema.ordenes.modelos import Ejecutor, Hecho, Intervalo, MaterialNecesario, PlanOrden, PrecioUSD, TareaManual
 from sistema.ordenes.outbox import ConciliacionEnvio, OutboxOrdenes
 from sistema.ordenes.persistencia import ConflictoOrden, RepositorioOrdenes, desde_jsonb, documento
 from sistema.ordenes.recursos import InventarioOrdenes, SaldoApertura
-from sistema.ordenes.reglas_aprobacion import EvaluacionAprobacion
+from sistema.ordenes.reglas_aprobacion import EvaluacionAprobacion, RiesgoEstructural
 from sistema.ordenes.servicio import ServicioOrdenes, SolicitudComando
 from sistema.postgres import ConfiguracionPostgres
 
@@ -47,17 +47,24 @@ def repositorio_bombas(repositorio, fuente, kit):
     return repo
 
 
+@pytest.fixture
+def repositorio_costos(repositorio, fuente, kit):
+    repo = RepositorioOrdenes(replace(repositorio.config, base=repositorio.config.base + "_costos"))
+    apertura(repo, kit, 60, fuente)
+    return repo
+
+
 def escalado(instante, equipo="B-102", *, id=None):
     return EventoSistema(id=id or f"EV-{uuid4().hex}", equipo=equipo, origen="sensor",
                          tipo=TipoEvento.escalado, ts=instante, resumen="Ensayo aislado")
 
 
-def nueva_orden(repo, base, *, equipo="B-102", inicio=None):
-    evento = escalado(base.instante, equipo)
-    correlacion = InboxOrdenes(repo).recibir(CapturaEscalado(evento=evento, revision=0))
+def nueva_orden(repo, base, *, equipo="B-102", inicio=None, correlation_id=None, observado=None):
+    evento = escalado(base.instante, observado or equipo)
+    correlacion = InboxOrdenes(repo).recibir(CapturaEscalado(evento=evento, revision=0, correlation_id=correlation_id))
     identidad = base.identidad.model_copy(update={
         "id": f"OT-{uuid4().hex}", "correlation_id": correlacion,
-        "evento_ids": (evento.id,), "equipo_observado": equipo,
+        "evento_ids": (evento.id,), "equipo_observado": evento.equipo,
     })
     plan = base.plan.model_copy(update={"equipo": equipo})
     impacto = base.continuidad.valor
@@ -100,6 +107,330 @@ def apertura(repo, repuesto, cantidad, fuente, *, almacen="yacimiento"):
         codigo=repuesto.codigo, unidad=repuesto.unidad, almacen=almacen, cantidad=Decimal(cantidad),
         fuente=fuente("inventario"), autorizacion="LAB49-SALDO",
     ))
+
+
+def con_precio(entrada, precio, revision):
+    materiales = tuple(
+        m.model_copy(update={"precio": PrecioUSD(importe=precio) if precio is not None else None})
+        if m.codigo == entrada.plan.materiales[0].codigo else m for m in entrada.catalogo.materiales
+    )
+    return entrada.model_copy(update={"catalogo": entrada.catalogo.model_copy(update={
+        "revision": f"{revision:040x}", "materiales": materiales,
+    })})
+
+
+@pytest.mark.parametrize(("anterior", "nuevo", "dia"), [
+    (Decimal(2500), Decimal("2601.000001"), 40),
+    (Decimal(2700), Decimal("2499.999999"), 41),
+    (None, Decimal(2500), 42),
+    (Decimal(2500), None, 43),
+])
+def test_costo_vigente_de_aprobacion_postgresql(repositorio_costos, entrada, fuente, anterior, nuevo, dia):
+    repositorio = repositorio_costos
+    inicial = nueva_orden(repositorio, con_precio(entrada, anterior, 1), inicio=entrada.instante + timedelta(days=dia))
+    servicio = ServicioOrdenes(repositorio)
+    repositorio.guardar_borrador(inicial)
+    pendiente = servicio.ejecutar(solicitud(inicial, fuente, "enviar_revision")).orden
+    vigente = con_precio(inicial.model_copy(update={"identidad": pendiente.identidad}), nuevo, 2)
+    aprobar = solicitud(vigente, fuente, "aprobar", rol="planificador")
+    resultado = servicio.ejecutar(aprobar)
+    if nuevo is None:
+        assert resultado.orden == pendiente
+        assert resultado.bloqueo == "precio_no_acreditado"
+        assert resultado.evaluacion.costo_repuestos_usd is None
+        assert servicio.ejecutar(aprobar) == resultado
+        with repositorio.transaccion() as db:
+            assert db.execute("""
+                SELECT count(*) FROM ordenes.revision WHERE orden_id = %s AND revision > 1
+            """, (pendiente.identidad.id,)).fetchone() == (0,)
+        return
+    assert resultado.orden.estado.value == "Aprobada"
+    with repositorio.transaccion() as db:
+        revision, costo, captura = db.execute("""
+            SELECT documento, costo_usd, snapshot FROM ordenes.revision WHERE (orden_id, revision) = (%s, 2)
+        """, (pendiente.identidad.id,)).fetchone()
+        assert costo == nuevo
+        assert revision["evaluacion"]["costo_repuestos_usd"] == (str(anterior) if anterior is not None else None)
+        assert revision["evaluacion_aprobacion"]["costo_repuestos_usd"] == str(nuevo)
+        assert captura["catalogo"]["revision"] == vigente.catalogo.revision
+        assert db.execute("""
+            SELECT resultado FROM ordenes.comando WHERE id = %s
+        """, (aprobar.comando.id,)).fetchone() == (documento(resultado),)
+        assert db.execute("""
+            SELECT revision, costo_usd FROM ordenes.revision
+            WHERE orden_id = %s AND revision < 2 ORDER BY revision
+        """, (pendiente.identidad.id,)).fetchall() == [(0, anterior), (1, anterior)]
+
+
+def test_dano_grave_anterior_no_desaparece_sin_evidencia(repositorio_costos, entrada, fuente):
+    repositorio = repositorio_costos
+    captura = nueva_orden(repositorio, entrada, inicio=entrada.instante + timedelta(days=44))
+    grave = captura.model_copy(update={"riesgo": Hecho[RiesgoEstructural](
+        valor=RiesgoEstructural(equipo="B-102", resultado="grave"), fuente=fuente("inspeccion"),
+    )})
+    repositorio.guardar_borrador(grave)
+    servicio = ServicioOrdenes(repositorio)
+    pendiente = servicio.ejecutar(solicitud(grave, fuente, "enviar_revision")).orden
+    sin_dato = captura.model_copy(update={"identidad": pendiente.identidad, "riesgo": Hecho[RiesgoEstructural]()})
+    pedido = solicitud(sin_dato, fuente, "aprobar", rol="planificador")
+    pedido = pedido.model_copy(update={"comando": pedido.comando.model_copy(update={"motivo": "Revisión"})})
+    resultado = servicio.ejecutar(pedido)
+    assert resultado.orden == pendiente
+    assert resultado.bloqueo == "riesgo_estructural_no_resuelto"
+
+
+def test_catalogo_nuevo_no_puede_eludir_la_reserva_de_bomba(repositorio_costos, entrada, fuente):
+    repo = repositorio_costos
+    captura = nueva_orden(repo, con_precio(entrada, Decimal(2500), 1), inicio=entrada.instante + timedelta(days=45))
+    borrador = repo.guardar_borrador(captura)
+    servicio = ServicioOrdenes(repo)
+    catalogo_alterado = captura.catalogo.model_copy(update={"bombas": ()})
+    alterada = captura.model_copy(update={"catalogo": catalogo_alterado})
+    assert servicio.ejecutar(solicitud(alterada, fuente, "enviar_revision")).bloqueo == "catalogo_incompatible"
+    assert repo.obtener(captura.identidad.id) == borrador
+    with pytest.raises(ConflictoOrden, match="topología"):
+        repo.guardar_borrador(alterada.model_copy(update={"identidad": alterada.identidad.model_copy(update={
+            "revision": 1,
+        })}))
+    pendiente = servicio.ejecutar(solicitud(captura, fuente, "enviar_revision")).orden
+    vigente = con_precio(captura.model_copy(update={"identidad": pendiente.identidad}), Decimal(2300), 2)
+    vigente = vigente.model_copy(update={"catalogo": vigente.catalogo.model_copy(update={"bombas": ()})})
+    resultado = servicio.ejecutar(solicitud(vigente, fuente, "aprobar", rol="planificador"))
+    assert resultado.orden == pendiente
+    assert resultado.bloqueo == "catalogo_incompatible"
+
+
+def test_revision_intermedia_no_borra_antecedente_grave(repositorio_costos, entrada, fuente):
+    repo = repositorio_costos
+    captura = nueva_orden(repo, con_precio(entrada, Decimal(2500), 1), inicio=entrada.instante + timedelta(days=46))
+    grave = captura.model_copy(update={"riesgo": Hecho[RiesgoEstructural](
+        valor=RiesgoEstructural(equipo="B-102", resultado="grave"), fuente=fuente("inspeccion"),
+    )})
+    repo.guardar_borrador(grave)
+    servicio = ServicioOrdenes(repo)
+    pendiente = servicio.ejecutar(solicitud(captura, fuente, "enviar_revision")).orden
+    assert "grave" not in pendiente.motivo.lower()
+    vigente = captura.model_copy(update={"identidad": pendiente.identidad})
+    resultado = servicio.ejecutar(solicitud(vigente, fuente, "aprobar", rol="planificador"))
+    assert resultado.orden == pendiente and resultado.bloqueo == "riesgo_estructural_no_resuelto"
+
+
+@pytest.mark.parametrize("cambio", ["cantidad", "ejecutor", "continuidad"])
+def test_actualizacion_incompatible_preserva_la_pendiente(repositorio_costos, entrada, fuente, kit, cambio):
+    repo = repositorio_costos
+    captura = nueva_orden(repo, con_precio(entrada, Decimal(2500), 1), inicio=entrada.instante + timedelta(days=61))
+    repo.guardar_borrador(captura)
+    servicio = ServicioOrdenes(repo)
+    pendiente = servicio.ejecutar(solicitud(captura, fuente, "enviar_revision")).orden
+    vigente = captura.model_copy(update={"identidad": pendiente.identidad})
+    if cambio == "cantidad":
+        vigente = vigente.model_copy(update={"plan": vigente.plan.model_copy(update={
+            "materiales": (kit.model_copy(update={"cantidad": Decimal(2)}),),
+        })})
+    elif cambio == "ejecutor":
+        vigente = vigente.model_copy(update={"ejecutor": Hecho[Ejecutor](
+            valor=Ejecutor(tipo="contratista", nombre="Servipat"), fuente=fuente("planificacion"),
+        )})
+    else:
+        vigente = ajustar_continuidad(vigente, reduce_inyeccion=True)
+    resultado = servicio.ejecutar(solicitud(vigente, fuente, "aprobar", rol="planificador"))
+    assert resultado.orden == pendiente and resultado.bloqueo in ("plan_cambio", "recursos_no_confirmados")
+    with repo.transaccion() as db:
+        assert db.execute("""SELECT count(*) FROM ordenes.outbox WHERE orden_id = %s AND revision > 1""",
+                          (pendiente.identidad.id,)).fetchone() == (0,)
+
+
+def test_outbox_exige_reserva_material_de_la_aprobacion(despacho_bombas):
+    repo, entrada, fuente = despacho_bombas
+    inicio = entrada.instante + timedelta(days=4)
+    captura = nueva_orden(repo, entrada, inicio=inicio)
+    repo.guardar_borrador(captura)
+    assert ServicioOrdenes(repo).ejecutar(solicitud(captura, fuente)).orden.estado.value == "Aprobada"
+    with repo.transaccion() as db:
+        cambio = db.execute("UPDATE ordenes.reserva_material SET liberada_en = %s WHERE orden_id = %s",
+                            (inicio, captura.identidad.id))
+        assert cambio.rowcount == 1
+    cola = OutboxOrdenes(repo)
+    borrador = cola.reclamar()
+    assert cola.empezar(borrador, inicio) and cola.confirmar(borrador)
+    aprobada = cola.reclamar()
+    assert cola.empezar(aprobada, inicio) is None
+    with repo.transaccion() as db:
+        assert db.execute("SELECT estado, motivo FROM ordenes.outbox WHERE (orden_id, revision) = (%s, 1)",
+                          (captura.identidad.id,)).fetchone() == ("bloqueado", "compromisos_material_no_confirmados")
+
+
+@pytest.mark.parametrize("contratista", [False, True], ids=["cierre_propio", "certificacion"])
+def test_costos_autorizados_en_el_historial_y_replay(repositorio_costos, entrada, fuente, kit, requisito_materiales,
+                                                      contratista, monkeypatch):
+    repo = repositorio_costos
+    captura = nueva_orden(repo, con_precio(entrada, Decimal(2500), 1))
+    if contratista:
+        plan = PlanOrden(equipo="B-102", tareas=("NO-ESTANDAR",), materiales=(kit,),
+                         requisitos_materiales=(requisito_materiales("NO-ESTANDAR", (kit,)),),
+                         tarea_manual=Hecho[TareaManual](valor=TareaManual(
+                             equipo="B-102", descripcion="Intervención de contratista", detiene=True,
+                             ejecutor="contratista", horas=Decimal(6),
+                         ), fuente=fuente("planificacion")))
+        captura = ajustar_continuidad(captura, tareas=plan.tareas).model_copy(update={
+            "plan": plan,
+            "ejecutor": Hecho[Ejecutor](valor=Ejecutor(tipo="contratista", nombre="Servipat"),
+                                      fuente=fuente("planificacion")),
+        })
+    servicio, cola = ServicioOrdenes(repo), OutboxOrdenes(repo)
+    repo.guardar_borrador(captura)
+    pendiente = servicio.ejecutar(solicitud(captura, fuente, "enviar_revision")).orden
+    actualizado = con_precio(captura.model_copy(update={"identidad": pendiente.identidad}), Decimal("2750.000001"), 2)
+    pedido = solicitud(actualizado, fuente, "aprobar", rol="planificador")
+
+    encolar = repo._encolar
+
+    def fallar_despues_de_encolar(db, orden):
+        encolar(db, orden)
+        raise RuntimeError("Corte después de persistir la autorización")
+
+    with monkeypatch.context() as parche:
+        parche.setattr(repo, "_encolar", fallar_despues_de_encolar)
+        with pytest.raises(RuntimeError, match="persistir la autorización"):
+            servicio.ejecutar(pedido)
+    assert repo.obtener(captura.identidad.id) == pendiente
+    with repo.transaccion() as db:
+        orden_id = captura.identidad.id
+        assert db.execute("""
+            SELECT (SELECT count(*) FROM ordenes.revision WHERE orden_id = %s AND revision >= 2),
+                   (SELECT count(*) FROM ordenes.reserva_bomba WHERE orden_id = %s),
+                   (SELECT count(*) FROM ordenes.reserva_material WHERE orden_id = %s),
+                   (SELECT count(*) FROM ordenes.outbox WHERE orden_id = %s AND revision >= 2),
+                   (SELECT count(*) FROM ordenes.comando WHERE id = %s)
+        """, (orden_id, orden_id, orden_id, orden_id, pedido.comando.id)).fetchone() == (0, 0, 0, 0, 0)
+
+    confirmado = servicio.ejecutar(pedido)
+    aprobada = confirmado.orden
+    with repo.transaccion() as db:
+        db.execute("""UPDATE ordenes.outbox SET proximo_intento = '2000-01-01 UTC' WHERE orden_id = %s""",
+                   (orden_id,))
+    for revision in range(3):
+        reclamo = cola.reclamar()
+        assert (reclamo.orden_id, reclamo.revision) == (orden_id, revision)
+        assert cola.empezar(reclamo, entrada.instante) is not None and cola.confirmar(reclamo)
+
+    def avanzar(orden, accion, rol="sistema", **cambios):
+        solicitud_actual = solicitud(captura.model_copy(update={"identidad": orden.identidad}), fuente, accion, rol=rol)
+        motivo = cambios.pop("motivo", None)
+        return servicio.ejecutar(solicitud_actual.model_copy(update={
+            "comando": solicitud_actual.comando.model_copy(update={"motivo": motivo}), **cambios,
+        })).orden
+
+    ejecutada = avanzar(aprobada, "registrar_ejecucion", cierre=CierreVerificado(
+        identidad=aprobada.identidad, nota_id="NOTA-COSTO", diferencias_pendientes=contratista, fuente=fuente("ejecucion"),
+    ))
+    posteriores = [aprobada, ejecutada]
+    if contratista:
+        observada = avanzar(ejecutada, "observar", "inspector", motivo="Conciliar ejecución")
+        aclarada = avanzar(observada, "conciliar_aclaracion", cierre=CierreVerificado(
+            identidad=observada.identidad, nota_id="NOTA-ACLARACION", diferencias_pendientes=False,
+            fuente=fuente("ejecucion"),
+        ))
+        final = avanzar(aclarada, "certificar", "inspector", habilita=HabilitaVerificada(
+            identidad=aclarada.identidad, nota_id=aclarada.cierre.nota_id, numero="HAB-2026-0050",
+            monto_usd=Decimal("4120.25"), fuente=fuente("certificacion"),
+        ))
+        posteriores.extend((observada, aclarada))
+    else:
+        final = avanzar(ejecutada, "cerrar", "supervisor")
+    posteriores.append(final)
+    with repo.transaccion() as db:
+        filas = db.execute("""
+            SELECT estado, costo_usd, documento->'evaluacion_aprobacion' FROM ordenes.revision
+            WHERE orden_id = %s AND revision >= 2 ORDER BY revision
+        """, (orden_id,)).fetchall()
+        assert filas == [(o.estado.value, Decimal("2750.000001"), documento(confirmado.evaluacion)) for o in posteriores]
+        payload = db.execute("SELECT payload FROM ordenes.outbox WHERE (orden_id, revision) = (%s, %s)",
+                             (orden_id, final.identidad.revision)).fetchone()[0]
+        assert payload["estado"] == final.estado.value
+        assert payload["monto_habilita_usd"] == (4120.25 if contratista else None)
+    assert RepositorioOrdenes(repo.config).obtener(orden_id) == final
+    assert servicio.ejecutar(pedido) == confirmado
+    codigo = """
+import sys
+from sistema.ordenes.persistencia import RepositorioOrdenes
+from sistema.ordenes.servicio import ServicioOrdenes, SolicitudComando
+from sistema.postgres import ConfiguracionPostgres
+repo = RepositorioOrdenes(ConfiguracionPostgres.desde_entorno())
+pedido = SolicitudComando.model_validate_json(sys.stdin.buffer.read(), strict=True)
+print(ServicioOrdenes(repo).ejecutar(pedido).orden.costo_repuestos_usd)
+print(repo.obtener(pedido.comando.orden_id).costo_repuestos_usd)
+"""
+    proceso = subprocess.run([sys.executable, "-B", "-c", codigo], input=pedido.model_dump_json().encode(),
+                             capture_output=True, timeout=20, check=True, env=os.environ | {"POSTGRES_DB": repo.config.base})
+    assert proceso.stdout.splitlines() == [b"2750.000001", b"2750.000001"]
+
+
+@pytest.mark.parametrize("variante", ["grave_nuevo", "grave_resuelto", "grave_vencido", "grave_descartado_anterior"])
+def test_revision_estructural_exige_evidencia_y_motivo(repositorio_costos, entrada, fuente, variante):
+    repo = repositorio_costos
+    inicio = entrada.instante + timedelta(days=50 + ("grave_nuevo", "grave_resuelto", "grave_vencido",
+                                                   "grave_descartado_anterior").index(variante))
+    captura = nueva_orden(repo, con_precio(entrada, Decimal(2500), 1), inicio=inicio)
+
+    def riesgo(resultado, **vigencia):
+        return Hecho[RiesgoEstructural](valor=RiesgoEstructural(equipo="B-102", resultado=resultado),
+                                       fuente=fuente("inspeccion", **vigencia))
+
+    if variante != "grave_nuevo":
+        captura = captura.model_copy(update={"riesgo": riesgo("grave")})
+    servicio = ServicioOrdenes(repo)
+    repo.guardar_borrador(captura)
+    pendiente = servicio.ejecutar(solicitud(captura, fuente, "enviar_revision")).orden
+    nuevo = {
+        "grave_nuevo": riesgo("grave"),
+        "grave_resuelto": riesgo("descartado", observada_en=entrada.instante),
+        "grave_vencido": riesgo("grave", vence_en=entrada.instante),
+        "grave_descartado_anterior": riesgo("descartado", observada_en=entrada.instante - timedelta(minutes=2)),
+    }[variante]
+    pedido = solicitud(captura.model_copy(update={"identidad": pendiente.identidad, "riesgo": nuevo}),
+                       fuente, "aprobar", rol="planificador")
+    if variante in ("grave_nuevo", "grave_resuelto"):
+        with pytest.raises(TransicionInvalida, match="motivo explícito"):
+            servicio.ejecutar(pedido)
+    autorizado = pedido.model_copy(update={"comando": pedido.comando.model_copy(update={"motivo": "Inspección revisada"})})
+    resultado = servicio.ejecutar(autorizado)
+    if variante in ("grave_nuevo", "grave_resuelto"):
+        assert resultado.orden.estado.value == "Aprobada"
+        assert resultado.orden.evaluacion == pendiente.evaluacion
+        assert resultado.orden.evaluacion_aprobacion.instante == entrada.instante
+    else:
+        assert resultado.orden == pendiente and resultado.bloqueo == "riesgo_estructural_no_resuelto"
+
+
+def test_dos_ordenes_de_incidente_y_revision_concurrente_checkpoint(repositorio, entrada):
+    primera = nueva_orden(repositorio, entrada, equipo="B-102", observado="B-101")
+    incidente = primera.identidad.correlation_id
+    segunda = nueva_orden(repositorio, entrada, equipo="B-101", correlation_id=incidente)
+    for candidata in (primera, segunda):
+        orden = repositorio.guardar_borrador(candidata)
+        assert orden.identidad.correlation_id == incidente and orden.plan.equipo == candidata.plan.equipo
+    assert primera.identidad.id != segunda.identidad.id
+
+    inicial = CheckpointOrdenes(thread_id=incidente, correlation_id=incidente, version_workflow="v1",
+                              revision=0, nodo="borrador", estado={})
+    RepositorioCheckpoints(repositorio).guardar(inicial)
+    barrera = Barrier(2)
+
+    def avanzar(nodo):
+        repo = RepositorioCheckpoints(RepositorioOrdenes(repositorio.config))
+        barrera.wait(timeout=10)
+        try:
+            repo.guardar(inicial.model_copy(update={"revision": 1, "nodo": nodo}))
+        except ConflictoOrden:
+            return None
+        return nodo
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        resultado = list(pool.map(avanzar, ("revision", "aprobacion")))
+    assert resultado.count(None) == 1
+    vigente = RepositorioCheckpoints(repositorio).obtener(incidente)
+    assert vigente.revision == 1 and vigente.nodo in resultado
 
 
 def competidores(repo, *solicitudes):

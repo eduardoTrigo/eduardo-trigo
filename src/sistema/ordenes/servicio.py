@@ -6,6 +6,7 @@ from typing import Literal
 
 from planta_contrato import EstadoOrden
 from psycopg.types.json import Jsonb
+from pydantic import model_validator
 
 from sistema.ordenes.estados import (
     Autoridad, CierreVerificado, ComandoTransicion, HabilitaVerificada, LiberacionEjecucion,
@@ -14,7 +15,7 @@ from sistema.ordenes.estados import (
 from sistema.ordenes.modelos import ContratoOrden, Fuente
 from sistema.ordenes.persistencia import ConflictoOrden, RepositorioOrdenes, bloquear, desde_jsonb, documento, huella
 from sistema.ordenes.recursos import Almacen, capturar_recursos
-from sistema.ordenes.reglas_aprobacion import DecisionAutomatica, EvaluacionAprobacion
+from sistema.ordenes.reglas_aprobacion import DecisionAutomatica, EvaluacionAprobacion, riesgo_resuelto
 
 
 logger = logging.getLogger(__name__)
@@ -36,10 +37,17 @@ class SolicitudComando(ContratoOrden):
 class ResultadoComando(ContratoOrden):
     orden: OrdenTrabajo
     evaluacion: DecisionAutomatica | None = None
-    bloqueo: Literal["plan_cambio", "evaluacion_pendiente", "recursos_no_confirmados", "coordinacion_no_acreditada"] | (
-        None
-    ) = None
+    bloqueo: Literal[
+        "plan_cambio", "evaluacion_pendiente", "recursos_no_confirmados", "coordinacion_no_acreditada",
+        "precio_no_acreditado", "riesgo_estructural_no_resuelto", "catalogo_incompatible",
+    ] | None = None
     recursos_faltantes: tuple[str, ...] = ()
+
+    @model_validator(mode="after")
+    def aprobacion_coherente(self):
+        if self.orden.estado == EstadoOrden.aprobada and self.evaluacion != self.orden.evaluacion_aprobacion:
+            raise ValueError("El resultado debe conservar la evaluación utilizada para autorizar la ejecución")
+        return self
 
 
 class ServicioOrdenes:
@@ -98,6 +106,9 @@ class ServicioOrdenes:
                 or actual.plan is None
             ):
                 raise TransicionInvalida("Se necesita una evaluación para el plan, revisión e instante actuales")
+            anterior = self.repositorio._snapshot(db, cmd.orden_id, cmd.revision_esperada)
+            if not entrada.catalogo.compatible_con(anterior.catalogo):
+                return ResultadoComando(orden=actual, bloqueo="catalogo_incompatible")
             recursos = capturar_recursos(db, entrada, actual.plan, solicitud.almacen)
             entrada, decision = recursos.entrada, recursos.decision
         else:
@@ -114,11 +125,15 @@ class ServicioOrdenes:
                 return ResultadoComando(orden=actual, evaluacion=decision, bloqueo="plan_cambio")
             if cmd.accion == "aprobar_automaticamente" and decision.estado_propuesto != EstadoOrden.aprobada:
                 return ResultadoComando(orden=actual, evaluacion=decision, bloqueo="evaluacion_pendiente")
+            if decision.costo_repuestos_usd is None:
+                return ResultadoComando(orden=actual, evaluacion=decision, bloqueo="precio_no_acreditado")
+            antecedente = self.repositorio._antecedente_grave(db, cmd.orden_id, cmd.revision_esperada)
+            if not riesgo_resuelto(antecedente, entrada, decision):
+                return ResultadoComando(orden=actual, evaluacion=decision, bloqueo="riesgo_estructural_no_resuelto")
+            if cmd.accion == "aprobar" and antecedente is not None and cmd.motivo is None:
+                raise TransicionInvalida("La decisión requiere un motivo explícito por el antecedente estructural")
             fuentes = [entrada.continuidad.fuente, entrada.ejecutor.fuente, solicitud.autoridad.acreditacion,
                        *(saldo.fuente for saldo in recursos.materiales), *(f for f in decision.fuentes if f.vigente(cmd.ts))]
-            if cmd.accion == "aprobar" and any(m.codigo == "danio_estructural_grave" for m in decision.motivos):
-                if cmd.motivo is None:
-                    raise TransicionInvalida("La revisión actual de daño estructural requiere un motivo")
             if cmd.accion == "aprobar" and (actual.plan.reduce_inyeccion or solicitud.almacen == "central"):
                 coordinacion = solicitud.coordinacion
                 if coordinacion is None or coordinacion.origen != "planificacion" or not coordinacion.vigente(cmd.ts):
@@ -150,4 +165,4 @@ class ServicioOrdenes:
                 UPDATE ordenes.reserva_bomba SET liberada_en = %s WHERE orden_id = %s AND liberada_en IS NULL
             """, (cmd.ts, cmd.orden_id))
         self.repositorio._encolar(db, siguiente)
-        return ResultadoComando(orden=siguiente, evaluacion=decision)
+        return ResultadoComando(orden=siguiente, evaluacion=siguiente.evaluacion_aprobacion if aprobacion else decision)

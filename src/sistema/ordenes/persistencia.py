@@ -67,9 +67,10 @@ class RepositorioOrdenes:
                 WHERE orden_id = %s AND revision = %s
             """, (identidad.id, identidad.revision)).fetchone()
             if anterior:
-                if anterior != (documento(orden), captura, VERSION_PERSISTENCIA):
+                previo, snapshot, version = anterior
+                if version != VERSION_PERSISTENCIA or snapshot != captura or desde_jsonb(OrdenTrabajo, previo) != orden:
                     raise ConflictoOrden("La revisión ya existe con otro contenido")
-                return desde_jsonb(OrdenTrabajo, anterior[0])
+                return orden
 
             asociados = db.execute("""
                 SELECT id FROM ordenes.evento WHERE correlation_id = %s AND id = ANY(%s)
@@ -91,6 +92,8 @@ class RepositorioOrdenes:
                     or orden.ts.astimezone(timezone.utc) < actual.ts.astimezone(timezone.utc)
                 ):
                     raise ConflictoOrden("El borrador no continúa la identidad y revisión actuales")
+                if not entrada.catalogo.compatible_con(self._snapshot(db, identidad.id, actual.identidad.revision).catalogo):
+                    raise ConflictoOrden("El catálogo cambia la topología o reutiliza una revisión con otros datos")
                 self._avanzar(db, actual, orden, captura)
             if orden.plan is not None:
                 self._encolar(db, orden)
@@ -104,28 +107,48 @@ class RepositorioOrdenes:
     def _obtener(db, orden_id: str, revision: int | None = None) -> OrdenTrabajo | None:
         if revision is None:
             fila = db.execute("""
-                SELECT r.documento, r.version FROM ordenes.orden o
+                SELECT r.documento, r.version, r.costo_usd FROM ordenes.orden o
                 JOIN ordenes.revision r ON (r.orden_id, r.revision) = (o.id, o.revision)
                 WHERE o.id = %s
             """, (orden_id,)).fetchone()
         else:
             fila = db.execute("""
-                SELECT documento, version FROM ordenes.revision WHERE orden_id = %s AND revision = %s
+                SELECT documento, version, costo_usd FROM ordenes.revision WHERE orden_id = %s AND revision = %s
             """, (orden_id, revision)).fetchone()
         if fila:
             if fila[1] != VERSION_PERSISTENCIA:
                 raise ConflictoOrden("Versión de persistencia de orden incompatible")
-            return desde_jsonb(OrdenTrabajo, fila[0])
+            orden = desde_jsonb(OrdenTrabajo, fila[0])
+            if orden.costo_repuestos_usd != fila[2]:
+                raise ConflictoOrden("El costo persistido no coincide con la evaluación de la revisión")
+            return orden
         return None
 
     @staticmethod
+    def _snapshot(db, orden_id: str, revision: int) -> EvaluacionAprobacion:
+        fila = db.execute("""
+            SELECT snapshot FROM ordenes.revision WHERE (orden_id, revision) = (%s, %s)
+        """, (orden_id, revision)).fetchone()
+        if not fila or fila[0] is None:
+            raise ConflictoOrden("La revisión carece de su snapshot de evaluación")
+        return desde_jsonb(EvaluacionAprobacion, fila[0])
+
+    @staticmethod
+    def _antecedente_grave(db, orden_id: str, revision: int) -> EvaluacionAprobacion | None:
+        fila = db.execute("""
+            SELECT snapshot FROM ordenes.revision WHERE orden_id = %s AND revision <= %s
+            AND documento #> '{evaluacion,motivos}' @> '[{"codigo":"danio_estructural_grave"}]'::jsonb
+            ORDER BY revision DESC LIMIT 1
+        """, (orden_id, revision)).fetchone()
+        return desde_jsonb(EvaluacionAprobacion, fila[0]) if fila else None
+
+    @staticmethod
     def _insertar_revision(db, orden: OrdenTrabajo, snapshot: dict | None) -> None:
-        costo = orden.evaluacion.costo_repuestos_usd if orden.evaluacion else None
         db.execute("""
             INSERT INTO ordenes.revision (orden_id, revision, estado, ts, documento, snapshot, version, costo_usd)
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
         """, (orden.identidad.id, orden.identidad.revision, orden.estado.value, orden.ts, Jsonb(documento(orden)),
-              Jsonb(snapshot) if snapshot is not None else None, VERSION_PERSISTENCIA, costo))
+              Jsonb(snapshot) if snapshot is not None else None, VERSION_PERSISTENCIA, orden.costo_repuestos_usd))
 
     def _avanzar(self, db, actual: OrdenTrabajo, siguiente: OrdenTrabajo, snapshot: dict | None) -> None:
         cambio = db.execute("""

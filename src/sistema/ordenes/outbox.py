@@ -7,16 +7,54 @@ from uuid import UUID, uuid4
 
 from planta_contrato import OrdenSistema, Topicos
 from psycopg.types.json import Jsonb
-from pydantic import AwareDatetime
+from pydantic import AwareDatetime, ValidationError
 
-from sistema.ordenes.estados import Autoridad
+from sistema.ordenes.estados import Autoridad, OrdenTrabajo
 from sistema.ordenes.modelos import ContratoOrden, Fuente, Identificador, Revision
 from sistema.ordenes.persistencia import ConflictoOrden, RepositorioOrdenes, bloquear, desde_jsonb, documento
+from sistema.ordenes.proyeccion import proyectar_orden
 from sistema.ordenes.recursos import motivo_despacho_bombas
+from sistema.ordenes.reglas_aprobacion import EvaluacionAprobacion, riesgo_resuelto
 
 
 ResultadoEnvio = Literal["ack", "sin_envio", "desconocido"]
 _DESPACHO_DIFERIDO = ("ventana_intervencion_aun_no_iniciada", "ejecucion_anterior_sin_conciliar")
+
+
+def _motivo_aprobacion(db, reclamo, payload, desde, hasta, documento_orden, snapshot, costo, instante):
+    if not desde <= instante < hasta:
+        return "autorizacion_fuera_de_vigencia"
+    if snapshot is None:
+        return "evidencia_despacho_no_acreditada"
+    try:
+        orden = desde_jsonb(OrdenTrabajo, documento_orden)
+        entrada = desde_jsonb(EvaluacionAprobacion, snapshot)
+    except ValidationError:
+        return "evidencia_despacho_no_acreditada"
+    decision = orden.evaluacion_aprobacion
+    if decision is None or costo is None or costo != decision.costo_repuestos_usd:
+        return "costo_aprobacion_no_acreditado"
+    if (
+        entrada.identidad != decision.identidad
+        or entrada.instante.astimezone(timezone.utc) != decision.instante.astimezone(timezone.utc)
+        or entrada.catalogo.revision != decision.referencia_catalogo
+        or not orden.liberacion.fuente.vigente(instante)
+        or payload != documento(proyectar_orden(orden))
+    ):
+        return "evidencia_despacho_no_acreditada"
+    anterior = RepositorioOrdenes._snapshot(db, reclamo.orden_id, decision.identidad.revision)
+    if not entrada.catalogo.compatible_con(anterior.catalogo):
+        return "catalogo_incompatible"
+    antecedente = RepositorioOrdenes._antecedente_grave(db, reclamo.orden_id, decision.identidad.revision)
+    if not riesgo_resuelto(antecedente, entrada, decision):
+        return "riesgo_estructural_no_resuelto"
+    reservados = db.execute("""
+        SELECT codigo, cantidad FROM ordenes.reserva_material
+        WHERE (orden_id, revision) = (%s, %s) AND liberada_en IS NULL FOR SHARE
+    """, (reclamo.orden_id, reclamo.revision)).fetchall()
+    if dict(reservados) != {r.codigo: r.cantidad for r in orden.plan.repuestos}:
+        return "compromisos_material_no_confirmados"
+    return motivo_despacho_bombas(db, reclamo.orden_id, reclamo.revision, entrada, decision, instante)
 
 
 class Reclamo(ContratoOrden):
@@ -76,7 +114,7 @@ class OutboxOrdenes:
         ahora = instante_planta.astimezone(timezone.utc)
         with self.repositorio.transaccion() as db:
             fila = db.execute("""
-                SELECT p.payload, p.valido_desde, p.valido_hasta, r.snapshot, r.documento->'plan'
+                SELECT p.payload, p.valido_desde, p.valido_hasta, r.documento, r.snapshot, r.costo_usd
                 FROM ordenes.outbox p JOIN ordenes.revision r USING (orden_id, revision)
                 WHERE p.orden_id = %s AND p.revision = %s AND p.estado = 'reclamado'
                   AND p.reclamo = %s AND p.lease_hasta > clock_timestamp()
@@ -84,15 +122,10 @@ class OutboxOrdenes:
             """, (reclamo.orden_id, reclamo.revision, reclamo.token)).fetchone()
             if fila is None:
                 return None
-            payload, desde, hasta, snapshot, plan = fila
+            payload, desde, hasta, orden, snapshot, costo = fila
             motivo = None
             if hasta is not None:
-                if not desde <= ahora < hasta:
-                    motivo = "autorizacion_fuera_de_vigencia"
-                elif snapshot is None or plan is None:
-                    motivo = "evidencia_despacho_no_acreditada"
-                else:
-                    motivo = motivo_despacho_bombas(db, reclamo.orden_id, reclamo.revision, snapshot, plan, ahora)
+                motivo = _motivo_aprobacion(db, reclamo, payload, desde, hasta, orden, snapshot, costo, ahora)
             diferido = motivo in _DESPACHO_DIFERIDO
             estado = "enviando" if motivo is None else ("pendiente" if diferido else "bloqueado")
             enviando = estado == "enviando"

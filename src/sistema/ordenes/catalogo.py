@@ -73,6 +73,9 @@ class CatalogoOrdenes(ContratoOrden):
     def material(self, codigo: str) -> MaterialCatalogo | None:
         return next((material for material in self.materiales if material.codigo == codigo), None)
 
+    def compatible_con(self, anterior: "CatalogoOrdenes") -> bool:
+        return set(self.bombas) == set(anterior.bombas) and (self.revision != anterior.revision or self == anterior)
+
 
 def _decimal_catalogo(numero: int | Decimal) -> Decimal:
     if type(numero) not in (int, Decimal):

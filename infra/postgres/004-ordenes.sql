@@ -178,6 +178,44 @@ END
 $$;
 \endif
 
+-- La evaluación actual ya se confirmaba en el comando. Completar los documentos
+-- anteriores con ese resultado exacto y conservar la evaluación histórica.
+WITH autorizaciones AS (
+    SELECT a.orden_id, a.revision, c.resultado->'evaluacion' AS evaluacion
+    FROM ordenes.revision a JOIN ordenes.comando c
+      ON (c.orden_id, c.revision_resultado) = (a.orden_id, a.revision)
+    WHERE a.estado = 'Aprobada' AND a.documento->>'evaluacion_aprobacion' IS NULL
+      AND c.accion IN ('aprobar', 'aprobar_automaticamente') AND c.revision_resultado = c.revision_esperada + 1
+      AND c.resultado->'orden' = a.documento
+      AND c.resultado #> '{evaluacion,identidad}' = a.documento #> '{liberacion,identidad}'
+      AND c.resultado #> '{evaluacion,plan_publicable}' = a.documento->'plan'
+      AND c.resultado #> '{evaluacion,identidad}' = a.snapshot->'identidad'
+      AND c.resultado #>> '{evaluacion,instante}' = a.snapshot->>'instante'
+      AND c.resultado #>> '{evaluacion,referencia_catalogo}' = a.snapshot #>> '{catalogo,revision}'
+)
+UPDATE ordenes.revision r
+SET documento = jsonb_set(r.documento, '{evaluacion_aprobacion}', a.evaluacion),
+    costo_usd = (a.evaluacion->>'costo_repuestos_usd')::numeric
+FROM autorizaciones a
+WHERE r.orden_id = a.orden_id AND r.revision >= a.revision AND r.documento->>'evaluacion_aprobacion' IS NULL;
+
+UPDATE ordenes.comando c
+SET resultado = jsonb_set(c.resultado, '{orden,evaluacion_aprobacion}', r.documento->'evaluacion_aprobacion')
+FROM ordenes.revision r
+WHERE (r.orden_id, r.revision) = (c.orden_id, c.revision_resultado)
+  AND r.documento->>'evaluacion_aprobacion' IS NOT NULL
+  AND c.resultado #>> '{orden,evaluacion_aprobacion}' IS NULL;
+
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM ordenes.revision
+               WHERE estado IN ('Aprobada', 'Ejecutada', 'Observada', 'Cerrada', 'Certificada')
+                 AND documento->>'evaluacion_aprobacion' IS NULL) THEN
+        RAISE EXCEPTION 'Una aprobación histórica carece de un resultado de comando comprobable';
+    END IF;
+END
+$$;
+
 REVOKE ALL ON SCHEMA ordenes FROM PUBLIC;
 REVOKE ALL ON FUNCTION ordenes.huella_esquema() FROM PUBLIC;
 GRANT USAGE ON SCHEMA ordenes TO :"app_user";

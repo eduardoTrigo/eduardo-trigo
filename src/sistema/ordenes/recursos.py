@@ -194,14 +194,10 @@ def capturar_recursos(db, entrada: EvaluacionAprobacion, plan: PlanPublicable, a
 
 
 def motivo_despacho_bombas(
-    db, orden_id: str, revision: int, snapshot: dict, documento_plan: dict, instante: datetime,
+    db, orden_id: str, revision: int, entrada: EvaluacionAprobacion, decision: DecisionAutomatica, instante: datetime,
 ) -> str | None:
-    plan = desde_jsonb(PlanPublicable, documento_plan)
-    if not plan.detiene_equipo or plan.equipo not in snapshot["catalogo"]["bombas"]:
-        return None
-    entrada = desde_jsonb(EvaluacionAprobacion, snapshot)
-    bombas, motivo = _compromiso_bombas(entrada, plan, evaluar_aprobacion(entrada))
-    if motivo:
+    bombas, motivo = _compromiso_bombas(entrada, decision.plan_publicable, decision)
+    if bombas is None:
         return motivo
 
     _bloquear_bombas(db, bombas)
