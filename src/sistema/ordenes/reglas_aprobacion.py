@@ -104,6 +104,14 @@ class TareaVerificada(ContratoOrden):
     repuestos: tuple[MaterialNecesario, ...] | None
 
 
+def duracion_tecnica(tareas: tuple[TareaVerificada, ...] | list[TareaVerificada]) -> timedelta | None:
+    horas = [tarea.horas for tarea in tareas if tarea.horas is not None]
+    if not horas or len(horas) != len(tareas):
+        return None
+    with localcontext(Context(prec=48)):
+        return timedelta(microseconds=int(sum(horas) * _MICROSEGUNDOS_POR_HORA))
+
+
 class MotivoAprobacion(ContratoOrden):
     codigo: Identificador
     objeto: Codigo | None = None
@@ -252,10 +260,10 @@ def _verificar_continuidad(
         or intervencion is None or intervencion.desde.astimezone(timezone.utc) < entrada.instante.astimezone(timezone.utc)
     ):
         return None, [MotivoAprobacion(codigo="reserva_bomba_no_verificada", objeto=reserva.equipo)]
-    horas = [tarea.horas for tarea in tareas if tarea.horas is not None]
-    if len(horas) != len(tareas):
+    duracion = duracion_tecnica(tareas)
+    if duracion is None:
         return None, [MotivoAprobacion(codigo="duracion_intervencion_no_verificada")]
-    if intervencion.duracion // timedelta.resolution < sum(horas) * _MICROSEGUNDOS_POR_HORA:
+    if intervencion.duracion < duracion:
         return None, [MotivoAprobacion(codigo="duracion_intervencion_insuficiente")]
     if not reserva.disponibilidad.cubre(intervencion):
         return None, [MotivoAprobacion(codigo="reserva_bomba_cobertura_insuficiente", objeto=reserva.equipo)]

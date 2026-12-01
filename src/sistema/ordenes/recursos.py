@@ -1,7 +1,7 @@
 """Inventario acreditado y compromisos registrados bajo bloqueo transaccional."""
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Literal
 
@@ -13,7 +13,9 @@ from sistema.ordenes.modelos import (
     Cantidad, ContratoOrden, Fuente, Hecho, Identificador, Intervalo, PlanPublicable, SaldoMaterial,
 )
 from sistema.ordenes.persistencia import ConflictoOrden, RepositorioOrdenes, bloquear, desde_jsonb, documento
-from sistema.ordenes.reglas_aprobacion import EvaluacionAprobacion, InventarioMaterial
+from sistema.ordenes.reglas_aprobacion import (
+    DecisionAutomatica, EvaluacionAprobacion, InventarioMaterial, duracion_tecnica, evaluar_aprobacion,
+)
 from sistema.plant_tool_models import Codigo, Unidad
 
 
@@ -61,11 +63,23 @@ class InventarioOrdenes:
 
 
 @dataclass(frozen=True)
+class CompromisoBombas:
+    intervenida: str
+    reemplazo: str | None
+    ventana: Intervalo
+    duracion: timedelta
+
+    @property
+    def equipos(self) -> tuple[str, ...]:
+        return tuple(sorted((self.intervenida, self.reemplazo))) if self.reemplazo else (self.intervenida,)
+
+
+@dataclass(frozen=True)
 class Recursos:
     entrada: EvaluacionAprobacion
+    decision: DecisionAutomatica
     materiales: tuple[SaldoApertura, ...]
-    equipos: tuple[str, ...]
-    intervalo: Intervalo | None
+    bombas: CompromisoBombas | None
     faltantes: tuple[str, ...]
 
     def comprometer(self, db, plan: PlanPublicable, orden_id: str, revision: int) -> None:
@@ -77,15 +91,55 @@ class Recursos:
                 INSERT INTO ordenes.reserva_material (orden_id, revision, codigo, almacen, cantidad, fuente)
                 VALUES (%s, %s, %s, %s, %s, %s)
             """, (orden_id, revision, saldo.codigo, saldo.almacen, cantidades[saldo.codigo], Jsonb(documento(saldo))))
-        for equipo in self.equipos:
-            db.execute("""
-                INSERT INTO ordenes.reserva_bomba (orden_id, revision, equipo, ventana, fuente)
-                VALUES (%s, %s, %s, %s, %s)
-            """, (orden_id, revision, equipo, _ventana(self.intervalo), Jsonb(documento(self.entrada.continuidad))))
+        if self.bombas is not None:
+            ventana = _ventana(self.bombas.ventana)
+            fuente = Jsonb(documento(self.entrada.continuidad))
+            for equipo in self.bombas.equipos:
+                db.execute("""
+                    INSERT INTO ordenes.reserva_bomba (orden_id, revision, equipo, ventana, fuente)
+                    VALUES (%s, %s, %s, %s, %s)
+                """, (orden_id, revision, equipo, ventana, fuente))
 
 
 def _ventana(intervalo: Intervalo) -> Range:
     return Range(intervalo.desde, intervalo.hasta, bounds="[)")
+
+
+def _compromiso_bombas(
+    entrada: EvaluacionAprobacion, plan: PlanPublicable, decision: DecisionAutomatica,
+) -> tuple[CompromisoBombas | None, str | None]:
+    if not plan.detiene_equipo or plan.equipo not in entrada.catalogo.bombas:
+        return None, None
+    impacto = entrada.continuidad.leer(entrada.instante, "planta")
+    if (
+        impacto is None or impacto.estado_bomba is None or not impacto.detiene_equipo
+        or (impacto.equipo, impacto.tareas, impacto.reduce_inyeccion) != (plan.equipo, plan.tareas, plan.reduce_inyeccion)
+    ):
+        return None, "bomba_intervenida_no_acreditada"
+
+    ventana = impacto.intervencion
+    if ventana is None:
+        return None, "ventana_intervencion_no_acreditada"
+    if ventana.desde.astimezone(timezone.utc) < entrada.instante.astimezone(timezone.utc):
+        return None, "ventana_intervencion_iniciada"
+    duracion = duracion_tecnica(decision.tareas_verificadas)
+    if duracion is None:
+        return None, "duracion_intervencion_no_acreditada"
+    if duracion > ventana.duracion:
+        return None, "duracion_intervencion_insuficiente"
+
+    reemplazo = None
+    if impacto.estado_bomba == "marcha" and not plan.reduce_inyeccion:
+        # La política comprueba equipo distinto, aptitud, disponibilidad y cobertura.
+        if impacto.reserva is None or decision.plan_publicable != plan:
+            return None, "bomba_reemplazo_no_acreditada"
+        reemplazo = impacto.reserva.equipo
+    return CompromisoBombas(plan.equipo, reemplazo, ventana, duracion), None
+
+
+def _bloquear_bombas(db, compromiso: CompromisoBombas) -> None:
+    for equipo in compromiso.equipos:
+        bloquear(db, f"bomba:{equipo}")
 
 
 def capturar_recursos(db, entrada: EvaluacionAprobacion, plan: PlanPublicable, almacen: Almacen) -> Recursos:
@@ -116,29 +170,61 @@ def capturar_recursos(db, entrada: EvaluacionAprobacion, plan: PlanPublicable, a
         else:
             materiales.append(elegido)
 
-    continuidad = entrada.continuidad
-    impacto = continuidad.leer(instante, "planta")
-    equipos = ()
-    intervalo = None
-    if (
-        impacto and impacto.equipo == plan.equipo and impacto.equipo in entrada.catalogo.bombas
-        and plan.detiene_equipo and impacto.estado_bomba == "marcha" and impacto.reduce_inyeccion is False
-        and impacto.reserva and impacto.intervencion
-    ):
-        equipos = tuple(sorted({impacto.equipo, impacto.reserva.equipo}))
-        intervalo = impacto.intervencion
-        for equipo in equipos:
-            bloquear(db, f"bomba:{equipo}")
-        ocupada = db.execute("""
-            SELECT 1 FROM ordenes.reserva_bomba
-            WHERE equipo = ANY(%s) AND liberada_en IS NULL AND ventana && %s::tstzrange LIMIT 1
-        """, (list(equipos), _ventana(intervalo))).fetchone()
-        if ocupada:
-            faltantes.append("reserva_bomba")
+    entrada = entrada.model_copy(update={"inventario": tuple(inventario)})
+    decision = evaluar_aprobacion(entrada)
+    bombas, motivo = _compromiso_bombas(entrada, plan, decision)
+    if motivo:
+        faltantes.append(motivo)
+    if bombas:
+        _bloquear_bombas(db, bombas)
+        ocupadas = {equipo for (equipo,) in db.execute("""
+            SELECT equipo FROM ordenes.reserva_bomba
+            WHERE equipo = ANY(%s) AND liberada_en IS NULL AND ventana && %s::tstzrange
+        """, (list(bombas.equipos), _ventana(bombas.ventana))).fetchall()}
+        if bombas.intervenida in ocupadas:
+            faltantes.append(f"bomba_intervenida_ocupada:{bombas.intervenida}")
+        if bombas.reemplazo in ocupadas:
+            faltantes.append(f"bomba_reemplazo_ocupada:{bombas.reemplazo}")
+            impacto = entrada.continuidad.valor
             reserva = impacto.reserva.model_copy(update={"comprometida": True})
-            continuidad = continuidad.model_copy(update={"valor": impacto.model_copy(update={"reserva": reserva})})
-    entrada = entrada.model_copy(update={"inventario": tuple(inventario), "continuidad": continuidad})
-    return Recursos(entrada, tuple(materiales), equipos, intervalo, tuple(faltantes))
+            continuidad = entrada.continuidad.model_copy(update={"valor": impacto.model_copy(update={"reserva": reserva})})
+            entrada = entrada.model_copy(update={"continuidad": continuidad})
+            decision = evaluar_aprobacion(entrada)
+    return Recursos(entrada, decision, tuple(materiales), bombas, tuple(faltantes))
+
+
+def motivo_despacho_bombas(
+    db, orden_id: str, revision: int, snapshot: dict, documento_plan: dict, instante: datetime,
+) -> str | None:
+    plan = desde_jsonb(PlanPublicable, documento_plan)
+    if not plan.detiene_equipo or plan.equipo not in snapshot["catalogo"]["bombas"]:
+        return None
+    entrada = desde_jsonb(EvaluacionAprobacion, snapshot)
+    bombas, motivo = _compromiso_bombas(entrada, plan, evaluar_aprobacion(entrada))
+    if motivo:
+        return motivo
+
+    _bloquear_bombas(db, bombas)
+    ventana = _ventana(bombas.ventana)
+    equipos = tuple(equipo for (equipo,) in db.execute("""
+        SELECT equipo FROM ordenes.reserva_bomba WHERE (orden_id, revision) = (%s, %s)
+        AND ventana = %s::tstzrange AND liberada_en IS NULL ORDER BY equipo
+    """, (orden_id, revision, ventana)).fetchall())
+    if equipos != bombas.equipos:
+        return "compromisos_bomba_no_confirmados"
+
+    ahora = instante.astimezone(timezone.utc)
+    if ahora > bombas.ventana.hasta.astimezone(timezone.utc) - bombas.duracion:
+        return "ventana_intervencion_insuficiente_al_despacho"
+    if ahora < bombas.ventana.desde.astimezone(timezone.utc):
+        return "ventana_intervencion_aun_no_iniciada"
+    anterior = db.execute("""
+        SELECT 1 FROM ordenes.reserva_bomba r
+        JOIN ordenes.outbox o USING (orden_id, revision)
+        WHERE r.equipo = ANY(%s) AND r.liberada_en IS NULL AND upper(r.ventana) <= %s
+        AND o.estado IN ('enviando', 'ambiguo', 'enviado') LIMIT 1
+    """, (list(equipos), bombas.ventana.desde)).fetchone()
+    return "ejecucion_anterior_sin_conciliar" if anterior else None
 
 
 def _saldo(

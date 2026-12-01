@@ -5,7 +5,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from dataclasses import replace
-from datetime import timedelta
+from datetime import timedelta, timezone
 from decimal import Decimal
 from threading import Barrier
 from uuid import uuid4
@@ -17,7 +17,7 @@ from planta_contrato import EventoSistema, OrdenSistema, TipoEvento
 from sistema.ordenes.checkpoint import CheckpointOrdenes, RepositorioCheckpoints
 from sistema.ordenes.estados import Autoridad, CierreVerificado, ComandoTransicion
 from sistema.ordenes.inbox import CapturaEscalado, InboxOrdenes, TraspasoB1
-from sistema.ordenes.modelos import Intervalo, MaterialNecesario, PlanOrden
+from sistema.ordenes.modelos import Hecho, Intervalo, MaterialNecesario, PlanOrden, TareaManual
 from sistema.ordenes.outbox import ConciliacionEnvio, OutboxOrdenes
 from sistema.ordenes.persistencia import ConflictoOrden, RepositorioOrdenes, desde_jsonb, documento
 from sistema.ordenes.recursos import InventarioOrdenes, SaldoApertura
@@ -38,6 +38,13 @@ def repositorio():
     if not config.base.startswith("pia3_i49") or config.usuario.endswith("_admin"):
         pytest.fail("El ensayo exige una base de laboratorio pia3_i49 y el rol operativo")
     return RepositorioOrdenes(config)
+
+
+@pytest.fixture
+def repositorio_bombas(repositorio, fuente, kit):
+    repo = RepositorioOrdenes(replace(repositorio.config, base=repositorio.config.base + "_bombas"))
+    apertura(repo, kit, 30, fuente)
+    return repo
 
 
 def escalado(instante, equipo="B-102", *, id=None):
@@ -63,6 +70,17 @@ def nueva_orden(repo, base, *, equipo="B-102", inicio=None):
     return base.model_copy(update={
         "identidad": identidad, "plan": plan, "continuidad": continuidad, "riesgo": riesgo,
     })
+
+
+def ajustar_continuidad(entrada, **cambios):
+    continuidad = entrada.continuidad
+    return entrada.model_copy(update={"continuidad": continuidad.model_copy(update={
+        "valor": continuidad.valor.model_copy(update=cambios),
+    })})
+
+
+def bomba_parada(entrada):
+    return ajustar_continuidad(entrada, estado_bomba="parada", reserva=None)
 
 
 def solicitud(entrada, fuente, accion="aprobar_automaticamente", *, rol="sistema", id=None):
@@ -244,7 +262,7 @@ def test_reserva_bombas_incompatible_y_rollback(repositorio, entrada, fuente, ki
         repositorio.guardar_borrador(captura)
     resultados = competidores(repositorio, solicitud(a, fuente), solicitud(b, fuente))
     assert sorted(r.orden.estado.value for r in resultados) == ["Aprobada", "Borrador"]
-    assert any("reserva_bomba" in r.recursos_faltantes for r in resultados)
+    assert any("bomba_reemplazo_ocupada:B-103" in r.recursos_faltantes for r in resultados)
 
     c = nueva_orden(repositorio, entrada, inicio=entrada.instante + timedelta(hours=6))
     borrador = repositorio.guardar_borrador(c)
@@ -252,17 +270,22 @@ def test_reserva_bombas_incompatible_y_rollback(repositorio, entrada, fuente, ki
 
     transaccion = repositorio.transaccion
     escrituras = (
-        "UPDATE ordenes.orden", "INSERT INTO ordenes.revision", "INSERT INTO ordenes.reserva_material",
-        "INSERT INTO ordenes.reserva_bomba", "INSERT INTO ordenes.outbox", "INSERT INTO ordenes.comando",
+        ("UPDATE ordenes.orden", 1), ("INSERT INTO ordenes.revision", 1), ("INSERT INTO ordenes.reserva_material", 1),
+        ("INSERT INTO ordenes.reserva_bomba", 1), ("INSERT INTO ordenes.reserva_bomba", 2),
+        ("INSERT INTO ordenes.outbox", 1), ("INSERT INTO ordenes.comando", 1),
     )
-    for etapa in escrituras:
+    for etapa, ocurrencia in escrituras:
         for antes in (True, False):
             @contextmanager
             def interrumpida():
                 with transaccion() as db:
                     class ConexionInterrumpida:
+                        coincidencias = 0
+
                         def execute(self, sql, *args):
-                            if not sql.strip().startswith(etapa):
+                            coincide = sql.strip().startswith(etapa)
+                            self.coincidencias += coincide
+                            if not coincide or self.coincidencias != ocurrencia:
                                 return db.execute(sql, *args)
                             if not antes:
                                 db.execute(sql, *args)
@@ -286,6 +309,230 @@ def test_reserva_bombas_incompatible_y_rollback(repositorio, entrada, fuente, ki
                       c.identidad.id)).fetchone() == (1, 0, 0, 0, 1)
     r1, r2 = competidores(repositorio, pedido, pedido)
     assert r1 == r2 and r1.orden.estado.value == "Aprobada"
+
+
+@pytest.mark.parametrize("primero", ["reemplazo", "intervencion"])
+def test_solapamiento_intervencion_parada_y_reemplazo(repositorio_bombas, entrada, fuente, primero):
+    repositorio = repositorio_bombas
+    inicio = entrada.instante + timedelta(days=3 if primero == "reemplazo" else 4)
+    reemplazo = nueva_orden(repositorio, entrada, inicio=inicio)
+    parada = bomba_parada(nueva_orden(repositorio, entrada, equipo="B-103", inicio=inicio))
+    a, b = (reemplazo, parada) if primero == "reemplazo" else (parada, reemplazo)
+    borradores = [repositorio.guardar_borrador(captura) for captura in (a, b)]
+    assert all(o.evaluacion.estado_propuesto.value == "Aprobada" for o in borradores)
+    servicio = ServicioOrdenes(repositorio)
+    aprobada = servicio.ejecutar(solicitud(a, fuente)).orden
+    pedido_b = solicitud(b, fuente)
+    bloqueada = servicio.ejecutar(pedido_b)
+    assert (aprobada.estado.value, bloqueada.orden.estado.value) == ("Aprobada", "Borrador")
+    rol = "intervenida" if primero == "reemplazo" else "reemplazo"
+    assert bloqueada.recursos_faltantes == (f"bomba_{rol}_ocupada:B-103",)
+    assert servicio.ejecutar(pedido_b) == bloqueada
+    with repositorio.transaccion() as db:
+        equipos = db.execute("""SELECT equipo FROM ordenes.reserva_bomba WHERE orden_id = %s ORDER BY equipo""",
+                             (a.identidad.id,)).fetchall()
+        assert equipos == ([("B-102",), ("B-103",)] if primero == "reemplazo" else [("B-103",)])
+        assert db.execute("""
+            SELECT (SELECT count(*) FROM ordenes.reserva_bomba WHERE orden_id = %s),
+                   (SELECT count(*) FROM ordenes.reserva_material WHERE orden_id = %s),
+                   (SELECT count(*) FROM ordenes.outbox WHERE orden_id = %s AND payload->>'estado' = 'Aprobada')
+        """, (b.identidad.id, b.identidad.id, b.identidad.id)).fetchone() == (0, 0, 0)
+    assert repositorio.obtener(b.identidad.id) == borradores[1]
+
+
+@pytest.mark.parametrize(("horas", "aprobadas"), [(0, 1), (3, 1), (6, 2)])
+def test_ordenes_concurrentes_sobre_bomba_parada(repositorio_bombas, entrada, fuente, horas, aprobadas):
+    repo = repositorio_bombas
+    inicio = entrada.instante + timedelta(days=10 + horas)
+    otro_huso = timezone(timedelta(hours=-3))
+    a = bomba_parada(nueva_orden(repo, entrada, inicio=inicio))
+    b = bomba_parada(nueva_orden(repo, entrada, inicio=(inicio + timedelta(hours=horas)).astimezone(otro_huso)))
+    for candidato in (a, b):
+        repo.guardar_borrador(candidato)
+    resultados = competidores(repo, solicitud(a, fuente), solicitud(b, fuente))
+    assert sum(r.orden.estado.value == "Aprobada" for r in resultados) == aprobadas
+    assert all(r.recursos_faltantes == ("bomba_intervenida_ocupada:B-102",) for r in resultados if r.bloqueo)
+    with repo.transaccion() as db:
+        filas = db.execute("""
+            SELECT equipo, lower(ventana), upper(ventana) FROM ordenes.reserva_bomba
+            WHERE orden_id = ANY(%s) ORDER BY lower(ventana)
+        """, ([a.identidad.id, b.identidad.id],)).fetchall()
+    assert len(filas) == aprobadas and all(equipo == "B-102" for equipo, *_ in filas)
+    if aprobadas == 2:
+        assert filas[0][2] == filas[1][1]
+
+
+@pytest.mark.parametrize(("caso", "motivo"), [
+    ("ausente", "ventana_intervencion_no_acreditada"),
+    ("insuficiente", "duracion_intervencion_insuficiente"),
+    ("iniciada", "ventana_intervencion_iniciada"),
+    ("evidencia_vencida", "bomba_intervenida_no_acreditada"),
+])
+def test_liberacion_exige_ventana_acreditada_en_bomba_parada(repositorio_bombas, entrada, fuente, caso, motivo):
+    repo = repositorio_bombas
+    original = bomba_parada(nueva_orden(repo, entrada))
+    borrador = repo.guardar_borrador(original)
+    if caso == "evidencia_vencida":
+        vencida = original.continuidad.fuente.model_copy(update={"vence_en": original.instante})
+        captura = original.model_copy(update={"continuidad": original.continuidad.model_copy(update={"fuente": vencida})})
+    else:
+        ventana = original.continuidad.valor.intervencion
+        ventanas = {
+            "ausente": None,
+            "insuficiente": Intervalo(desde=ventana.desde, hasta=ventana.hasta - timedelta(microseconds=1)),
+            "iniciada": Intervalo(desde=ventana.desde - timedelta(seconds=1), hasta=ventana.hasta),
+        }
+        captura = ajustar_continuidad(original, intervencion=ventanas[caso])
+    resultado = ServicioOrdenes(repo).ejecutar(solicitud(captura, fuente))
+    assert resultado.orden == borrador
+    assert resultado.recursos_faltantes == (motivo,)
+    assert resultado.bloqueo == "recursos_no_confirmados"
+
+
+def test_aprobacion_humana_con_reduccion_respeta_compromiso(repositorio_bombas, entrada, fuente):
+    repo = repositorio_bombas
+    inicio = entrada.instante + timedelta(days=20)
+    servicio = ServicioOrdenes(repo)
+    capturas = [ajustar_continuidad(nueva_orden(repo, entrada, inicio=inicio), reduce_inyeccion=True, reserva=None)
+                for _ in range(2)]
+    pedidos = []
+    for captura in capturas:
+        repo.guardar_borrador(captura)
+        pendiente = servicio.ejecutar(solicitud(captura, fuente, "enviar_revision")).orden
+        assert pendiente.estado.value == "PendienteAprobacion"
+        actual = captura.model_copy(update={"identidad": pendiente.identidad})
+        pedidos.append(solicitud(actual, fuente, "aprobar", rol="planificador").model_copy(update={
+            "coordinacion": fuente("planificacion"),
+        }))
+    ganador, perdedor = (servicio.ejecutar(pedido) for pedido in pedidos)
+    assert (ganador.orden.estado.value, perdedor.orden.estado.value) == ("Aprobada", "PendienteAprobacion")
+    assert perdedor.recursos_faltantes == ("bomba_intervenida_ocupada:B-102",)
+    assert servicio.ejecutar(pedidos[0]) == ganador
+    with repo.transaccion() as db:
+        assert db.execute("""
+            SELECT orden_id, equipo FROM ordenes.reserva_bomba WHERE orden_id = ANY(%s)
+        """, ([c.identidad.id for c in capturas],)).fetchall() == [(capturas[0].identidad.id, "B-102")]
+
+
+def test_aprobacion_humana_exige_duracion_tecnica(repositorio_bombas, entrada, fuente, requisito_materiales):
+    repo = repositorio_bombas
+    captura = nueva_orden(repo, entrada)
+    plan = PlanOrden(
+        equipo="B-102", tareas=("NO-ESTANDAR",), materiales=(),
+        tarea_manual=Hecho[TareaManual](valor=TareaManual(
+            equipo="B-102", descripcion="Intervención manual", detiene=True, ejecutor="propio",
+        ), fuente=fuente("planificacion")),
+        requisitos_materiales=(requisito_materiales("NO-ESTANDAR", ()),),
+    )
+    captura = bomba_parada(ajustar_continuidad(captura, tareas=plan.tareas)).model_copy(update={"plan": plan})
+    repo.guardar_borrador(captura)
+    servicio = ServicioOrdenes(repo)
+    pendiente = servicio.ejecutar(solicitud(captura, fuente, "enviar_revision")).orden
+    actual = captura.model_copy(update={"identidad": pendiente.identidad})
+    resultado = servicio.ejecutar(solicitud(actual, fuente, "aprobar", rol="planificador"))
+    assert resultado.orden == pendiente
+    assert resultado.recursos_faltantes == ("duracion_intervencion_no_acreditada",)
+
+
+@pytest.fixture
+def despacho_bombas(repositorio, entrada, fuente, kit):
+    base = os.getenv("PIA3_ORDENES_OUTBOX_DB", "pia3_i49_outbox") + "_ventana"
+    repo = RepositorioOrdenes(replace(repositorio.config, base=base))
+    vigencia = entrada.instante + timedelta(days=5)
+    captura = entrada.model_copy(update={campo: getattr(entrada, campo).model_copy(update={
+        "fuente": getattr(entrada, campo).fuente.model_copy(update={"vence_en": vigencia}),
+    }) for campo in ("continuidad", "ejecutor", "riesgo")})
+
+    def fuente_vigente(origen):
+        return fuente(origen, vence_en=vigencia)
+
+    apertura(repo, kit, 10, fuente_vigente)
+    return repo, captura, fuente_vigente
+
+
+@pytest.mark.parametrize("demora", [timedelta(hours=6), timedelta(microseconds=1)], ids=["al_fin", "dentro_sin_margen"])
+def test_outbox_no_despacha_despues_de_la_ventana(despacho_bombas, demora):
+    repo, entrada, fuente_vigente = despacho_bombas
+    inicio = entrada.instante if demora == timedelta(hours=6) else entrada.instante + timedelta(days=1)
+    captura = nueva_orden(repo, entrada, inicio=inicio)
+    repo.guardar_borrador(captura)
+    assert ServicioOrdenes(repo).ejecutar(solicitud(captura, fuente_vigente)).orden.estado.value == "Aprobada"
+    cola = OutboxOrdenes(repo)
+    borrador = cola.reclamar()
+    assert cola.empezar(borrador, entrada.instante) is not None and cola.confirmar(borrador)
+    reclamo = cola.reclamar()
+    assert cola.empezar(reclamo, inicio + demora) is None
+    with repo.transaccion() as db:
+        assert db.execute("SELECT estado, motivo FROM ordenes.outbox WHERE (orden_id, revision) = (%s, %s)",
+                          (reclamo.orden_id, reclamo.revision)).fetchone() == (
+                              "bloqueado", "ventana_intervencion_insuficiente_al_despacho",
+                          )
+        assert db.execute("SELECT count(*) FROM ordenes.reserva_bomba WHERE orden_id = %s AND liberada_en IS NULL",
+                          (reclamo.orden_id,)).fetchone() == (2,)
+
+
+def test_outbox_espera_ventana_y_ejecucion_anterior_acreditada(despacho_bombas):
+    repo, entrada, fuente = despacho_bombas
+    inicio = entrada.instante + timedelta(days=2)
+    sucesiva = inicio + timedelta(hours=6)
+    a, b = [nueva_orden(repo, entrada, inicio=desde) for desde in (inicio, sucesiva)]
+    servicio = ServicioOrdenes(repo)
+    cola = OutboxOrdenes(repo)
+
+    def aprobar_y_publicar_borrador(captura):
+        repo.guardar_borrador(captura)
+        aprobada = servicio.ejecutar(solicitud(captura, fuente)).orden
+        assert aprobada.estado.value == "Aprobada"
+        borrador = cola.reclamar()
+        assert (borrador.orden_id, borrador.revision) == (aprobada.identidad.id, 0)
+        assert cola.empezar(borrador, entrada.instante) and cola.confirmar(borrador)
+        return aprobada
+
+    def reintentar(orden_id):
+        with repo.transaccion() as db:
+            db.execute("UPDATE ordenes.outbox SET proximo_intento = clock_timestamp() WHERE orden_id = %s AND revision = 1",
+                       (orden_id,))
+
+    aprobada = aprobar_y_publicar_borrador(a)
+    assert cola.empezar(cola.reclamar(), inicio - timedelta(microseconds=1)) is None
+    reintentar(a.identidad.id)
+    reclamo = cola.reclamar()
+    assert cola.empezar(reclamo, inicio) is not None and cola.fallar(reclamo, sin_envio=False)
+    aprobar_y_publicar_borrador(b)
+    siguiente = cola.reclamar()
+    assert (siguiente.orden_id, siguiente.revision) == (b.identidad.id, 1)
+    assert cola.empezar(siguiente, sucesiva) is None
+    with repo.transaccion() as db:
+        assert db.execute("SELECT estado, motivo, intentos FROM ordenes.outbox WHERE (orden_id, revision) = (%s, 1)",
+                          (b.identidad.id,)).fetchone() == ("pendiente", "ejecucion_anterior_sin_conciliar", 0)
+
+    ejecutar = solicitud(a.model_copy(update={"identidad": aprobada.identidad, "instante": sucesiva}), fuente,
+                         "registrar_ejecucion").model_copy(update={"cierre": CierreVerificado(
+                             identidad=aprobada.identidad, nota_id="NOTA-PR50", diferencias_pendientes=False,
+                             fuente=fuente("ejecucion"),
+                         )})
+    with pytest.raises(ConflictoOrden, match="conciliación"):
+        servicio.ejecutar(ejecutar)
+    cola.conciliar(ConciliacionEnvio(
+        id=f"REC-{uuid4().hex}", orden_id=a.identidad.id, revision=1, resultado="enviado", emisor_inactivo=True,
+        autoridad=Autoridad(actor_id="planificador", rol="planificador", acreditacion=fuente("identidad")),
+        evidencia=fuente("ejecucion"), instante=sucesiva,
+    ))
+    with repo.transaccion() as db:
+        assert db.execute("SELECT liberada_en FROM ordenes.reserva_bomba WHERE orden_id = %s",
+                          (a.identidad.id,)).fetchall() == [(None,), (None,)]
+    resuelto = servicio.ejecutar(ejecutar)
+    assert resuelto.orden.estado.value == "Ejecutada" and servicio.ejecutar(ejecutar) == resuelto
+    with repo.transaccion() as db:
+        assert db.execute("SELECT liberada_en FROM ordenes.reserva_bomba WHERE orden_id = %s",
+                          (a.identidad.id,)).fetchall() == [(sucesiva,), (sucesiva,)]
+    cierre = cola.reclamar()
+    if cierre.orden_id == a.identidad.id:
+        assert cierre.revision == 2 and cola.empezar(cierre, sucesiva) and cola.confirmar(cierre)
+        reintentar(b.identidad.id)
+        cierre = cola.reclamar()
+    assert (cierre.orden_id, cierre.revision) == (b.identidad.id, 1)
+    assert cola.empezar(cierre, sucesiva) is not None
 
 
 def test_outbox_fencing_ambiguedad_reenvio_y_vigencia(repositorio, entrada, fuente, kit):

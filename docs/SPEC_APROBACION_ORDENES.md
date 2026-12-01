@@ -64,6 +64,8 @@ La evaluación distingue los materiales requeridos por cada tarea de los repuest
 
 La cobertura de la bomba de reserva y la vigencia se comparan en UTC. La transición automática exige que el instante de evaluación y el del comando coincidan, incluso durante una hora local repetida.
 
+Cuando una bomba está parada, la evaluación de continuidad puede resultar favorable sin reemplazo. La liberación transaccional exige una ventana acreditada para cualquier plan que detenga una bomba, también con aprobación humana y reducción de inyección. La ventana debe cubrir la duración acumulada de las tareas. El servicio reserva la bomba intervenida y, cuando corresponda, el reemplazo. Un compromiso incompatible conserva el estado anterior y registra el equipo y su función como motivo de bloqueo. [Reservas y despacho](SPEC_PERSISTENCIA_ORDENES.md#transacciones-y-recuperación)
+
 El catálogo vigente distingue el costo de repuestos que usa la regla D del costo estimado de contratista, que agrega el servicio según CT-SVP-2025 §2.4. T-B-ROD con un TX-ROD-CIG estima USD 3.800 de costo de orden y USD 2.650 de repuesto. La habilita es un cálculo posterior con tarifas, fechas y evidencias de ejecución. [CT-SVP-2025](https://github.com/NovitSoftware/academia2026-tp/blob/d361e2d/datos/documentos/contrato/CT-SVP-2025.md)
 
 ## Tabla de decisión y motivos

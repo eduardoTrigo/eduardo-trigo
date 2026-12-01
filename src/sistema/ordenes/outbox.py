@@ -1,7 +1,7 @@
 """Reclamo con fencing y bloqueo durable de envíos de resultado incierto."""
 
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Literal
 from uuid import UUID, uuid4
 
@@ -12,9 +12,11 @@ from pydantic import AwareDatetime
 from sistema.ordenes.estados import Autoridad
 from sistema.ordenes.modelos import ContratoOrden, Fuente, Identificador, Revision
 from sistema.ordenes.persistencia import ConflictoOrden, RepositorioOrdenes, bloquear, desde_jsonb, documento
+from sistema.ordenes.recursos import motivo_despacho_bombas
 
 
 ResultadoEnvio = Literal["ack", "sin_envio", "desconocido"]
+_DESPACHO_DIFERIDO = ("ventana_intervencion_aun_no_iniciada", "ejecucion_anterior_sin_conciliar")
 
 
 class Reclamo(ContratoOrden):
@@ -71,27 +73,43 @@ class OutboxOrdenes:
     def empezar(self, reclamo: Reclamo, instante_planta: datetime) -> PublicacionOrden | None:
         if instante_planta.utcoffset() is None:
             raise ValueError("El despacho exige hora de planta con zona")
+        ahora = instante_planta.astimezone(timezone.utc)
         with self.repositorio.transaccion() as db:
-            # Antes de entregar el payload al transporte se registra la frontera durable de envío incierto.
             fila = db.execute("""
-                WITH objetivo AS (
-                    SELECT orden_id, revision, (valido_hasta IS NULL OR
-                        valido_desde <= %s AND %s < valido_hasta) AS vigente
-                    FROM ordenes.outbox WHERE orden_id = %s AND revision = %s
-                        AND estado = 'reclamado' AND reclamo = %s AND lease_hasta > clock_timestamp()
-                    FOR UPDATE
-                )
-                UPDATE ordenes.outbox p SET estado = CASE WHEN s.vigente THEN 'enviando' ELSE 'bloqueado' END,
-                    reclamo = CASE WHEN s.vigente THEN p.reclamo END,
-                    lease_hasta = CASE WHEN s.vigente THEN p.lease_hasta END,
-                    intentos = p.intentos + s.vigente::int,
-                    motivo = CASE WHEN NOT s.vigente THEN 'autorizacion_fuera_de_vigencia' END
-                FROM objetivo s WHERE (p.orden_id, p.revision) = (s.orden_id, s.revision)
-                RETURNING p.estado, p.payload
-            """, (instante_planta, instante_planta, reclamo.orden_id, reclamo.revision, reclamo.token)).fetchone()
-            if not fila or fila[0] != "enviando":
+                SELECT p.payload, p.valido_desde, p.valido_hasta, r.snapshot, r.documento->'plan'
+                FROM ordenes.outbox p JOIN ordenes.revision r USING (orden_id, revision)
+                WHERE p.orden_id = %s AND p.revision = %s AND p.estado = 'reclamado'
+                  AND p.reclamo = %s AND p.lease_hasta > clock_timestamp()
+                FOR UPDATE OF p
+            """, (reclamo.orden_id, reclamo.revision, reclamo.token)).fetchone()
+            if fila is None:
                 return None
-            return PublicacionOrden(reclamo=reclamo, payload=desde_jsonb(OrdenSistema, fila[1]))
+            payload, desde, hasta, snapshot, plan = fila
+            motivo = None
+            if hasta is not None:
+                if not desde <= ahora < hasta:
+                    motivo = "autorizacion_fuera_de_vigencia"
+                elif snapshot is None or plan is None:
+                    motivo = "evidencia_despacho_no_acreditada"
+                else:
+                    motivo = motivo_despacho_bombas(db, reclamo.orden_id, reclamo.revision, snapshot, plan, ahora)
+            diferido = motivo in _DESPACHO_DIFERIDO
+            estado = "enviando" if motivo is None else ("pendiente" if diferido else "bloqueado")
+            enviando = estado == "enviando"
+            # Registrar la frontera durable de envío incierto antes de entregar el payload al transporte.
+            cambio = db.execute("""
+                UPDATE ordenes.outbox SET estado = %s, motivo = %s,
+                    reclamo = CASE WHEN %s THEN reclamo END,
+                    lease_hasta = CASE WHEN %s THEN lease_hasta END,
+                    intentos = intentos + %s,
+                    proximo_intento = CASE WHEN %s THEN clock_timestamp() + interval '2 seconds' ELSE proximo_intento END
+                WHERE (orden_id, revision) = (%s, %s) AND estado = 'reclamado'
+                  AND reclamo = %s AND lease_hasta > clock_timestamp()
+            """, (estado, motivo, enviando, enviando, int(enviando), diferido, reclamo.orden_id, reclamo.revision,
+                  reclamo.token))
+            if cambio.rowcount != 1 or not enviando:
+                return None
+            return PublicacionOrden(reclamo=reclamo, payload=desde_jsonb(OrdenSistema, payload))
 
     def confirmar(self, reclamo: Reclamo) -> bool:
         with self.repositorio.transaccion() as db:

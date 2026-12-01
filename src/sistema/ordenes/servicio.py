@@ -14,7 +14,7 @@ from sistema.ordenes.estados import (
 from sistema.ordenes.modelos import ContratoOrden, Fuente
 from sistema.ordenes.persistencia import ConflictoOrden, RepositorioOrdenes, bloquear, desde_jsonb, documento, huella
 from sistema.ordenes.recursos import Almacen, capturar_recursos
-from sistema.ordenes.reglas_aprobacion import DecisionAutomatica, EvaluacionAprobacion, evaluar_aprobacion
+from sistema.ordenes.reglas_aprobacion import DecisionAutomatica, EvaluacionAprobacion
 
 
 logger = logging.getLogger(__name__)
@@ -99,8 +99,7 @@ class ServicioOrdenes:
             ):
                 raise TransicionInvalida("Se necesita una evaluación para el plan, revisión e instante actuales")
             recursos = capturar_recursos(db, entrada, actual.plan, solicitud.almacen)
-            entrada = recursos.entrada
-            decision = evaluar_aprobacion(entrada)
+            entrada, decision = recursos.entrada, recursos.decision
         else:
             if entrada is not None:
                 raise TransicionInvalida("Esta transición no admite reevaluación de aprobación")
@@ -108,12 +107,11 @@ class ServicioOrdenes:
 
         liberacion = None
         if aprobacion:
-            if decision.plan_publicable != actual.plan:
-                return ResultadoComando(orden=actual, evaluacion=decision, bloqueo="plan_cambio",
-                                        recursos_faltantes=recursos.faltantes)
             if recursos.faltantes:
                 return ResultadoComando(orden=actual, evaluacion=decision, bloqueo="recursos_no_confirmados",
                                         recursos_faltantes=recursos.faltantes)
+            if decision.plan_publicable != actual.plan:
+                return ResultadoComando(orden=actual, evaluacion=decision, bloqueo="plan_cambio")
             if cmd.accion == "aprobar_automaticamente" and decision.estado_propuesto != EstadoOrden.aprobada:
                 return ResultadoComando(orden=actual, evaluacion=decision, bloqueo="evaluacion_pendiente")
             fuentes = [entrada.continuidad.fuente, entrada.ejecutor.fuente, solicitud.autoridad.acreditacion,
