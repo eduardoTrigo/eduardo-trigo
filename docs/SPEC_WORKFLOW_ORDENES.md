@@ -1,0 +1,134 @@
+# Especificación del workflow de órdenes · Entrega 2
+
+Un evento `Escalado` inicia un proceso durable de diagnóstico, borrador, decisión y, si se ejecuta el trabajo, cierre. El workflow coordina pasos fijos y delega el análisis abierto y la revisión semántica a componentes agénticos con lectura acotada. El servicio de dominio valida y escribe las transiciones. El circuito local de seguridad tiene prioridad y completa sus publicaciones sin esperar contexto, fotos, modelo, aprobación ni PostgreSQL. Este documento especifica el diseño de E2-02 a E2-11. La implementación, migración, infraestructura y evaluación real quedan en el [roadmap](PLAN_ENTREGA2.md).
+
+## Diagrama
+
+```mermaid
+flowchart TD
+    I["D · Validar y enrutar MQTT"] --> S["D · Seguridad local y aviso por radio"]
+    I --> B["D · Parte, sensores y respuestas"]
+    I --> L["D · Inbox de NotaCierre"]
+    B --> E{"D · B1 persistido: Escalado"}
+    E -->|No| N["D · Terminar ruta operativa"]
+    E -->|Sí| P["D · Ingresar incidente y reunir evidencia"]
+    P -->|Foto pertinente| V["D · Encolar visión NVIDIA"]
+    V -->|Enlace apto y presupuesto| M["M · Inferencia visual"]
+    V -->|Fallo o sin enlace| U["D · Visión no verificada, trabajo diferido"]
+    M --> P
+    U --> A
+    P --> A["A · Análisis y propuesta estructurada"]
+    A --> H{"D · Clasificar resultado validado"}
+    H -->|F10 corroborado| X["D · Registrar diagnóstico sin orden"]
+    H -->|F09| F["D · Evidencia y equipo raíz"]
+    H -->|Evidencia insuficiente| J["D · Inspección justificada o requerir evidencia"]
+    H -->|Causa sustentada| R["A · Reviewer semántico"]
+    F --> R
+    J -->|Inspección válida| R
+    J -->|Faltan datos mínimos| W["D · Espera durable y motivo"]
+    W -->|Evidencia nueva| P
+    R --> C{"D · Validar citas, BOM y candidato"}
+    C -->|Corregible una vez| A
+    C -->|Bloqueado| W
+    C -->|Válido| D{"D · Borrador y política de aprobación"}
+    D -->|Cumple| AP["D · Aprobada"]
+    D -->|Excepción o regla falla| PE["D · PendienteAprobacion y checkpoint"]
+    PE --> Q{"H · Decisión del planificador"}
+    Q -->|Rechazar| RE["D · Rechazada"]
+    Q -->|Aprobar con condiciones verificadas| AP
+    AP --> QT["La planta programa el trabajo"]
+    QT -->|Publica cierre| L
+    L --> K["M · STT local y extracción tipada"]
+    K --> T["D · Conciliar cierre y orden · Ejecutada"]
+    T --> SUP["H · Supervisor"]
+    T --> INS["H · Inspector"]
+    SUP --> Z["D · Cerrada"]
+    INS --> OBS["D · Observada y solicitud de aclaración"]
+    OBS -->|Corrección autenticada| L
+    INS --> CF["D · Certificada y habilita"]
+```
+
+**D** corresponde a código determinista y **A** a pasos agénticos. **M** es inferencia encapsulada en un paso fijo y **H** es decisión humana autorizada. Cada cambio de negocio publicable genera su proyección MQTT por outbox. Una respuesta de visión actualiza evidencia por versión y despierta la espera correspondiente. Con una imagen ya resuelta se omite reencolar y se continúa a análisis.
+
+## Entradas, routing y contratos
+
+| Entrada / identidad | Ruta y comportamiento |
+| --- | --- |
+| `planta/recorridas` / `NotaRecorrida.id` | Ingreso persistente y STT local compartido. Si se reconoce S1–S4, `AlertaSeguridad` y aviso con `espera_respuesta=false` salen por su carril actual. Parte confirmado alimenta B1 con su revisión, fotos y mediciones. |
+| `planta/sensores/{tag}/{variable}` / muestra y episodio B1 | Validar tópico y `LecturaSensor`, calidad y persistencia de anomalía. B1 produce su `EventoSistema` según clasificación y deduplicación existentes. |
+| `planta/respuestas` / `RespuestaOperador.id` y `mensaje_id` | Resolver la conversación dueña del mensaje y una pregunta vigente. Mantener la confirmación del parte en su flujo. Las aclaraciones de mantenimiento solo aportan evidencia, con vinculación al incidente. |
+| Evento B1 confirmado / `EventoSistema.id` | Desde SQLite y a partir de `Escalado`, con `ts`, equipo, origen, `parte_id`, `nota_ids`, resumen y evidencia interna. Excluir `SinNovedad` y `AlertaSeguridad` del disparo automático de una orden. Un hallazgo posterior puede generar su propio escalado y vincular la alerta/foto mediante evidencia trazable. |
+| `planta/cierres` / `NotaCierre.id` y `orden_id` | Validar el modelo oficial, guardar el ingreso en SQLite y transferirlo al inbox de órdenes en PostgreSQL para enlazar la orden. `NotaCierre` trae `ts`, técnico, empresa, audio y fotos. Recuperar los medios de `sim:8100`. `audio_url=null`, una orden ausente o una discrepancia de identidad quedan visibles para resolución. |
+| Central / comando autenticado | Planificador, supervisor e inspector, con idempotencia y revisión esperada. La tablet del operador conserva su función de conversación. `planta/energia` puede informar cambios operativos, y la recuperación se prueba con apagado abrupto. |
+
+La proyección de salida usa el paquete `planta_contrato` tal como está instalado. `sistema/eventos` publica `EventoSistema`, `sistema/ordenes` publica `OrdenSistema` en cada transición válida, `sistema/estado` emite `EstadoSistema` y la tablet sigue usando `MensajeTablet`. `OrdenSistema` recibe `id`, `ts`, `estado`, `equipo`, `evento_ids`, `tareas`, `detiene_equipo`, `reduce_inyeccion`, `ejecutor`, `repuestos`, `motivo`, `habilita` y `monto_habilita_usd` según corresponda. Cada `Repuesto` solo transmite código y cantidad. Usar códigos reconocidos de tarea, incluidas inspecciones y tareas no estándar catalogadas, o `NO-ESTANDAR` para un trabajo manual sin código reconocido, conforme al Anexo. Validar en laboratorio qué tareas ejecuta el simulador, que resuelve y detiene por catálogo y trata una tarea desconocida como genérica.
+
+El dominio conserva las citas y sus revisiones, causas probables, fuentes y huellas, adjuntos y sus IDs, disponibilidad y costo de material, decisiones y actor, correlation ID, versión de reglas y estado de ejecución. La Central muestra ese detalle interno. Si faltan campos obligatorios del mensaje como ejecutor o impacto verificado, conservar el borrador bloqueado con su motivo. Los booleanos de la proyección representan los hechos acreditados de esa revisión. [Contrato MQTT](https://github.com/NovitSoftware/academia2026-tp/blob/d361e2d/contrato/planta_contrato/__init__.py) · [Integración](https://github.com/NovitSoftware/academia2026-tp/blob/d361e2d/docs/contrato.md) · [Simulador](https://github.com/NovitSoftware/academia2026-tp/blob/d361e2d/planta/sim/planta_sim/simulador.py)
+
+## Diagnóstico, revisión y corte
+
+1. **Ingreso y contexto.** Tomar eventos escalados confirmados y sus revisiones, sin depender del PUBACK de B1. Preservar equipo observado y origen, partes aprobados por el operador, fotos verificadas por hash y asociación, y tendencia del historian con ventana, muestras, unidad, calidad, huecos y marcas de tiempo. Enriquecimiento B1 puede llegar después del evento. Leer evidencia disponible, registrar cobertura y despertar el caso con nuevas revisiones. Aplicar los rangos operativos de planta y filtrar revisiones y equipos del corpus.
+2. **Retrieval.** Reutilizar `CatalogoToolsPlanta`, FTS de `RecuperadorPostgres` y extender `construir_contexto` para diagnóstico con datos tipados. Consultar el historial por equipo y ventana, cruzando trabajos y reincidencias. Casos de evaluación incluyen vibración de B-101 tras válvulas (acople), empaquetadura recurrente B-103 (émbolo), válvulas en dos bombas (cartucho de F-201B), cavitación de B-102 (filtro primario) y consumo de aceite B-102 (retén del piñón). Guardar cobertura de paginación, procedencia y ausencias. [Tools](SPEC_TOOLS_PLANTA.md) · [RAG](SPEC_RAG_RETRIEVAL.md) · [Context Builder](SPEC_CONTEXT_BUILDER.md)
+3. **Paso agéntico.** Con el LLM autorizado y un conjunto acotado de tools de lectura, devolver causas ordenadas con equipo observado y raíz candidata, referencias a mediciones, fotos e historial, citas de manual vigentes y datos necesarios para confirmar. El esquema permite abstención y un candidato de tareas. El dominio determina sus atributos de material, detención, continuidad y ejecutor desde fuentes estructuradas.
+4. **Routing del diagnóstico.** F09 conserva el evento de la bomba y evalúa filtro o tanque aguas arriba. Una orden de reparación se dirige al equipo raíz acreditado. Si falta confirmación, registrar una inspección aplicable y por qué. D2 mide el equipo registrado para la falla y puede omitir una orden correcta en otro equipo. F10 corroborado cierra el caso de diagnóstico sin orden obligatoria y mantiene la trazabilidad del evento. Una lectura contradictoria puede abrir revisión de instrumento sin cerrar otras anomalías coexistentes.
+5. **Reviewer.** Obtener hallazgos estructurados sobre concordancia, actualidad y exactitud de las citas, relación entre causas, evidencias y tareas, y validez de repuestos. Un verificador determinista resuelve cada cita al corpus con revisión, sección y aplicabilidad, verifica códigos y cantidades contra BOM y catálogo, y bloquea salidas inválidas. Una reparación sin evidencia suficiente se sustituye por I-VIB o I-VAL si es una inspección aplicable y justificada. Si falta evidencia incluso para formularla, suspender con motivo. Una revisión semántica favorable habilita evaluar reglas y carece de autoridad para aprobar.
+6. **Borrador y riesgo.** Un candidato validado se proyecta como `Borrador`, seguido de primera decisión por el servicio de dominio. El daño grave, la evidencia relevante de visión no procesada y los demás casos de decisión se tratan según la [spec de aprobación](SPEC_APROBACION_ORDENES.md). Las métricas del flujo capturan utilidad, latencia y decisiones de abstención. Los límites numéricos, ventanas y criterios de frescura operativa se fijarán con las fuentes y pruebas de E2-02/E2-05.
+
+Clasificar errores como transitorios, bloqueos de datos o incumplimientos de esquema/autoridad. Reintentar con retroceso y jitter los transitorios, bajo límite por intento y deadline de tramo. Proponer una revisión correctiva por revisión de evidencia y dos reintentos transitorios por tramo como valores iniciales para medir. Controlar tiempo real con reloj monotónico, preservar consumos y fecha de expiración persistida al retomar y conservar `ts` de planta como dato de negocio. El presupuesto global limita pasos, tokens, tool calls y costo. La espera por enlace, decisión humana o nueva evidencia suspende consumo activo y conserva vencimiento de la evidencia. Detectar loop al repetir estado, argumentos normalizados y hash de evidencia sin progreso o agotar pasos. Tras agotamiento persistir motivo, conservar el caso visible y abrir una nueva ejecución solo con evidencia nueva o acción administrativa registrada.
+
+## Estado, checkpoint y consistencia
+
+| Responsabilidad | Datos y autoridad propuesta |
+| --- | --- |
+| Estado operativo de Entrega 1 | SQLite conserva decisiones B1, notas, partes, fotos, historial de tablet y outboxes. PostgreSQL mantiene la proyección de memoria por revisión y el corpus indexado. |
+| Estado conversacional | Parte y respuestas mantienen sus identidades de nota y mensaje. Una aclaración de órdenes tiene una referencia propia, pregunta vigente y espera vinculada a incidente. El cierre del técnico ingresa por `NotaCierre`. |
+| Estado de negocio | PostgreSQL registra incidente, orden, revisión monotónica, eventos asociados, reservas, decisiones, cierres y outbox. El servicio de dominio serializa cambios por orden y recursos compartidos. |
+| Estado de ejecución | Checkpoint en PostgreSQL con `thread_id` estable por caso, versión de grafo y esquema, entrada de cada tramo, cursor, condición de espera, deadlines, intentos, resultado y referencias a evidencia. Persistir datos serializables pequeños, sin binarios ni secretos. |
+
+**Correlación.** Generar una sola vez un `correlation_id` al registrar el incidente a partir de su primer evento y persistir el vínculo con `EventoSistema.id`. Asociar eventos relacionados mediante reglas de episodio temporal y causal con equipo raíz/observado. Una orden toma un ID persistente ligado a incidente y ámbito de intervención. Varios eventos podrán enriquecer una orden abierta si cubre el mismo episodio y tareas. Correspondencias dudosas se revisan antes de fusionar. F09 conserva ambos TAG. El cierre se correlaciona con `orden_id` y su ID de ingreso, y el checkpoint con la identidad de incidente. Un incidente nuevo puede generar otra orden después de cerrar el anterior. Las reparaciones, segundos intentos explícitos y nuevas órdenes guardan su relación de origen.
+
+**Frontera SQLite/PostgreSQL.** Encolar una entrega por escalado en la transacción SQLite que persiste el registro B1, o recuperar registros elegibles desde un cursor durable con barrido reconciliable. El relay copia al inbox PostgreSQL por clave de evento y revisión con restricción única. Confirma localmente después del commit remoto. Un corte entre ambos repite el envío y deduplica el ingreso. Separar novedades de evidencia de la creación inicial. Respaldos de fechas distintas pasan por reconciliación de identificadores y revisiones antes de liberar efectos externos.
+
+**Frontera dominio/checkpoint.** Aplicar comandos por llave única (orden, revisión de entrada, tipo de efecto, id del comando) con restricción de versión. En una transacción guardar decisión, reserva propia y outbox, e incorporar la traza del comando. El checkpoint puede quedar antes o después de ese commit. En replay consultar el resultado persistido del comando antes de repetir y avanzar el cursor desde el estado de dominio. DDL, setup, versión de serialización y restauración serán probados en E2-03 con rol de migración y rol de aplicación separados. Limitar pool y espera de conexión para proteger la planta. Si se usa LangGraph, reanudar con el mismo `thread_id` y tratar `interrupt` como punto reejecutable.
+
+**Frontera MQTT.** Por transición guardar en el outbox tópico, revisión, payload oficial validado e identidad estables. Un worker reclama con lease, publica con QoS 1 y confirma el envío tras PUBACK. Enviar en orden estricto por orden, sin retención de `sistema/ordenes`; preservar otra ejecución por orden con revisión, lease y exclusión. El PUBACK confirma al broker. Un corte antes de registrar el ACK puede reenviar el mismo payload. El simulador actual dispara con un cambio a `Aprobada` y deduplica un reenvío consecutivo del mismo estado. Una revisión vieja entre estados puede hacerlo retroceder o volver a disparar trabajo. Evitar reenvíos viejos una vez que avance el carril, reconciliar envíos ambiguos y probar sesión, concurrencia y recuperación en integración. El contrato carece de versión pública y ACK aplicacional de la cuadrilla. Un broker con sesión perdida tiene garantías distintas de un reinicio solo del agente.
+
+Para la decisión automática, guardar una intención interna y promoverla a transición publicable solo durante el despacho, tras verificar frescura y disponibilidad y adquirir los compromisos que controla el dominio. Una intención vencida se reevalúa desde el estado anterior y deja motivo de auditoría. Si la evidencia expira después del commit de aprobación pero antes del primer envío, inmovilizar esa revisión y reconciliar si llegó a emitirse. Una corrección automática de la primera decisión solo puede considerarse como compensación auditada de una aprobación nunca emitida, en la misma transacción que invalida su outbox y libera reservas. Ante entrega incierta, conservar el estado y la reserva hasta resolución humana. E2-03/E2-12 deben validar esta ventana, el protocolo de compensación y la autoridad sobre recursos externos al dominio. La primera aprobación automática se habilita con esa consistencia acreditada. [Aprobación](SPEC_APROBACION_ORDENES.md)
+
+## Estados y decisiones humanas
+
+| Desde | Condición / autoridad | Hacia |
+| --- | --- | --- |
+| Escalado | Análisis corroborado F10, o candidato válido | Diagnóstico sin orden, o `Borrador` |
+| `Borrador` | Verificación automática completa o regla/excepción/bloqueo con plan publicable | `Aprobada` o `PendienteAprobacion` |
+| `PendienteAprobacion` | Planificador autenticado, comando válido para la revisión | `Aprobada` o `Rechazada` |
+| `Aprobada` | Cierre vinculado, procesado y validado | `Ejecutada` |
+| `Ejecutada`, personal propio | Supervisor con revisión de diferencias | `Cerrada` |
+| `Ejecutada`, contratista | Inspector con evidencia. Diferencias sin resolver llevan motivo | `Certificada` u `Observada` |
+| `Observada` | Aclaración autenticada como nueva evidencia, historial conservado y conciliación | `Ejecutada` para revisión del inspector |
+| `Rechazada`, `Cerrada` o `Certificada` | Estados terminales | Consulta de historial |
+
+La Central propia presenta el estado, evidencia, versión, motivos y consecuencias de la orden. Los comandos autentican el rol, validan revisión, persisten actor y motivo, y son idempotentes. El módulo de órdenes y su cola son locales para que revisar o consultar un caso no dependa de la conectividad externa. El rechazo es terminal. Un timeout, reinicio o mensaje duplicado conserva la orden y su estado durable. En `sin-luz` debe quedar demostrada la supervivencia de una orden ya pendiente, inclusive su reanudación, y ausencia de nuevas órdenes para el mismo trabajo.
+
+## Visión y operación offline
+
+Guardar trabajos por ventana y clave estable derivada de imagen, equipo, revisión de evidencia, tarea visual y versión del modelo. Conservar referencia a foto local validada, prioridad, estado, próximo intento, lease y resultado. Procesar los pendientes en orden de ingreso entre trabajos elegibles, con concurrencia acotada y una pausa ante enlace caído. Validar imágenes y autorización de destino y limitar los tamaños y archivos a lo necesario. Admitir salida estructurada con región/equipo observado, calidad, componentes, condición observada, severidad, incertidumbre y referencia a foto. Fallo de visión mantiene la foto y evidencia parcial, reintenta de forma durable y eleva la revisión si el daño no se puede descartar.
+
+Un worker de evidencia puede registrar después de la alerta las fotos pertinentes de la nota de seguridad y encolarlas aunque todavía no haya Escalado. El hallazgo visual abre una revisión de mantenimiento. La orden sigue requiriendo un escalado de mantenimiento fundado y la validación de dominio. Así, una fotografía de daño en `fuga-sin-enlace` puede llegar a revisión aunque el escenario solo publique la condición S1. La captura, la cola y su disponibilidad quedan fuera de la transacción y del plazo de la alerta.
+
+Al recuperar enlace, reclamar trabajos sin confirmación y volver a intentar con su identidad. Si NVIDIA acepta una clave idempotente, usarla. Sin ella puede repetirse la inferencia cobrada en un corte después de la respuesta y antes de guardarla, aunque el resultado de dominio se deduplica. Alimentar `pendientes_sincronizar` con trabajos externos sin confirmar, incluidos los reclamados en curso, sin incluir el outbox MQTT local. Mostrar cola, edad, estado y motivo de agotamiento. Reutilizar `MonitorEstadoOperativo`, la red de planta y el proxy. Proteger las credenciales y mantener presupuestos separados para STT, seguridad, RAG y visión. La alerta local y su aviso conservan su plazo aun sin visión. [Continuidad](SPEC_CONTINUIDAD_OPERATIVA.md)
+
+## Cierre, conciliación y habilita
+
+1. Incorporar un inbox para cierres con ID único y revisión de orden. Validar origen MQTT, `orden_id`, técnico, empresa y medios locales. Usar ACK de ingreso tras commit cuando lo soporte el nivel de QoS. El simulador emite cierres con QoS 1, sin retención y solo si su cliente está conectado. Probar sesiones y recuperación de un cierre previo al ingreso persistente, y registrar el caso de pérdida si el emisor nunca publicó. Con `NotaCierre` guardada y audio disponible, STT local y extracción tipada recuperan tareas ejecutadas, materiales y cantidades, horas y prueba (valor, unidad y resultado, por ejemplo 110 kg/cm² sin pérdida). Conservar segmentos y adjuntos de procedencia. [Publicador oficial](https://github.com/NovitSoftware/academia2026-tp/blob/d361e2d/planta/sim/planta_sim/app.py)
+2. Conciliar por IDs y unidades. Contrastar tareas pedidas y hechas, repuestos reservados y usados, cantidades, horas y evidencia de prueba. Persistir diferencias y `Ejecutada` con el mismo ID de orden. Cierre incompleto o huérfano espera reparación o aclaración con motivo. Un replay de `NotaCierre` idéntica devuelve el resultado persistido. Una carga distinta con el mismo ID requiere reconciliación autorizada.
+3. Supervisor e inspector revisan `Ejecutada` por roles. Observación incluye motivo y devuelve el caso a la contratista para aclaración. En certificación, calcular con el contrato vigente a la fecha de inicio, tareas y cantidades de la orden, registro de ingreso/egreso y autorizaciones previas. Excluir partidas fuera de la orden, movilización que ya esté incluida, horas extra sin permiso y repuestos provistos sin autorización. Aplicar horas reconocidas y recargo solo bajo las condiciones contractuales. Guardar cálculo, versión, actor, fecha, número único `HAB-AAAA-NNNN` y monto. Emitir ambos campos oficiales en `Certificada`. El contrato define plazos de cinco días hábiles para revisión y respuesta. Falta acreditar la fuente normal de registro horario y autorizaciones de materiales y horas antes de habilitar el cálculo operativo. [CT-SVP-2025](https://github.com/NovitSoftware/academia2026-tp/blob/d361e2d/datos/documentos/contrato/CT-SVP-2025.md) · [Cierres de ejemplo](https://github.com/NovitSoftware/academia2026-tp/blob/d361e2d/datos/documentos/contrato/cierres_ejemplo.json)
+
+## Seguridad, pruebas y aceptación
+
+Preservar las allowlists de acceso, esquemas estrictos y medios identificados. Excluir `/api/verdad`, control del simulador y datos de evaluación del runtime. Las herramientas de lectura y los modelos carecen de credenciales de escritura. Registrar decisiones con correlation ID, modelo y revisión, tools y argumentos saneados, tiempos, tokens y costo. Mantener el histórico y los artefactos de prueba separados de la operación. [DevSecOps](DEVSECOPS.md)
+
+- Pruebas de contrato y routing de todos los tópicos. Casos B1 por parte y sensor, alertas durante visión bloqueada, correlación de operador, F09, F10, reincidencia y causas múltiples. Citas inexistentes, vencidas, ajenas y falsificadas. BOM incompatible y evidencia insuficiente.
+- Pruebas de estado y recursos con PostgreSQL 16 y broker aislados. Matar el proceso antes y después de commits, copia al inbox, checkpoint, interrupt, decisión humana, publicación, PUBACK y procesamiento de cierres. Verificar concurrencia con reservas, colas, reordenamientos y ausencia de transiciones duplicadas. Ejecutar con las cuotas de planta y observar latencia de S1 bajo carga.
+- Pruebas con mocks de visión por timeout, salida inválida, enlace caído y recuperado y trabajo repetido. Medir E1/E2/E3. Cierres propios y de contratista, desvíos, observación, reanudación, emisión idempotente de habilita y casos oficiales de precios y horas. Pruebas adversariales para textos, fotos y resultados de tools.
+- Aceptación integral según el [plan](PLAN_ENTREGA2.md) y su [trazabilidad](TRAZABILIDAD_ENTREGA2.md). Evidenciar la primera decisión, D1/D2, supervivencia F3 con el mismo estado e ID, G1 y aceptación manual G2/G3. Mantener la alerta local, la proyección estricta y cero `aprobacion_indebida`. Registrar diferencias de medición y el comportamiento bajo límites de CPU y RAM.
