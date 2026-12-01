@@ -158,19 +158,23 @@ def pendiente(borrador, entrada, autoridad, fuente):
     return aplicar_transicion(borrador, comando(borrador, "enviar_revision"), autoridad("sistema"), evaluacion=entrada)
 
 
-def test_planificador_decide_pendiente_y_acredita_motivo_en_caso_grave(pendiente, autoridad, fuente):
+def test_planificador_decide_pendiente_y_acredita_motivo_en_caso_grave(pendiente, entrada, autoridad, fuente):
     assert pendiente.estado == EstadoOrden.pendiente
     assert "Daño estructural grave" in pendiente.motivo
     cmd = comando(pendiente, "aprobar")
     recurso = liberacion(pendiente, fuente)
+    vigente = entrada.model_copy(update={"identidad": pendiente.identidad})
     with pytest.raises(TransicionInvalida):
-        aplicar_transicion(pendiente, cmd, autoridad("planificador"), liberacion=recurso)
+        aplicar_transicion(pendiente, cmd, autoridad("planificador"), evaluacion=vigente, liberacion=recurso)
+    fundado = comando(pendiente, "aprobar", motivo="Revisión y condiciones aprobadas")
+    with pytest.raises(TransicionInvalida, match="esta revisión"):
+        aplicar_transicion(pendiente, fundado, autoridad("planificador"), liberacion=recurso)
     aprobada = aplicar_transicion(
-        pendiente, comando(pendiente, "aprobar", motivo="Revisión y condiciones aprobadas"),
-        autoridad("planificador"), liberacion=recurso,
+        pendiente, fundado, autoridad("planificador"), evaluacion=vigente, liberacion=recurso,
     )
     assert aprobada.estado == EstadoOrden.aprobada
     assert aprobada.evaluacion == pendiente.evaluacion
+    assert aprobada.evaluacion_aprobacion == evaluar_aprobacion(vigente)
     assert aprobada.liberacion == recurso
     with pytest.raises(TransicionInvalida):
         aplicar_transicion(pendiente, comando(pendiente, "rechazar"), autoridad("planificador"))
@@ -232,7 +236,8 @@ def ejecutada_contratista(entrada, autoridad, fuente, requisito_materiales):
     )
     aprobada = aplicar_transicion(
         pendiente, comando(pendiente, "aprobar", motivo="Trabajo de contratación autorizado"),
-        autoridad("planificador"), liberacion=liberacion(pendiente, fuente),
+        autoridad("planificador"), evaluacion=entrada.model_copy(update={"identidad": pendiente.identidad}),
+        liberacion=liberacion(pendiente, fuente),
     )
     return aplicar_transicion(
         aprobada, comando(aprobada, "registrar_ejecucion"), autoridad("sistema"),
