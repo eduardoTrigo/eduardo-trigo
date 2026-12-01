@@ -1,5 +1,6 @@
 """Evaluación determinista de órdenes sobre un snapshot acreditado por el llamador."""
 
+from datetime import timedelta, timezone
 from decimal import Context, Decimal, localcontext
 from types import MappingProxyType
 from typing import Annotated, Literal
@@ -30,6 +31,7 @@ Regla = Literal["tareas", "inyeccion", "stock", "costo", "ejecutor"]
 Resultado = Literal["cumple", "incumple", "no_verificada"]
 VERSION_POLITICA = "e2-02.v1"
 _UMBRAL = Decimal("2500")
+_MICROSEGUNDOS_POR_HORA = timedelta(hours=1) // timedelta.resolution
 _MENSAJES = MappingProxyType({
     "equipo_no_verificado": "Equipo de intervención sin verificar",
     "equipo_observado_no_verificado": "Equipo observado fuera del catálogo",
@@ -44,6 +46,10 @@ _MENSAJES = MappingProxyType({
     "reduce_inyeccion": "La intervención reduce la inyección",
     "reserva_bomba_no_verificada": "Reserva de bomba sin verificar para la intervención",
     "reserva_bomba_no_disponible": "Reserva de bomba no disponible",
+    "reserva_bomba_cobertura_insuficiente": "La reserva de bomba no cubre toda la intervención",
+    "duracion_intervencion_no_verificada": "Duración técnica de la intervención sin verificar",
+    "duracion_intervencion_insuficiente": "El intervalo de intervención es menor que la duración de las tareas",
+    "materiales_no_verificados": "Requerimientos de materiales de la tarea sin verificar",
     "materiales_incompletos": "Faltan materiales requeridos o su cantidad",
     "material_no_aplicable": "Repuesto, unidad o cantidad fuera de la lista de materiales del equipo",
     "materiales_inconsistentes": "Cantidades o unidades de repuestos inconsistentes",
@@ -156,6 +162,14 @@ class DecisionAutomatica(ContratoOrden):
         return self
 
 
+def _repuestos_no_estandar(entrada: EvaluacionAprobacion, codigo: str) -> tuple[MaterialNecesario, ...] | None:
+    hechos = [
+        r.repuestos for r in entrada.plan.requisitos_materiales
+        if r.equipo == entrada.plan.equipo and r.tarea == codigo
+    ]
+    return hechos[0].leer(entrada.instante, "planificacion") if len(hechos) == 1 else None
+
+
 def _verificar_tareas(entrada: EvaluacionAprobacion) -> tuple[list[TareaVerificada], list[MotivoAprobacion]]:
     plan, catalogo, instante = entrada.plan, entrada.catalogo, entrada.instante
     motivos = []
@@ -181,7 +195,7 @@ def _verificar_tareas(entrada: EvaluacionAprobacion) -> tuple[list[TareaVerifica
                 continue
             verificadas.append(TareaVerificada(
                 equipo=equipo, codigo=codigo, estandar=False, detiene=manual.detiene, ejecutor=manual.ejecutor,
-                horas=None, repuestos=None,
+                horas=manual.horas, repuestos=_repuestos_no_estandar(entrada, codigo),
             ))
             continue
 
@@ -197,18 +211,21 @@ def _verificar_tareas(entrada: EvaluacionAprobacion) -> tuple[list[TareaVerifica
         ):
             motivos.append(MotivoAprobacion(codigo="aplicabilidad_no_verificada", objeto=codigo))
             continue
-        if tarea.detiene is None or tarea.ejecutor is None or (tarea.estandar and tarea.repuestos is None):
+        if tarea.detiene is None or tarea.ejecutor is None:
             motivos.append(MotivoAprobacion(codigo="tarea_sin_datos", objeto=codigo))
             continue
+        repuestos = tarea.repuestos
+        if repuestos is None and not tarea.estandar:
+            repuestos = _repuestos_no_estandar(entrada, codigo)
         verificadas.append(TareaVerificada(
             equipo=equipo, codigo=codigo, estandar=tarea.estandar, detiene=tarea.detiene, ejecutor=tarea.ejecutor,
-            horas=tarea.horas, repuestos=tarea.repuestos,
+            horas=tarea.horas, repuestos=repuestos,
         ))
     return verificadas, motivos
 
 
 def _verificar_continuidad(
-    entrada: EvaluacionAprobacion, detiene: bool | None,
+    entrada: EvaluacionAprobacion, detiene: bool | None, tareas: list[TareaVerificada],
 ) -> tuple[bool | None, list[MotivoAprobacion]]:
     impacto = entrada.continuidad.leer(entrada.instante, "planta")
     equipo = entrada.plan.equipo
@@ -232,25 +249,36 @@ def _verificar_continuidad(
         return None, [MotivoAprobacion(codigo="reserva_bomba_no_disponible", objeto=reserva.equipo)]
     if (
         reserva.apta is not True or reserva.comprometida is not False or reserva.disponibilidad is None
-        or intervencion is None or intervencion.desde < entrada.instante or not reserva.disponibilidad.cubre(intervencion)
+        or intervencion is None or intervencion.desde.astimezone(timezone.utc) < entrada.instante.astimezone(timezone.utc)
     ):
         return None, [MotivoAprobacion(codigo="reserva_bomba_no_verificada", objeto=reserva.equipo)]
+    horas = [tarea.horas for tarea in tareas if tarea.horas is not None]
+    if len(horas) != len(tareas):
+        return None, [MotivoAprobacion(codigo="duracion_intervencion_no_verificada")]
+    if intervencion.duracion // timedelta.resolution < sum(horas) * _MICROSEGUNDOS_POR_HORA:
+        return None, [MotivoAprobacion(codigo="duracion_intervencion_insuficiente")]
+    if not reserva.disponibilidad.cubre(intervencion):
+        return None, [MotivoAprobacion(codigo="reserva_bomba_cobertura_insuficiente", objeto=reserva.equipo)]
     return False, []
 
 
 def _verificar_materiales(
     entrada: EvaluacionAprobacion, tareas: list[TareaVerificada],
 ) -> tuple[tuple[MaterialNecesario, ...] | None, list[MotivoAprobacion]]:
+    motivos = [
+        MotivoAprobacion(codigo="materiales_no_verificados", objeto=tarea.codigo)
+        for tarea in tareas if tarea.repuestos is None
+    ]
     if entrada.plan.materiales is None:
-        return None, [MotivoAprobacion(codigo="materiales_incompletos")]
+        return None, [*motivos, MotivoAprobacion(codigo="materiales_incompletos")]
+    requeridos_por_tarea = tuple(r for tarea in tareas if tarea.repuestos is not None for r in tarea.repuestos)
     try:
         repuestos = consolidar_repuestos(entrada.plan.materiales)
-        requeridos = consolidar_repuestos(tuple(r for tarea in tareas for r in tarea.repuestos or ()))
+        requeridos = consolidar_repuestos(requeridos_por_tarea)
     except ValueError:
-        return None, [MotivoAprobacion(codigo="materiales_inconsistentes")]
-    motivos = []
+        return None, [*motivos, MotivoAprobacion(codigo="materiales_inconsistentes")]
     cantidades = {r.codigo: r.cantidad for r in repuestos}
-    for repuesto in repuestos:
+    for repuesto in (*requeridos_por_tarea, *repuestos):
         material = entrada.catalogo.material(repuesto.codigo)
         if (
             material is None or entrada.plan.equipo not in material.equipos or repuesto.unidad != material.unidad
@@ -260,7 +288,7 @@ def _verificar_materiales(
     for requerido in requeridos:
         if cantidades.get(requerido.codigo, Decimal(0)) < requerido.cantidad:
             motivos.append(MotivoAprobacion(codigo="materiales_incompletos", objeto=requerido.codigo))
-    return (None if motivos else repuestos), motivos
+    return (None if motivos else repuestos), list(dict.fromkeys(motivos))
 
 
 def _verificar_stock(
@@ -321,7 +349,7 @@ def _evaluar(entrada: EvaluacionAprobacion) -> DecisionAutomatica:
     tareas, motivos_tareas = _verificar_tareas(entrada)
     completas = bool(tareas) and all(m.codigo == "tarea_no_estandar" for m in motivos_tareas)
     detiene = any(t.detiene for t in tareas) if completas else None
-    reduce, motivos_inyeccion = _verificar_continuidad(entrada, detiene)
+    reduce, motivos_inyeccion = _verificar_continuidad(entrada, detiene, tareas)
     repuestos, motivos_materiales = _verificar_materiales(entrada, tareas)
     if not completas:
         repuestos = None
@@ -342,7 +370,8 @@ def _evaluar(entrada: EvaluacionAprobacion) -> DecisionAutomatica:
 
     reglas = (
         _resultado("tareas", motivos_tareas, "tarea_no_estandar", "tarea_no_aplicable", "tarea_desconocida"),
-        _resultado("inyeccion", motivos_inyeccion, "reduce_inyeccion", "reserva_bomba_no_disponible"),
+        _resultado("inyeccion", motivos_inyeccion, "reduce_inyeccion", "reserva_bomba_no_disponible",
+                   "duracion_intervencion_insuficiente", "reserva_bomba_cobertura_insuficiente"),
         _resultado("stock", [*motivos_materiales, *motivos_stock], "sin_stock_yacimiento", "reserva_no_disponible",
                    "material_no_aplicable"),
         _resultado("costo", motivos_costo, "costo_en_umbral_o_superior"),
@@ -361,6 +390,7 @@ def _evaluar(entrada: EvaluacionAprobacion) -> DecisionAutomatica:
     fuentes = tuple(dict.fromkeys(
         o.fuente for o in (
             entrada.continuidad, entrada.ejecutor, entrada.riesgo, entrada.plan.tarea_manual, entrada.plan.aplicabilidad,
+            *(r.repuestos for r in entrada.plan.requisitos_materiales),
             *(i.saldo for i in entrada.inventario),
         ) if o.fuente is not None
     ))

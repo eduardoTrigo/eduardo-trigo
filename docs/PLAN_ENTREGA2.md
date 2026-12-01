@@ -74,7 +74,7 @@ Los códigos E2 son identificadores internos. E2-01 corresponde al Issue #45. La
 | ID | Entregable y condición de finalización | Dependencias |
 | --- | --- | --- |
 | E2-01 | Baseline, trazabilidad y dos especificaciones revisadas de forma independiente | Issue #45 |
-| E2-02 | Dominio, transiciones, adaptador a `OrdenSistema` y función pura con tabla D, límites y datos desconocidos. Implementación local y 150 casos unitarios en el [Issue #47](https://github.com/eduardoTrigo/eduardo-trigo/issues/47) | E2-01, PR #46 fusionado |
+| E2-02 | Dominio, transiciones, adaptador a `OrdenSistema` y función pura con tabla D, límites y datos desconocidos. Implementación local del [Issue #47](https://github.com/eduardoTrigo/eduardo-trigo/issues/47) con 172 casos unitarios tras la revisión del [PR #48](https://github.com/eduardoTrigo/eduardo-trigo/pull/48) | E2-01, PR #46 fusionado |
 | E2-03 | Inbox, reservas, transacciones, outbox y checkpoint PostgreSQL. Prueba de caída y replay | E2-02, autorización para nuevas dependencias si corresponde |
 | E2-04 | Routing E1/E2 y workflow con dobles. Enlaces end-to-end de B1 a decisión pendiente | E2-02, E2-03 |
 | E2-05 | Contexto de diagnóstico, citas y evaluación FTS con conjunto reservado | E2-01, E2-04 para integración |

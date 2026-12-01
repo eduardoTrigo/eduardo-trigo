@@ -13,6 +13,7 @@ from sistema.ordenes.modelos import (
     Intervalo,
     MaterialNecesario,
     PlanOrden,
+    RequisitosMaterialesTarea,
     ReservaOperativa,
     SaldoMaterial,
 )
@@ -37,6 +38,15 @@ def fuente(instante):
             "observada_en": instante - timedelta(minutes=1), "vence_en": instante + timedelta(minutes=5),
         }
         return Fuente(**(datos | cambios))
+    return crear
+
+
+@pytest.fixture
+def requisito_materiales(fuente):
+    def crear(tarea, repuestos, *, equipo="B-102", origen="planificacion", **vigencia):
+        return RequisitosMaterialesTarea(
+            equipo=equipo, tarea=tarea, repuestos={"valor": repuestos, "fuente": fuente(origen, **vigencia)},
+        )
     return crear
 
 

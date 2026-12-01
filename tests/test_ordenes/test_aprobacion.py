@@ -1,5 +1,7 @@
+from datetime import datetime, timedelta
 from decimal import Decimal
 from itertools import product
+from zoneinfo import ZoneInfo
 
 import pytest
 from planta_contrato import EstadoOrden
@@ -119,12 +121,13 @@ def test_reserva_no_acreditada_impide_automatico(entrada, instante, fuente, prob
     ("I-VIB", True, ()),
     ("I-VAL", False, ()),
 ])
-def test_tareas_no_estandar_y_stock_central(entrada, fuente, codigo, contratista, repuestos):
+def test_tareas_no_estandar_y_stock_central(entrada, fuente, requisito_materiales, codigo, contratista, repuestos):
     materiales = tuple(MaterialNecesario(codigo=c, unidad=u, cantidad=Decimal(1)) for c, u in repuestos)
     tipo, nombre = ("contratista", "Servipat") if contratista else ("propio", "propio")
     d = evaluar_aprobacion(entrada.model_copy(update={
         "plan": PlanOrden(
             equipo="B-102", tareas=(codigo,), materiales=materiales,
+            requisitos_materiales=(requisito_materiales(codigo, materiales),),
             aplicabilidad=Hecho[AplicabilidadTareas](
                 valor=AplicabilidadTareas(equipo="B-102", tareas=(codigo,)), fuente=fuente("planificacion"),
             ),
@@ -132,8 +135,9 @@ def test_tareas_no_estandar_y_stock_central(entrada, fuente, codigo, contratista
         "ejecutor": Hecho[Ejecutor](
             valor=Ejecutor(tipo=tipo, nombre=nombre), fuente=fuente("planificacion"),
         ),
-        "continuidad": actualizar_hecho(
-            entrada.continuidad, tareas=(codigo,), detiene_equipo=codigo != "I-VIB",
+        "continuidad": ventana(
+            actualizar_hecho(entrada.continuidad, tareas=(codigo,), detiene_equipo=codigo != "I-VIB"),
+            timedelta(hours=int(entrada.catalogo.resolver("B-102", codigo).horas)),
         ),
         "inventario": tuple(InventarioMaterial(
             codigo=r.codigo, saldo=Hecho[SaldoMaterial](
@@ -151,6 +155,9 @@ def test_tareas_no_estandar_y_stock_central(entrada, fuente, codigo, contratista
             "tarea_no_estandar", "sin_stock_yacimiento", "costo_en_umbral_o_superior", "ejecutor_no_propio",
         )
         assert d.costo_repuestos_usd == Decimal("2650")
+    else:
+        assert d.tareas_verificadas[0].repuestos == ()
+        assert d.costo_repuestos_usd == 0
 
 
 @pytest.mark.parametrize(("valor", "motivo"), [
@@ -240,12 +247,15 @@ def test_precio_ausente_deja_pendiente_publicable(entrada):
 
 
 @pytest.mark.parametrize("confirmada", [False, True])
-def test_tarea_manual_requiere_plan_tecnico_y_decision_humana(entrada, fuente, confirmada):
+def test_tarea_manual_requiere_plan_tecnico_y_decision_humana(entrada, fuente, requisito_materiales, confirmada):
     manual = Hecho[TareaManual](
         valor=TareaManual(equipo="B-102", descripcion="Inspección documentada", detiene=False, ejecutor="propio"),
         fuente=fuente("planificacion"),
     ) if confirmada else Hecho[TareaManual]()
-    plan = PlanOrden(equipo="B-102", tareas=("NO-ESTANDAR",), materiales=(), tarea_manual=manual)
+    plan = PlanOrden(
+        equipo="B-102", tareas=("NO-ESTANDAR",), materiales=(), tarea_manual=manual,
+        requisitos_materiales=(requisito_materiales("NO-ESTANDAR", ()),),
+    )
     d = evaluar_aprobacion(entrada.model_copy(update={
         "plan": plan, "continuidad": actualizar_hecho(entrada.continuidad, tareas=plan.tareas, detiene_equipo=False),
     }))
@@ -336,3 +346,179 @@ def test_calibracion_sin_repuestos_acredita_costo_y_stock_vacios(entrada):
     }))
     assert d.costo_repuestos_usd == 0
     assert estados(d) == ("cumple",) * 5
+
+
+def ventana(continuidad, duracion, cobertura=None):
+    impacto = continuidad.valor
+    intervalo = impacto.intervencion
+    intervencion = intervalo.model_copy(update={"hasta": intervalo.desde + duracion})
+    disponibilidad = intervalo.model_copy(update={
+        "hasta": intervalo.desde + (duracion if cobertura is None else cobertura),
+    })
+    reserva = impacto.reserva.model_copy(update={"disponibilidad": disponibilidad})
+    return actualizar_hecho(continuidad, intervencion=intervencion, reserva=reserva)
+
+
+@pytest.mark.parametrize(("duracion", "cobertura", "aprobada"), [
+    (timedelta(hours=1), timedelta(hours=1), False),
+    (timedelta(hours=6), timedelta(hours=6), True),
+    (timedelta(hours=6), timedelta(hours=6, microseconds=-1), False),
+])
+def test_t_b_val_exige_seis_horas_con_cobertura_completa(entrada, duracion, cobertura, aprobada):
+    d = evaluar_aprobacion(entrada.model_copy(update={
+        "continuidad": ventana(entrada.continuidad, duracion, cobertura),
+    }))
+    assert d.tareas_verificadas[0].horas == Decimal(6)
+    assert d.estado_propuesto == (EstadoOrden.aprobada if aprobada else EstadoOrden.pendiente)
+    assert d.publicable is aprobada
+    assert (estados(d)[1] == "cumple") is aprobada
+    if not aprobada:
+        assert d.motivo
+
+
+@pytest.mark.parametrize(("minutos", "aprobada"), [(360, False), (390, True)])
+def test_reserva_cubre_suma_de_tareas_incluida_duracion_fraccionaria(entrada, fuente, minutos, aprobada):
+    tareas = ("T-B-VAL", "T-B-ACE")
+    aceite = MaterialNecesario(codigo="ACE-ISO220", unidad="litro", cantidad=Decimal(8))
+    inventario = InventarioMaterial(
+        codigo=aceite.codigo,
+        saldo=Hecho[SaldoMaterial](
+            valor=SaldoMaterial(codigo=aceite.codigo, unidad=aceite.unidad, yacimiento=Decimal(8),
+                                comprometido=Decimal(0), reservable=True),
+            fuente=fuente("inventario"),
+        ),
+    )
+    d = evaluar_aprobacion(entrada.model_copy(update={
+        "plan": entrada.plan.model_copy(update={"tareas": tareas, "materiales": (*entrada.plan.materiales, aceite)}),
+        "continuidad": ventana(actualizar_hecho(entrada.continuidad, tareas=tareas), timedelta(minutes=minutos)),
+        "inventario": (*entrada.inventario, inventario),
+    }))
+    assert tuple(t.horas for t in d.tareas_verificadas) == (Decimal(6), Decimal("0.5"))
+    assert d.estado_propuesto == (EstadoOrden.aprobada if aprobada else EstadoOrden.pendiente)
+    assert d.publicable is aprobada
+
+
+@pytest.mark.parametrize(("estado_bomba", "aprobada"), [("marcha", False), ("parada", True)])
+def test_duracion_desconocida_cuando_se_necesita_reserva(entrada, estado_bomba, aprobada):
+    catalogo = entrada.catalogo.model_copy(update={"tareas": tuple(
+        t.model_copy(update={"horas": None}) if t.codigo == "T-B-VAL" else t for t in entrada.catalogo.tareas
+    )})
+    d = evaluar_aprobacion(entrada.model_copy(update={
+        "catalogo": catalogo,
+        "continuidad": actualizar_hecho(entrada.continuidad, estado_bomba=estado_bomba),
+    }))
+    assert d.estado_propuesto == (EstadoOrden.aprobada if aprobada else EstadoOrden.pendiente)
+    assert d.publicable is aprobada
+
+
+@pytest.mark.parametrize("instante", [datetime(2026, 3, 8, 0, 30, tzinfo=ZoneInfo("America/New_York"))])
+def test_reserva_mide_horas_transcurridas_en_cambio_de_hora_local(entrada, instante):
+    continuidad = ventana(entrada.continuidad, timedelta(hours=6))
+    assert continuidad.valor.intervencion.hasta.hour - instante.hour == 6
+    assert continuidad.valor.intervencion.duracion == timedelta(hours=5)
+    d = evaluar_aprobacion(entrada.model_copy(update={"continuidad": continuidad}))
+    assert d.estado_propuesto == EstadoOrden.pendiente
+    assert "duracion_intervencion_insuficiente" in motivos(d)
+
+
+@pytest.mark.parametrize(("codigo", "materiales"), [
+    ("I-VAL", ()), ("I-VAL", (MaterialNecesario(codigo="TX-VAL-KIT", unidad="kit", cantidad=Decimal(1)),)),
+    ("NO-ESTANDAR", ()),
+])
+def test_lista_del_plan_no_acredita_materiales_desconocidos(entrada, fuente, codigo, materiales):
+    plan = PlanOrden(
+        equipo="B-102", tareas=(codigo,), materiales=materiales,
+        aplicabilidad=Hecho[AplicabilidadTareas](
+            valor=AplicabilidadTareas(equipo="B-102", tareas=(codigo,)), fuente=fuente("planificacion"),
+        ),
+        tarea_manual=Hecho[TareaManual](
+            valor=TareaManual(equipo="B-102", descripcion="Inspección", detiene=False, ejecutor="propio"),
+            fuente=fuente("planificacion"),
+        ),
+    )
+    d = evaluar_aprobacion(entrada.model_copy(update={
+        "plan": plan,
+        "continuidad": actualizar_hecho(entrada.continuidad, tareas=plan.tareas, detiene_equipo=codigo == "I-VAL"),
+    }))
+    assert d.estado_propuesto == EstadoOrden.pendiente
+    assert not d.publicable
+    assert d.costo_repuestos_usd is None
+    assert estados(d)[2:4] == ("no_verificada", "no_verificada")
+    assert "materiales_no_verificados" in motivos(d)
+
+
+@pytest.mark.parametrize("problema", ["vencido", "duplicado", "otro_equipo", "referencial"])
+def test_solo_evidencia_vigente_y_aplicable_acredita_materiales(entrada, fuente, requisito_materiales, problema):
+    codigo = "I-VAL"
+    cambios = {
+        "vencido": {"vence_en": entrada.instante}, "duplicado": {},
+        "otro_equipo": {"equipo": "B-103"}, "referencial": {"origen": "referencia"},
+    }
+    requisito = requisito_materiales(codigo, (), **cambios[problema])
+    plan = PlanOrden(
+        equipo="B-102", tareas=(codigo,), materiales=(),
+        requisitos_materiales=(requisito, requisito) if problema == "duplicado" else (requisito,),
+        aplicabilidad=Hecho[AplicabilidadTareas](
+            valor=AplicabilidadTareas(equipo="B-102", tareas=(codigo,)), fuente=fuente("planificacion"),
+        ),
+    )
+    d = evaluar_aprobacion(entrada.model_copy(update={
+        "plan": plan, "continuidad": actualizar_hecho(entrada.continuidad, tareas=plan.tareas),
+    }))
+    assert not d.publicable
+    assert d.costo_repuestos_usd is None
+    assert "materiales_no_verificados" in motivos(d)
+
+
+@pytest.mark.parametrize(("unidad", "cantidad"), [
+    ("litro", Decimal(1)), ("kit", Decimal("0.5")), ("kit", Decimal(2)),
+])
+def test_requisitos_acreditados_deben_coincidir_con_bom_y_cantidad_del_plan(
+    entrada, fuente, requisito_materiales, kit, unidad, cantidad,
+):
+    codigo = "I-VAL"
+    requerido = MaterialNecesario(codigo=kit.codigo, unidad=unidad, cantidad=cantidad)
+    plan = PlanOrden(
+        equipo="B-102", tareas=(codigo,), materiales=(kit,),
+        requisitos_materiales=(requisito_materiales(codigo, (requerido,)),),
+        aplicabilidad=Hecho[AplicabilidadTareas](
+            valor=AplicabilidadTareas(equipo="B-102", tareas=(codigo,)), fuente=fuente("planificacion"),
+        ),
+    )
+    d = evaluar_aprobacion(entrada.model_copy(update={
+        "plan": plan, "continuidad": actualizar_hecho(entrada.continuidad, tareas=plan.tareas),
+    }))
+    assert not d.publicable
+    assert d.costo_repuestos_usd is None
+    esperado = "materiales_incompletos" if cantidad == 2 else "material_no_aplicable"
+    assert esperado in motivos(d)
+
+
+def test_plan_no_reemplaza_los_repuestos_obligatorios_del_catalogo(entrada, requisito_materiales):
+    plan = entrada.plan.model_copy(update={
+        "materiales": (), "requisitos_materiales": (requisito_materiales("T-B-VAL", ()),),
+    })
+    d = evaluar_aprobacion(entrada.model_copy(update={"plan": plan}))
+    assert not d.publicable
+    assert d.costo_repuestos_usd is None
+    assert "materiales_incompletos" in motivos(d)
+
+
+def test_tarea_manual_con_duracion_y_materiales_acreditados_puede_revisarse(entrada, fuente, requisito_materiales):
+    codigo = "NO-ESTANDAR"
+    plan = PlanOrden(
+        equipo="B-102", tareas=(codigo,), materiales=(),
+        requisitos_materiales=(requisito_materiales(codigo, ()),),
+        tarea_manual=Hecho[TareaManual](
+            valor=TareaManual(equipo="B-102", descripcion="Inspección", detiene=True, ejecutor="propio",
+                              horas=Decimal("1.25")),
+            fuente=fuente("planificacion"),
+        ),
+    )
+    continuidad = actualizar_hecho(entrada.continuidad, tareas=plan.tareas)
+    d = evaluar_aprobacion(entrada.model_copy(update={
+        "plan": plan, "continuidad": ventana(continuidad, timedelta(minutes=75)),
+    }))
+    assert d.publicable and d.estado_propuesto == EstadoOrden.pendiente
+    assert d.costo_repuestos_usd == 0
+    assert motivos(d) == ("tarea_no_estandar",)

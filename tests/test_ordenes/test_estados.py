@@ -1,5 +1,6 @@
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 import pytest
 from planta_contrato import EstadoOrden
@@ -116,6 +117,37 @@ def test_rechaza_cambio_de_identidad_revision_o_autoridad(borrador, entrada, aut
                            principal, evaluacion=entrada, liberacion=recurso)
 
 
+def test_liberacion_no_suple_una_reserva_mas_corta_que_las_tareas(borrador, entrada, autoridad, fuente):
+    impacto = entrada.continuidad.valor
+    corto = impacto.intervencion.model_copy(update={"hasta": entrada.instante + timedelta(hours=1)})
+    reserva = impacto.reserva.model_copy(update={"disponibilidad": corto})
+    continuidad = entrada.continuidad.model_copy(update={"valor": impacto.model_copy(update={
+        "intervencion": corto, "reserva": reserva,
+    })})
+    with pytest.raises(TransicionInvalida):
+        aplicar_transicion(
+            borrador, comando(borrador, "aprobar_automaticamente"), autoridad("sistema"),
+            evaluacion=entrada.model_copy(update={"continuidad": continuidad}), liberacion=liberacion(borrador, fuente),
+        )
+    assert proyectar_orden(borrador).estado == EstadoOrden.borrador
+
+
+@pytest.mark.parametrize("instante", [datetime(2026, 11, 1, 1, 30, tzinfo=ZoneInfo("America/New_York"))])
+def test_no_reutiliza_evaluacion_expirada_en_hora_local_repetida(borrador, entrada, instante, fuente):
+    segundo_instante = instante.replace(fold=1)
+    limite = instante + timedelta(hours=2)
+    autoridad = Autoridad(
+        actor_id="sistema", rol="sistema", acreditacion=fuente("identidad", vence_en=limite),
+    )
+    recurso = liberacion(borrador, fuente, fuente=fuente("liberacion", vence_en=limite))
+    assert not entrada.continuidad.fuente.vigente(segundo_instante)
+    with pytest.raises(TransicionInvalida):
+        aplicar_transicion(
+            borrador, comando(borrador, "aprobar_automaticamente", ts=segundo_instante), autoridad,
+            evaluacion=entrada, liberacion=recurso,
+        )
+
+
 @pytest.fixture
 def pendiente(borrador, entrada, autoridad, fuente):
     entrada = entrada.model_copy(update={
@@ -178,9 +210,10 @@ def test_ejecucion_acreditada_y_cierre_propio_por_supervisor(aprobada, ejecutada
 
 
 @pytest.fixture
-def ejecutada_contratista(entrada, autoridad, fuente):
+def ejecutada_contratista(entrada, autoridad, fuente, requisito_materiales):
     plan = PlanOrden(
         equipo="B-102", tareas=("I-VIB",), materiales=(),
+        requisitos_materiales=(requisito_materiales("I-VIB", ()),),
         aplicabilidad=Hecho[AplicabilidadTareas](
             valor=AplicabilidadTareas(equipo="B-102", tareas=("I-VIB",)), fuente=fuente("planificacion"),
         ),

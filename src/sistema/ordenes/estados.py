@@ -1,6 +1,6 @@
 """Transiciones puras con evidencias aportadas por los servicios autorizados."""
 
-from datetime import datetime
+from datetime import datetime, timezone
 from types import MappingProxyType
 from typing import Annotated, Literal
 
@@ -123,17 +123,18 @@ class OrdenTrabajo(ContratoOrden):
         ids = set()
         for registro in self.historial:
             cmd = registro.comando
+            instante = cmd.ts.astimezone(timezone.utc)
             if (
                 revision < 0 or registro.origen != estado or cmd.id in ids or cmd.orden_id != self.identidad.id
-                or cmd.revision_esperada != revision or ts is not None and cmd.ts < ts
+                or cmd.revision_esperada != revision or ts is not None and instante < ts
                 or (registro.origen, registro.destino, registro.autoridad.rol) != _TRANSICIONES[cmd.accion]
                 or not registro.autoridad.vigente(cmd.ts)
             ):
                 raise ValueError("Historial de orden incoherente")
             ids.add(cmd.id)
-            estado, ts = registro.destino, cmd.ts
+            estado, ts = registro.destino, instante
             revision += 1
-        if estado != self.estado or (ts is not None and ts != self.ts):
+        if estado != self.estado or (ts is not None and ts != self.ts.astimezone(timezone.utc)):
             raise ValueError("Estado o fecha sin transición registrada")
         self._validar_evidencias()
         return self
@@ -144,13 +145,15 @@ class OrdenTrabajo(ContratoOrden):
             identidad = self.identidad.model_copy(update={"revision": inicial.comando.revision_esperada})
             if (
                 self.evaluacion is None or self.plan is None or self.evaluacion.identidad != identidad
-                or self.evaluacion.instante != inicial.comando.ts or self.evaluacion.estado_propuesto != inicial.destino
+                or self.evaluacion.instante.astimezone(timezone.utc) != inicial.comando.ts.astimezone(timezone.utc)
+                or self.evaluacion.estado_propuesto != inicial.destino
                 or self.evaluacion.plan_publicable != self.plan
             ):
                 raise ValueError("La decisión inicial requiere una evaluación de la misma orden y revisión")
         elif self.evaluacion:
             if (
-                self.evaluacion.identidad != self.identidad or self.evaluacion.instante != self.ts
+                self.evaluacion.identidad != self.identidad
+                or self.evaluacion.instante.astimezone(timezone.utc) != self.ts.astimezone(timezone.utc)
                 or self.evaluacion.plan_publicable != self.plan
             ):
                 raise ValueError("El borrador requiere evaluación de su propio plan y revisión")
@@ -198,7 +201,7 @@ class OrdenTrabajo(ContratoOrden):
 def _evaluar_transicion(orden, cmd, evaluacion, destino) -> DecisionAutomatica:
     if (
         not isinstance(evaluacion, EvaluacionAprobacion) or evaluacion.identidad != orden.identidad
-        or evaluacion.instante != cmd.ts
+        or evaluacion.instante.astimezone(timezone.utc) != cmd.ts.astimezone(timezone.utc)
     ):
         raise TransicionInvalida("La decisión requiere una evaluación de esta revisión en el instante del comando")
     decision = evaluar_aprobacion(evaluacion)
@@ -236,7 +239,9 @@ def aplicar_transicion(
         raise TransicionInvalida("Estado de origen o autoridad inválidos")
     if (comando.orden_id, comando.revision_esperada) != (orden.identidad.id, orden.identidad.revision):
         raise TransicionInvalida("El comando corresponde a otra orden o revisión")
-    if comando.ts < orden.ts or any(r.comando.id == comando.id for r in orden.historial):
+    if comando.ts.astimezone(timezone.utc) < orden.ts.astimezone(timezone.utc) or any(
+        r.comando.id == comando.id for r in orden.historial
+    ):
         raise TransicionInvalida("Instante anterior o comando ya aplicado")
     if orden.plan is None:
         raise TransicionInvalida("La orden todavía carece de un plan publicable")

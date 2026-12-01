@@ -7,8 +7,8 @@ El [Issue #47](https://github.com/eduardoTrigo/eduardo-trigo/issues/47) implemen
 La evaluación automática propone `Aprobada` solamente si las cinco condiciones están verificadas de forma afirmativa.
 
 1. Todas las tareas están en el catálogo estándar y aplican al equipo de la orden.
-2. El plan mantiene la inyección durante las tareas. Si se detiene una bomba en marcha, se acredita capacidad de reemplazo disponible para el intervalo de ejecución.
-3. La cantidad de cada repuesto aplicable está disponible en el almacén del yacimiento, considerando compromisos previos y la reserva de la orden.
+2. El plan mantiene la inyección durante las tareas. Si se detiene una bomba en marcha, el intervalo debe alcanzar la suma de las duraciones verificadas y el reemplazo debe cubrirlo completo. Se consideran las tareas en serie porque el dominio carece de evidencia de paralelismo.
+3. La cantidad de cada repuesto aplicable está disponible en el almacén del yacimiento, considerando compromisos previos y la reserva de la orden. Los requerimientos de cada tarea deben estar acreditados, incluso cuando la evidencia confirma que la tarea se ejecuta sin materiales.
 4. La suma exacta del costo de los repuestos es estrictamente menor a USD 2.500.
 5. Todas las tareas corresponden a personal propio y el ejecutor de la orden es `propio`.
 
@@ -22,9 +22,11 @@ Daño estructural grave obliga a `PendienteAprobacion` incluso con cinco resulta
 4. [estados.py](../src/sistema/ordenes/estados.py) crea un borrador con su evaluación mediante `crear_borrador`. `aplicar_transicion` valida el comando contra el estado, actor, rol, revisión, fecha y evidencias. Una aprobación requiere `LiberacionEjecucion` asociada al mismo plan y revisión. La automatización reevalúa el snapshot en el instante explícito del comando. El historial conserva las transiciones ya aplicadas y detecta un reuso de ID dentro de la orden. El registro de ejecución, la aclaración y la certificación requieren evidencias de los procesos responsables.
 5. [proyeccion.py](../src/sistema/ordenes/proyeccion.py) recibe una `OrdenTrabajo` válida y construye el `OrdenSistema` oficial. Convierte cantidades y, si corresponde, el monto de habilita a float al proyectar. El modelo proyectado contiene los campos del contrato oficial y los motivos requeridos. Los borradores con campos obligatorios desconocidos conservan la evaluación interna y quedan bloqueados para proyección.
 
-La suite [test_ordenes](../tests/test_ordenes/) contiene 150 casos de contratos, catálogo, reglas, estados y proyección, incluidas las 32 combinaciones de las cinco condiciones, USD 2.499,99 y USD 2.500 exactos, inspecciones, stock referencial, fuentes vencidas y datos adversariales. Las combinaciones usan snapshots controlados para variar cada condición de forma independiente. Los casos de T-B-VAL, TX-ROD-CIG y T-F-CAR se contrastan con el catálogo empaquetado. D1, D2 y la eliminación de `aprobacion_indebida` tienen aceptación posterior en integración.
+La suite [test_ordenes](../tests/test_ordenes/) contiene 172 casos de contratos, catálogo, reglas, estados y proyección, incluidas las 32 combinaciones de las cinco condiciones, USD 2.499,99 y USD 2.500 exactos, inspecciones, stock referencial, fuentes vencidas y datos adversariales. Los casos del PR #48 cubren duración insuficiente, horas fraccionarias, requerimientos desconocidos y vigencia de la evaluación al aplicar el comando. Las combinaciones usan snapshots controlados para variar cada condición de forma independiente. Los casos de T-B-VAL, TX-ROD-CIG y T-F-CAR se contrastan con el catálogo empaquetado. D1, D2 y la eliminación de `aprobacion_indebida` tienen aceptación posterior en integración.
 
-La suite habitual con el corpus oficial obtuvo **1143 aprobadas, 24 omitidas y cero fallos**. Los 993 casos de la base y los 150 nuevos pasaron. En Windows, el caso stdio real de MCP había fallado en el preflight por acceso al pipe bajo el sandbox. Pasó en la reproducción dirigida con acceso al pipe y en la suite final. Ruff, Bandit, `pip check`, pip-audit, Gitleaks y la resolución estática de ambos perfiles de Compose pasaron.
+El commit revisado `2bc72c0` registró **1143 aprobadas, 24 omitidas y cero fallos** con el corpus oficial. En Windows, el caso stdio real de MCP había fallado en el preflight por acceso al pipe bajo el sandbox. Pasó en la reproducción dirigida con acceso al pipe y en la suite final. Ruff, Bandit, `pip check`, pip-audit, Gitleaks y la resolución estática de ambos perfiles de Compose pasaron en esa línea de base.
+
+La corrección local del PR #48 añadió 22 casos. La regresión con el corpus oficial obtuvo **1165 aprobadas, 24 omitidas y cero fallos**. Ruff y Bandit pasaron.
 
 Los adaptadores futuros deben construir la evidencia desde fuentes acreditadas. Un objeto tipado valida la forma de la afirmación. La autenticación, la reserva real, la vigencia al despacho, la recuperación de comandos y la persistencia del snapshot y su decisión corresponden a E2-03 y E2-09. Los límites de frescura llegan desde el llamador y se validan contra la hora de planta suministrada.
 
@@ -35,6 +37,7 @@ Los adaptadores futuros deben construir la evidencia desde fuentes acreditadas. 
 | `EvaluacionAprobacion` | Identidad y revisión, eventos e incidente, plan, catálogo, inventario y hechos de continuidad, ejecutor y riesgo al instante de referencia. |
 | `TareaVerificada` | Código, equipo, pertenencia a catálogo estándar, ejecutor de catálogo, detención, duración y materiales requeridos. |
 | `MaterialNecesario`, `MaterialCatalogo` y `SaldoMaterial` | Código, unidad, cantidad decimal, BOM, precio unitario USD, saldo por almacén, compromisos, posibilidad de reserva y reserva asociada a la revisión. |
+| `RequisitosMaterialesTarea` | Evidencia vigente de planificación para el equipo y la tarea manual o no estándar cuando su catálogo omite los materiales. Un hecho con tupla vacía acredita que la tarea se ejecuta sin repuestos. |
 | `ContinuidadVerificada` | Equipo, tareas, `detiene_equipo`, `reduce_inyeccion`, estado de bomba e intervalo de intervención y cobertura de la reserva. |
 | `Hecho[RiesgoEstructural]` | Resultado grave o descartado para un equipo específico. El hecho puede representar incertidumbre o contradicción y conserva la referencia a la fuente. |
 | `DecisionAutomatica` | Resultado propuesto `Aprobada` o `PendienteAprobacion`, resultado por regla, motivos enumerados y mensaje legible, costo exacto si se conoce, referencias, versión de reglas y condición de publicación. |
@@ -57,6 +60,10 @@ Referencias de datos y API. [Planta](https://github.com/NovitSoftware/academia20
 
 Usar `Decimal` en código y `NUMERIC` para cantidades/precios donde corresponda. Ingresar dinero como texto decimal validado, unidades enteras de moneda donde el origen lo garantice, o numerales JSON leídos directamente como decimales. Rechazar negativos, valores no finitos, monedas ajenas, cantidades cero o incompatibles con la unidad y duplicados sin consolidar. Comparar los productos y su suma exacta con `Decimal("2500")` antes de redondear para presentación. Una lista vacía solo vale como costo cero cuando el plan válido declara explícitamente que ninguna tarea requiere repuestos. La conversión a tipos numéricos del contrato MQTT ocurre en el borde y sus resultados no vuelven como autoridad monetaria.
 
+La evaluación distingue los materiales requeridos por cada tarea de los repuestos seleccionados para la orden. Si el catálogo omite el detalle para una tarea no estándar o manual, `RequisitosMaterialesTarea` debe acreditar el requerimiento o su ausencia. Se validan las unidades y cantidades de ese requerimiento contra la BOM y el plan. Una fuente vencida, duplicada o referida a otro equipo deja el requerimiento sin verificar y bloquea la proyección.
+
+La cobertura de la bomba de reserva y la vigencia se comparan en UTC. La transición automática exige que el instante de evaluación y el del comando coincidan, incluso durante una hora local repetida.
+
 El catálogo vigente distingue el costo de repuestos que usa la regla D del costo estimado de contratista, que agrega el servicio según CT-SVP-2025 §2.4. T-B-ROD con un TX-ROD-CIG estima USD 3.800 de costo de orden y USD 2.650 de repuesto. La habilita es un cálculo posterior con tarifas, fechas y evidencias de ejecución. [CT-SVP-2025](https://github.com/NovitSoftware/academia2026-tp/blob/d361e2d/datos/documentos/contrato/CT-SVP-2025.md)
 
 ## Tabla de decisión y motivos
@@ -67,9 +74,11 @@ El catálogo vigente distingue el costo de repuestos que usa la regla D del cost
 | Total USD 2.500 exactos o superior | `PendienteAprobacion` | `costo_en_umbral_o_superior`. |
 | T-B-VAL en B-102, TX-VAL-KIT ×1 a USD 1.900, stock y reserva acreditados, reserva de bomba apta y resto verificado | `Aprobada` | Tarea estándar que detiene la bomba y mantiene inyección con reemplazo. |
 | T-B-VAL con B-102 en marcha y reserva en mantenimiento | `PendienteAprobacion` | `reduce_inyeccion`. Si falta el estado fresco, `continuidad_no_verificada`. |
+| Bomba en marcha con ventana menor que la duración de las tareas, duración desconocida o cobertura parcial de la reserva | `PendienteAprobacion` en evaluación interna | Conservar el borrador bloqueado hasta acreditar la continuidad. |
 | TX-ROD-CIG, yacimiento 0, central 2, USD 2.650. T-B-ROD por Servipat | `PendienteAprobacion` | `sin_stock_yacimiento`, `costo_en_umbral_o_superior`, `tarea_no_estandar`, `ejecutor_no_propio`, más motivo de continuidad si aplica. |
 | Dos órdenes compiten por la última unidad o por la reserva operativa | Solo puede aprobarse la que confirme todos los recursos de forma atómica | `reserva_no_disponible` para la otra. Releer estado si cambió la revisión. |
 | El repuesto existe en catálogo pero queda fuera de la BOM, o la cantidad declarada no cubre la tarea | `PendienteAprobacion` en evaluación interna | `material_no_aplicable` o `materiales_incompletos`. Bloquear publicación de un candidato que no cumple el contrato de dominio. |
+| Materiales de una tarea desconocidos, incluso si el plan de compra está vacío | `PendienteAprobacion` en evaluación interna | `materiales_no_verificados`. Stock y costo quedan sin verificar hasta contar con evidencia técnica. |
 | Tarea válida de inspección I-VIB o I-VAL | `PendienteAprobacion` | `tarea_no_estandar`, con `ejecutor_no_propio` para I-VIB además de cualquier otra condición aplicable. |
 | Daño estructural grave, aunque cumpla las cinco reglas | `PendienteAprobacion` | `danio_estructural_grave` y evidencia para decisión humana. |
 | Visión en cola o inválida y evidencia estructural insuficiente | `PendienteAprobacion` | `riesgo_estructural_no_verificado`. Si el plan es publicable el motivo viaja por MQTT. |

@@ -1,6 +1,6 @@
 """Propuestas, identidad y hechos de órdenes. Las fuentes las acredita el llamador."""
 
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Annotated, Generic, Literal, TypeVar
 
@@ -64,12 +64,16 @@ class Fuente(ContratoOrden):
 
     @model_validator(mode="after")
     def intervalo_valido(self):
-        if self.vence_en <= self.observada_en:
+        if self.vence_en.astimezone(timezone.utc) <= self.observada_en.astimezone(timezone.utc):
             raise ValueError("La vigencia debe terminar después de la observación")
         return self
 
     def vigente(self, instante: datetime) -> bool:
-        return self.observada_en <= instante < self.vence_en
+        return (
+            self.observada_en.astimezone(timezone.utc)
+            <= instante.astimezone(timezone.utc)
+            < self.vence_en.astimezone(timezone.utc)
+        )
 
 
 class Hecho(ContratoOrden, Generic[T]):
@@ -135,12 +139,19 @@ class Intervalo(ContratoOrden):
 
     @model_validator(mode="after")
     def orden_cronologico(self):
-        if self.hasta <= self.desde:
+        if self.duracion <= timedelta(0):
             raise ValueError("Intervalo vacío o invertido")
         return self
 
+    @property
+    def duracion(self) -> timedelta:
+        return self.hasta.astimezone(timezone.utc) - self.desde.astimezone(timezone.utc)
+
     def cubre(self, otro: "Intervalo") -> bool:
-        return self.desde <= otro.desde and self.hasta >= otro.hasta
+        return (
+            self.desde.astimezone(timezone.utc) <= otro.desde.astimezone(timezone.utc)
+            and self.hasta.astimezone(timezone.utc) >= otro.hasta.astimezone(timezone.utc)
+        )
 
 
 class ReservaOperativa(ContratoOrden):
@@ -165,11 +176,20 @@ class TareaManual(ContratoOrden):
     descripcion: TextoNoVacio
     detiene: bool
     ejecutor: TipoEjecutor
+    horas: CantidadPositiva | None = None
 
 
 class AplicabilidadTareas(ContratoOrden):
     equipo: Codigo
     tareas: Annotated[tuple[Codigo, ...], Field(min_length=1, max_length=30)]
+
+
+class RequisitosMaterialesTarea(ContratoOrden):
+    """Requerimientos acreditados para una tarea cuyo catálogo no los declara."""
+
+    equipo: Codigo
+    tarea: Codigo
+    repuestos: Hecho[Annotated[tuple[MaterialNecesario, ...], Field(max_length=100)]]
 
 
 class PlanOrden(ContratoOrden):
@@ -178,6 +198,7 @@ class PlanOrden(ContratoOrden):
     equipo: Codigo | None = None
     tareas: Annotated[tuple[Codigo, ...], Field(max_length=30)] = ()
     materiales: Annotated[tuple[MaterialNecesario, ...], Field(max_length=100)] | None = None
+    requisitos_materiales: Annotated[tuple[RequisitosMaterialesTarea, ...], Field(max_length=30)] = ()
     tarea_manual: Hecho[TareaManual] = Hecho[TareaManual]()
     aplicabilidad: Hecho[AplicabilidadTareas] = Hecho[AplicabilidadTareas]()
     citas: Annotated[tuple[TextoNoVacio, ...], Field(max_length=40)] = ()
