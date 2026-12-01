@@ -97,6 +97,8 @@ Para la decisión automática, guardar una intención interna y promoverla a tra
 
 ## Estados y decisiones humanas
 
+E2-02 implementa esta tabla como servicio puro. `crear_borrador` conserva la evaluación y su plan. `aplicar_transicion` recibe un comando y un contexto de autoridad separado con revisión esperada. Toda aprobación exige una liberación acreditada para el plan y la identidad completos. Un resultado automático favorable se vuelve a evaluar sobre el snapshot del instante del comando. El cierre y la habilita se aceptan como evidencias tipadas del proceso que las produce. E2-03 y E2-09 deberán autenticar los actores y hacer efectivos el bloqueo por revisión, las reservas y la idempotencia entre procesos. [Implementación](../src/sistema/ordenes/estados.py) · [Aprobación](SPEC_APROBACION_ORDENES.md#implementación-del-issue-47)
+
 | Desde | Condición / autoridad | Hacia |
 | --- | --- | --- |
 | Escalado | Análisis corroborado F10, o candidato válido | Diagnóstico sin orden, o `Borrador` |

@@ -74,7 +74,7 @@ Los códigos E2 son identificadores internos. E2-01 corresponde al Issue #45. La
 | ID | Entregable y condición de finalización | Dependencias |
 | --- | --- | --- |
 | E2-01 | Baseline, trazabilidad y dos especificaciones revisadas de forma independiente | Issue #45 |
-| E2-02 | Dominio, estados, adaptador MQTT y función pura con tabla D, límites y datos desconocidos | E2-01 |
+| E2-02 | Dominio, transiciones, adaptador a `OrdenSistema` y función pura con tabla D, límites y datos desconocidos. Implementación local del [Issue #47](https://github.com/eduardoTrigo/eduardo-trigo/issues/47) con 172 casos unitarios tras la revisión del [PR #48](https://github.com/eduardoTrigo/eduardo-trigo/pull/48) | E2-01, PR #46 fusionado |
 | E2-03 | Inbox, reservas, transacciones, outbox y checkpoint PostgreSQL. Prueba de caída y replay | E2-02, autorización para nuevas dependencias si corresponde |
 | E2-04 | Routing E1/E2 y workflow con dobles. Enlaces end-to-end de B1 a decisión pendiente | E2-02, E2-03 |
 | E2-05 | Contexto de diagnóstico, citas y evaluación FTS con conjunto reservado | E2-01, E2-04 para integración |
@@ -87,7 +87,7 @@ Los códigos E2 son identificadores internos. E2-01 corresponde al Issue #45. La
 | E2-12 | Seguridad, concurrencia, caída de PostgreSQL, broker, enlace y corte abrupto con evidencias | E2-03, E2-06 a E2-11 para evaluación integral |
 | E2-13 | Forward y regresión oficiales en laboratorio, revisión manual, README con diagrama e INFORME actualizados | E2-12, entorno y permiso para corrector, revisión humana |
 
-E2-02 es el siguiente trabajo por su dependencia mínima y por el impacto de `aprobacion_indebida`. En paralelo al diseño del dominio se pueden precisar las fuentes de stock y reserva. E2-08 precede a la llamada externa real de E2-07 para preservar identidad y operación sin enlace desde la primera integración. E2-10 puede trabajar con fixtures mientras E2-09 termina la interfaz.
+E2-03 recibe el dominio de E2-02 y debe persistir el snapshot acreditado, la evaluación y la revisión de la orden. Los trabajos principales son acreditar el saldo operativo y el reemplazo de bomba, liberar recursos por revisión, guardar la transición junto al outbox y resolver replay por ID de comando. Hasta acreditar la liberación, el resultado automático favorable se conserva como propuesta. E2-08 precede a la llamada externa real de E2-07. E2-10 puede trabajar con fixtures mientras E2-09 termina la interfaz. [Implementación del dominio](SPEC_APROBACION_ORDENES.md#implementación-del-issue-47)
 
 ## Evaluación, riesgos y finalización
 

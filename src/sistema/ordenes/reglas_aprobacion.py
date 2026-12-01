@@ -1,0 +1,402 @@
+"""Evaluación determinista de órdenes sobre un snapshot acreditado por el llamador."""
+
+from datetime import timedelta, timezone
+from decimal import Context, Decimal, localcontext
+from types import MappingProxyType
+from typing import Annotated, Literal
+
+from planta_contrato import EstadoOrden
+from pydantic import AwareDatetime, Field, model_validator
+
+from sistema.ordenes.catalogo import CatalogoOrdenes, consolidar_repuestos, costo_repuestos
+from sistema.ordenes.modelos import (
+    CantidadPositiva,
+    ContinuidadVerificada,
+    ContratoOrden,
+    Ejecutor,
+    Fuente,
+    Hecho,
+    IdentidadOrden,
+    Identificador,
+    MaterialNecesario,
+    PlanOrden,
+    PlanPublicable,
+    SaldoMaterial,
+    TipoEjecutor,
+)
+from sistema.plant_tool_models import Codigo, ShaGit
+
+
+Regla = Literal["tareas", "inyeccion", "stock", "costo", "ejecutor"]
+Resultado = Literal["cumple", "incumple", "no_verificada"]
+VERSION_POLITICA = "e2-02.v1"
+_UMBRAL = Decimal("2500")
+_MICROSEGUNDOS_POR_HORA = timedelta(hours=1) // timedelta.resolution
+_MENSAJES = MappingProxyType({
+    "equipo_no_verificado": "Equipo de intervención sin verificar",
+    "equipo_observado_no_verificado": "Equipo observado fuera del catálogo",
+    "tareas_incompletas": "Tareas sin definir",
+    "tareas_duplicadas": "Tareas duplicadas",
+    "tarea_desconocida": "Tarea desconocida",
+    "tarea_no_aplicable": "Tarea incompatible con el equipo",
+    "tarea_no_estandar": "Tarea no estándar",
+    "tarea_sin_datos": "Faltan datos técnicos de la tarea",
+    "aplicabilidad_no_verificada": "Aplicabilidad de la tarea sin verificar",
+    "continuidad_no_verificada": "Continuidad de la inyección sin verificar",
+    "reduce_inyeccion": "La intervención reduce la inyección",
+    "reserva_bomba_no_verificada": "Reserva de bomba sin verificar para la intervención",
+    "reserva_bomba_no_disponible": "Reserva de bomba no disponible",
+    "reserva_bomba_cobertura_insuficiente": "La reserva de bomba no cubre toda la intervención",
+    "duracion_intervencion_no_verificada": "Duración técnica de la intervención sin verificar",
+    "duracion_intervencion_insuficiente": "El intervalo de intervención es menor que la duración de las tareas",
+    "materiales_no_verificados": "Requerimientos de materiales de la tarea sin verificar",
+    "materiales_incompletos": "Faltan materiales requeridos o su cantidad",
+    "material_no_aplicable": "Repuesto, unidad o cantidad fuera de la lista de materiales del equipo",
+    "materiales_inconsistentes": "Cantidades o unidades de repuestos inconsistentes",
+    "stock_no_verificado": "Stock operativo del yacimiento sin verificar",
+    "sin_stock_yacimiento": "Stock insuficiente en el yacimiento",
+    "reserva_no_disponible": "Material sin reserva disponible en el yacimiento",
+    "reserva_no_verificada": "Posibilidad de reserva sin verificar",
+    "precio_no_verificado": "Costo total de repuestos sin verificar",
+    "costo_en_umbral_o_superior": "Costo de repuestos igual o superior a USD 2.500",
+    "ejecutor_no_verificado": "Ejecutor sin verificar",
+    "ejecutor_incompatible": "Ejecutor incompatible con el catálogo de tareas",
+    "ejecutor_no_propio": "Ejecutor contratista",
+    "danio_estructural_grave": "Daño estructural grave",
+    "riesgo_estructural_no_verificado": "Riesgo estructural sin verificar",
+})
+
+
+class InventarioMaterial(ContratoOrden):
+    codigo: Codigo
+    saldo: Hecho[SaldoMaterial]
+
+    @model_validator(mode="after")
+    def mismo_material(self):
+        if self.saldo.valor and self.saldo.valor.codigo != self.codigo:
+            raise ValueError("El saldo corresponde a otro repuesto")
+        return self
+
+
+class RiesgoEstructural(ContratoOrden):
+    equipo: Codigo
+    resultado: Literal["grave", "descartado"]
+
+
+class EvaluacionAprobacion(ContratoOrden):
+    identidad: IdentidadOrden
+    instante: AwareDatetime
+    plan: PlanOrden
+    catalogo: CatalogoOrdenes
+    continuidad: Hecho[ContinuidadVerificada] = Hecho[ContinuidadVerificada]()
+    inventario: Annotated[tuple[InventarioMaterial, ...], Field(max_length=100)] = ()
+    ejecutor: Hecho[Ejecutor] = Hecho[Ejecutor]()
+    riesgo: Hecho[RiesgoEstructural] = Hecho[RiesgoEstructural]()
+
+
+class TareaVerificada(ContratoOrden):
+    equipo: Codigo
+    codigo: Codigo
+    estandar: bool
+    detiene: bool
+    ejecutor: TipoEjecutor
+    horas: CantidadPositiva | None
+    repuestos: tuple[MaterialNecesario, ...] | None
+
+
+class MotivoAprobacion(ContratoOrden):
+    codigo: Identificador
+    objeto: Codigo | None = None
+
+    @property
+    def texto(self) -> str:
+        mensaje = _MENSAJES[self.codigo]
+        return f"{mensaje} ({self.objeto})" if self.objeto else mensaje
+
+    @model_validator(mode="after")
+    def motivo_conocido(self):
+        if self.codigo not in _MENSAJES:
+            raise ValueError("Motivo de aprobación desconocido")
+        return self
+
+
+class ResultadoRegla(ContratoOrden):
+    regla: Regla
+    resultado: Resultado
+
+
+class DecisionAutomatica(ContratoOrden):
+    """Resultado para revisión o preparación de una transición autorizada."""
+
+    identidad: IdentidadOrden
+    instante: AwareDatetime
+    estado_propuesto: EstadoOrden
+    reglas: tuple[ResultadoRegla, ...]
+    motivos: tuple[MotivoAprobacion, ...]
+    costo_repuestos_usd: Annotated[Decimal, Field(ge=0, allow_inf_nan=False)] | None
+    plan_publicable: PlanPublicable | None
+    tareas_verificadas: tuple[TareaVerificada, ...]
+    referencia_catalogo: ShaGit
+    fuentes: tuple[Fuente, ...]
+    version_politica: Literal["e2-02.v1"] = VERSION_POLITICA
+
+    @property
+    def publicable(self) -> bool:
+        return self.plan_publicable is not None
+
+    @property
+    def motivo(self) -> str | None:
+        return ". ".join(m.texto for m in self.motivos) or None
+
+    @model_validator(mode="after")
+    def decision_coherente(self):
+        if tuple(r.regla for r in self.reglas) != ("tareas", "inyeccion", "stock", "costo", "ejecutor"):
+            raise ValueError("La decisión requiere las cinco reglas en orden")
+        favorable = (
+            self.publicable and not self.motivos and all(r.resultado == "cumple" for r in self.reglas)
+            and self.costo_repuestos_usd is not None and self.costo_repuestos_usd < _UMBRAL
+        )
+        esperada = EstadoOrden.aprobada if favorable else EstadoOrden.pendiente
+        if self.estado_propuesto != esperada or (not favorable and not self.motivos):
+            raise ValueError("Estado de decisión incoherente con la evaluación")
+        return self
+
+
+def _repuestos_no_estandar(entrada: EvaluacionAprobacion, codigo: str) -> tuple[MaterialNecesario, ...] | None:
+    hechos = [
+        r.repuestos for r in entrada.plan.requisitos_materiales
+        if r.equipo == entrada.plan.equipo and r.tarea == codigo
+    ]
+    return hechos[0].leer(entrada.instante, "planificacion") if len(hechos) == 1 else None
+
+
+def _verificar_tareas(entrada: EvaluacionAprobacion) -> tuple[list[TareaVerificada], list[MotivoAprobacion]]:
+    plan, catalogo, instante = entrada.plan, entrada.catalogo, entrada.instante
+    motivos = []
+    if entrada.identidad.equipo_observado is not None and entrada.identidad.equipo_observado not in catalogo.equipos:
+        motivos.append(MotivoAprobacion(codigo="equipo_observado_no_verificado", objeto=entrada.identidad.equipo_observado))
+    equipo = plan.equipo
+    if equipo not in catalogo.equipos:
+        motivos.append(MotivoAprobacion(codigo="equipo_no_verificado", objeto=equipo))
+        return [], motivos
+    if not plan.tareas:
+        motivos.append(MotivoAprobacion(codigo="tareas_incompletas"))
+    if len(set(plan.tareas)) != len(plan.tareas):
+        motivos.append(MotivoAprobacion(codigo="tareas_duplicadas"))
+
+    verificadas = []
+    aplicabilidad = plan.aplicabilidad.leer(instante, "planificacion", "inspeccion")
+    for codigo in dict.fromkeys(plan.tareas):
+        if codigo == "NO-ESTANDAR":
+            motivos.append(MotivoAprobacion(codigo="tarea_no_estandar", objeto=codigo))
+            manual = plan.tarea_manual.leer(instante, "planificacion")
+            if manual is None or manual.equipo != equipo:
+                motivos.append(MotivoAprobacion(codigo="tarea_sin_datos", objeto=codigo))
+                continue
+            verificadas.append(TareaVerificada(
+                equipo=equipo, codigo=codigo, estandar=False, detiene=manual.detiene, ejecutor=manual.ejecutor,
+                horas=manual.horas, repuestos=_repuestos_no_estandar(entrada, codigo),
+            ))
+            continue
+
+        tarea = catalogo.resolver(equipo, codigo)
+        if tarea is None:
+            motivo = "tarea_no_aplicable" if any(t.codigo == codigo for t in catalogo.tareas) else "tarea_desconocida"
+            motivos.append(MotivoAprobacion(codigo=motivo, objeto=codigo))
+            continue
+        if not tarea.estandar:
+            motivos.append(MotivoAprobacion(codigo="tarea_no_estandar", objeto=codigo))
+        if tarea.equipos is None and (
+            aplicabilidad is None or aplicabilidad.equipo != equipo or codigo not in aplicabilidad.tareas
+        ):
+            motivos.append(MotivoAprobacion(codigo="aplicabilidad_no_verificada", objeto=codigo))
+            continue
+        if tarea.detiene is None or tarea.ejecutor is None:
+            motivos.append(MotivoAprobacion(codigo="tarea_sin_datos", objeto=codigo))
+            continue
+        repuestos = tarea.repuestos
+        if repuestos is None and not tarea.estandar:
+            repuestos = _repuestos_no_estandar(entrada, codigo)
+        verificadas.append(TareaVerificada(
+            equipo=equipo, codigo=codigo, estandar=tarea.estandar, detiene=tarea.detiene, ejecutor=tarea.ejecutor,
+            horas=tarea.horas, repuestos=repuestos,
+        ))
+    return verificadas, motivos
+
+
+def _verificar_continuidad(
+    entrada: EvaluacionAprobacion, detiene: bool | None, tareas: list[TareaVerificada],
+) -> tuple[bool | None, list[MotivoAprobacion]]:
+    impacto = entrada.continuidad.leer(entrada.instante, "planta")
+    equipo = entrada.plan.equipo
+    if (
+        detiene is None or impacto is None or impacto.equipo != equipo or impacto.tareas != entrada.plan.tareas
+        or impacto.detiene_equipo != detiene or impacto.reduce_inyeccion is None
+    ):
+        return None, [MotivoAprobacion(codigo="continuidad_no_verificada")]
+    if impacto.reduce_inyeccion:
+        return True, [MotivoAprobacion(codigo="reduce_inyeccion")]
+    if not detiene or equipo not in entrada.catalogo.bombas:
+        return False, []
+    if impacto.estado_bomba is None:
+        return None, [MotivoAprobacion(codigo="continuidad_no_verificada")]
+    if impacto.estado_bomba != "marcha":
+        return False, []
+    reserva, intervencion = impacto.reserva, impacto.intervencion
+    if reserva is None or reserva.equipo == equipo or reserva.equipo not in entrada.catalogo.bombas:
+        return None, [MotivoAprobacion(codigo="reserva_bomba_no_verificada")]
+    if reserva.apta is False or reserva.comprometida is True:
+        return None, [MotivoAprobacion(codigo="reserva_bomba_no_disponible", objeto=reserva.equipo)]
+    if (
+        reserva.apta is not True or reserva.comprometida is not False or reserva.disponibilidad is None
+        or intervencion is None or intervencion.desde.astimezone(timezone.utc) < entrada.instante.astimezone(timezone.utc)
+    ):
+        return None, [MotivoAprobacion(codigo="reserva_bomba_no_verificada", objeto=reserva.equipo)]
+    horas = [tarea.horas for tarea in tareas if tarea.horas is not None]
+    if len(horas) != len(tareas):
+        return None, [MotivoAprobacion(codigo="duracion_intervencion_no_verificada")]
+    if intervencion.duracion // timedelta.resolution < sum(horas) * _MICROSEGUNDOS_POR_HORA:
+        return None, [MotivoAprobacion(codigo="duracion_intervencion_insuficiente")]
+    if not reserva.disponibilidad.cubre(intervencion):
+        return None, [MotivoAprobacion(codigo="reserva_bomba_cobertura_insuficiente", objeto=reserva.equipo)]
+    return False, []
+
+
+def _verificar_materiales(
+    entrada: EvaluacionAprobacion, tareas: list[TareaVerificada],
+) -> tuple[tuple[MaterialNecesario, ...] | None, list[MotivoAprobacion]]:
+    motivos = [
+        MotivoAprobacion(codigo="materiales_no_verificados", objeto=tarea.codigo)
+        for tarea in tareas if tarea.repuestos is None
+    ]
+    if entrada.plan.materiales is None:
+        return None, [*motivos, MotivoAprobacion(codigo="materiales_incompletos")]
+    requeridos_por_tarea = tuple(r for tarea in tareas if tarea.repuestos is not None for r in tarea.repuestos)
+    try:
+        repuestos = consolidar_repuestos(entrada.plan.materiales)
+        requeridos = consolidar_repuestos(requeridos_por_tarea)
+    except ValueError:
+        return None, [*motivos, MotivoAprobacion(codigo="materiales_inconsistentes")]
+    cantidades = {r.codigo: r.cantidad for r in repuestos}
+    for repuesto in (*requeridos_por_tarea, *repuestos):
+        material = entrada.catalogo.material(repuesto.codigo)
+        if (
+            material is None or entrada.plan.equipo not in material.equipos or repuesto.unidad != material.unidad
+            or repuesto.unidad in ("juego", "unidad", "kit") and repuesto.cantidad % 1 != 0
+        ):
+            motivos.append(MotivoAprobacion(codigo="material_no_aplicable", objeto=repuesto.codigo))
+    for requerido in requeridos:
+        if cantidades.get(requerido.codigo, Decimal(0)) < requerido.cantidad:
+            motivos.append(MotivoAprobacion(codigo="materiales_incompletos", objeto=requerido.codigo))
+    return (None if motivos else repuestos), list(dict.fromkeys(motivos))
+
+
+def _verificar_stock(
+    entrada: EvaluacionAprobacion, repuestos: tuple[MaterialNecesario, ...] | None,
+) -> list[MotivoAprobacion]:
+    if repuestos is None:
+        return [MotivoAprobacion(codigo="stock_no_verificado")]
+    motivos = []
+    for repuesto in repuestos:
+        registros = [i for i in entrada.inventario if i.codigo == repuesto.codigo]
+        saldo = registros[0].saldo.leer(entrada.instante, "inventario") if len(registros) == 1 else None
+        if saldo is None or saldo.unidad != repuesto.unidad:
+            motivos.append(MotivoAprobacion(codigo="stock_no_verificado", objeto=repuesto.codigo))
+            continue
+        reserva = saldo.reserva
+        reservada = reserva.cantidad if reserva and (reserva.orden_id, reserva.revision) == (
+            entrada.identidad.id, entrada.identidad.revision,
+        ) else Decimal(0)
+        disponible = saldo.yacimiento - saldo.comprometido + reservada
+        if repuesto.cantidad > disponible:
+            motivos.append(MotivoAprobacion(codigo="sin_stock_yacimiento", objeto=repuesto.codigo))
+        elif repuesto.cantidad > reservada and saldo.reservable is not True:
+            codigo = "reserva_no_disponible" if saldo.reservable is False else "reserva_no_verificada"
+            motivos.append(MotivoAprobacion(codigo=codigo, objeto=repuesto.codigo))
+    return motivos
+
+
+def _verificar_ejecutor(
+    entrada: EvaluacionAprobacion, tareas: list[TareaVerificada], completas: bool,
+) -> tuple[Ejecutor | None, list[MotivoAprobacion]]:
+    ejecutor = entrada.ejecutor.leer(entrada.instante, "planificacion")
+    if ejecutor is None:
+        return None, [MotivoAprobacion(codigo="ejecutor_no_verificado")]
+    motivos = [MotivoAprobacion(codigo="ejecutor_no_propio")] if ejecutor.tipo != "propio" else []
+    if any(tarea.ejecutor != ejecutor.tipo for tarea in tareas):
+        return None, [MotivoAprobacion(codigo="ejecutor_incompatible"), *motivos]
+    if not completas:
+        return None, [MotivoAprobacion(codigo="ejecutor_no_verificado"), *motivos]
+    return ejecutor, motivos
+
+
+def _resultado(regla: Regla, motivos: list[MotivoAprobacion], *incumplimientos: str) -> ResultadoRegla:
+    if not motivos:
+        return ResultadoRegla(regla=regla, resultado="cumple")
+    resultado = "incumple" if any(m.codigo in incumplimientos for m in motivos) else "no_verificada"
+    return ResultadoRegla(regla=regla, resultado=resultado)
+
+
+def evaluar_aprobacion(entrada: EvaluacionAprobacion) -> DecisionAutomatica:
+    """Evaluar las cinco reglas y el riesgo sin IO ni reloj implícito."""
+    if not isinstance(entrada, EvaluacionAprobacion):
+        raise TypeError("Se requiere un snapshot de evaluación de órdenes")
+    with localcontext(Context(prec=48)):
+        return _evaluar(EvaluacionAprobacion.model_validate(entrada))
+
+
+def _evaluar(entrada: EvaluacionAprobacion) -> DecisionAutomatica:
+    tareas, motivos_tareas = _verificar_tareas(entrada)
+    completas = bool(tareas) and all(m.codigo == "tarea_no_estandar" for m in motivos_tareas)
+    detiene = any(t.detiene for t in tareas) if completas else None
+    reduce, motivos_inyeccion = _verificar_continuidad(entrada, detiene, tareas)
+    repuestos, motivos_materiales = _verificar_materiales(entrada, tareas)
+    if not completas:
+        repuestos = None
+    motivos_stock = _verificar_stock(entrada, repuestos)
+    costo = costo_repuestos(repuestos, entrada.catalogo) if repuestos is not None else None
+    motivos_costo = []
+    if costo is None:
+        motivos_costo.append(MotivoAprobacion(codigo="precio_no_verificado"))
+    elif costo >= _UMBRAL:
+        motivos_costo.append(MotivoAprobacion(codigo="costo_en_umbral_o_superior"))
+    ejecutor, motivos_ejecutor = _verificar_ejecutor(entrada, tareas, completas)
+    riesgo = entrada.riesgo.leer(entrada.instante, "inspeccion", "vision_validada")
+    motivos_riesgo = []
+    if riesgo and riesgo.resultado == "grave" and riesgo.equipo in (entrada.plan.equipo, entrada.identidad.equipo_observado):
+        motivos_riesgo.append(MotivoAprobacion(codigo="danio_estructural_grave"))
+    elif riesgo is None or riesgo.resultado != "descartado" or riesgo.equipo != entrada.plan.equipo:
+        motivos_riesgo.append(MotivoAprobacion(codigo="riesgo_estructural_no_verificado"))
+
+    reglas = (
+        _resultado("tareas", motivos_tareas, "tarea_no_estandar", "tarea_no_aplicable", "tarea_desconocida"),
+        _resultado("inyeccion", motivos_inyeccion, "reduce_inyeccion", "reserva_bomba_no_disponible",
+                   "duracion_intervencion_insuficiente", "reserva_bomba_cobertura_insuficiente"),
+        _resultado("stock", [*motivos_materiales, *motivos_stock], "sin_stock_yacimiento", "reserva_no_disponible",
+                   "material_no_aplicable"),
+        _resultado("costo", motivos_costo, "costo_en_umbral_o_superior"),
+        _resultado("ejecutor", motivos_ejecutor, "ejecutor_no_propio", "ejecutor_incompatible"),
+    )
+    motivos = (
+        *motivos_tareas, *motivos_inyeccion, *motivos_materiales, *motivos_stock, *motivos_costo,
+        *motivos_ejecutor, *motivos_riesgo,
+    )
+    plan = None
+    if detiene is not None and reduce is not None and ejecutor is not None and repuestos is not None:
+        plan = PlanPublicable(
+            equipo=entrada.plan.equipo, tareas=entrada.plan.tareas, detiene_equipo=detiene,
+            reduce_inyeccion=reduce, ejecutor=ejecutor, repuestos=repuestos, citas=entrada.plan.citas,
+        )
+    fuentes = tuple(dict.fromkeys(
+        o.fuente for o in (
+            entrada.continuidad, entrada.ejecutor, entrada.riesgo, entrada.plan.tarea_manual, entrada.plan.aplicabilidad,
+            *(r.repuestos for r in entrada.plan.requisitos_materiales),
+            *(i.saldo for i in entrada.inventario),
+        ) if o.fuente is not None
+    ))
+    estado = EstadoOrden.aprobada if plan and not motivos else EstadoOrden.pendiente
+    return DecisionAutomatica(
+        identidad=entrada.identidad, instante=entrada.instante, estado_propuesto=estado, reglas=reglas,
+        motivos=motivos, costo_repuestos_usd=costo, plan_publicable=plan, tareas_verificadas=tuple(tareas),
+        referencia_catalogo=entrada.catalogo.revision, fuentes=fuentes,
+    )

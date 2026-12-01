@@ -1,0 +1,276 @@
+"""Transiciones puras con evidencias aportadas por los servicios autorizados."""
+
+from datetime import datetime, timezone
+from types import MappingProxyType
+from typing import Annotated, Literal
+
+from planta_contrato import EstadoOrden
+from pydantic import AwareDatetime, Field, model_validator
+
+from sistema.ordenes.modelos import (
+    ContratoOrden,
+    Fuente,
+    IdentidadOrden,
+    Identificador,
+    ImporteUSD,
+    Origen,
+    PlanPublicable,
+    Revision,
+    TextoNoVacio,
+)
+from sistema.ordenes.reglas_aprobacion import DecisionAutomatica, EvaluacionAprobacion, evaluar_aprobacion
+
+
+Rol = Literal["sistema", "planificador", "supervisor", "inspector"]
+Accion = Literal[
+    "enviar_revision", "aprobar_automaticamente", "aprobar", "rechazar", "registrar_ejecucion",
+    "cerrar", "observar", "conciliar_aclaracion", "certificar",
+]
+_TRANSICIONES = MappingProxyType({
+    "enviar_revision": (EstadoOrden.borrador, EstadoOrden.pendiente, "sistema"),
+    "aprobar_automaticamente": (EstadoOrden.borrador, EstadoOrden.aprobada, "sistema"),
+    "aprobar": (EstadoOrden.pendiente, EstadoOrden.aprobada, "planificador"),
+    "rechazar": (EstadoOrden.pendiente, EstadoOrden.rechazada, "planificador"),
+    "registrar_ejecucion": (EstadoOrden.aprobada, EstadoOrden.ejecutada, "sistema"),
+    "cerrar": (EstadoOrden.ejecutada, EstadoOrden.cerrada, "supervisor"),
+    "observar": (EstadoOrden.ejecutada, EstadoOrden.observada, "inspector"),
+    "conciliar_aclaracion": (EstadoOrden.observada, EstadoOrden.ejecutada, "sistema"),
+    "certificar": (EstadoOrden.ejecutada, EstadoOrden.certificada, "inspector"),
+})
+
+
+class TransicionInvalida(ValueError):
+    """El comando no satisface la autoridad o una guarda de negocio."""
+
+
+class Autoridad(ContratoOrden):
+    """Contexto entregado por un autenticador o un componente interno de confianza."""
+
+    actor_id: Identificador
+    rol: Rol
+    acreditacion: Fuente
+
+    def vigente(self, instante: datetime) -> bool:
+        return self.acreditacion.origen == "identidad" and self.acreditacion.vigente(instante)
+
+
+class ComandoTransicion(ContratoOrden):
+    id: Identificador
+    orden_id: Identificador
+    revision_esperada: Revision
+    ts: AwareDatetime
+    accion: Accion
+    motivo: TextoNoVacio | None = None
+
+
+class LiberacionEjecucion(ContratoOrden):
+    """Confirmación del servicio que podrá comprometer los recursos de la revisión."""
+
+    identidad: IdentidadOrden
+    plan: PlanPublicable
+    fuente: Fuente
+
+
+class CierreVerificado(ContratoOrden):
+    identidad: IdentidadOrden
+    nota_id: Identificador
+    diferencias_pendientes: bool
+    fuente: Fuente
+
+
+class HabilitaVerificada(ContratoOrden):
+    identidad: IdentidadOrden
+    nota_id: Identificador
+    numero: Annotated[str, Field(pattern=r"^HAB-[0-9]{4}-[0-9]{4}$")]
+    monto_usd: ImporteUSD
+    fuente: Fuente
+
+
+class RegistroTransicion(ContratoOrden):
+    origen: EstadoOrden
+    destino: EstadoOrden
+    comando: ComandoTransicion
+    autoridad: Autoridad
+
+
+class OrdenTrabajo(ContratoOrden):
+    identidad: IdentidadOrden
+    ts: AwareDatetime
+    estado: EstadoOrden = EstadoOrden.borrador
+    plan: PlanPublicable | None = None
+    evaluacion: DecisionAutomatica | None = None
+    historial: tuple[RegistroTransicion, ...] = ()
+    liberacion: LiberacionEjecucion | None = None
+    cierre: CierreVerificado | None = None
+    habilita: HabilitaVerificada | None = None
+
+    @property
+    def ultima_transicion(self) -> RegistroTransicion | None:
+        return self.historial[-1] if self.historial else None
+
+    @property
+    def motivo(self) -> str | None:
+        if self.estado == EstadoOrden.pendiente and self.evaluacion:
+            return self.evaluacion.motivo
+        if self.estado in (EstadoOrden.rechazada, EstadoOrden.observada) and self.ultima_transicion:
+            return self.ultima_transicion.comando.motivo
+        return None
+
+    @model_validator(mode="after")
+    def historial_coherente(self):
+        estado, ts = EstadoOrden.borrador, None
+        revision = self.identidad.revision - len(self.historial)
+        ids = set()
+        for registro in self.historial:
+            cmd = registro.comando
+            instante = cmd.ts.astimezone(timezone.utc)
+            if (
+                revision < 0 or registro.origen != estado or cmd.id in ids or cmd.orden_id != self.identidad.id
+                or cmd.revision_esperada != revision or ts is not None and instante < ts
+                or (registro.origen, registro.destino, registro.autoridad.rol) != _TRANSICIONES[cmd.accion]
+                or not registro.autoridad.vigente(cmd.ts)
+            ):
+                raise ValueError("Historial de orden incoherente")
+            ids.add(cmd.id)
+            estado, ts = registro.destino, instante
+            revision += 1
+        if estado != self.estado or (ts is not None and ts != self.ts.astimezone(timezone.utc)):
+            raise ValueError("Estado o fecha sin transición registrada")
+        self._validar_evidencias()
+        return self
+
+    def _validar_evidencias(self):
+        if self.historial:
+            inicial = self.historial[0]
+            identidad = self.identidad.model_copy(update={"revision": inicial.comando.revision_esperada})
+            if (
+                self.evaluacion is None or self.plan is None or self.evaluacion.identidad != identidad
+                or self.evaluacion.instante.astimezone(timezone.utc) != inicial.comando.ts.astimezone(timezone.utc)
+                or self.evaluacion.estado_propuesto != inicial.destino
+                or self.evaluacion.plan_publicable != self.plan
+            ):
+                raise ValueError("La decisión inicial requiere una evaluación de la misma orden y revisión")
+        elif self.evaluacion:
+            if (
+                self.evaluacion.identidad != self.identidad
+                or self.evaluacion.instante.astimezone(timezone.utc) != self.ts.astimezone(timezone.utc)
+                or self.evaluacion.plan_publicable != self.plan
+            ):
+                raise ValueError("El borrador requiere evaluación de su propio plan y revisión")
+        elif self.plan is not None:
+            raise ValueError("El borrador necesita una evaluación para presentar un plan publicable")
+
+        aprobacion = next((r for r in self.historial if r.destino == EstadoOrden.aprobada), None)
+        if not self._respalda(aprobacion, self.liberacion, "liberacion") or (
+            self.liberacion and self.liberacion.plan != self.plan
+        ):
+            raise ValueError("Liberación ausente o incompatible con la aprobación")
+        if (
+            aprobacion and aprobacion.comando.accion == "aprobar"
+            and any(m.codigo == "danio_estructural_grave" for m in self.evaluacion.motivos)
+            and not aprobacion.comando.motivo
+        ):
+            raise ValueError("La autorización ante daño estructural grave requiere motivo")
+        if any(r.destino in (EstadoOrden.observada, EstadoOrden.certificada) for r in self.historial):
+            if self.plan.ejecutor.tipo != "contratista":
+                raise ValueError("La revisión de inspector requiere trabajo de contratista")
+        if self.estado == EstadoOrden.cerrada and self.plan.ejecutor.tipo != "propio":
+            raise ValueError("El cierre de supervisor requiere trabajo propio")
+        ultima_ejecucion = next((r for r in reversed(self.historial) if r.destino == EstadoOrden.ejecutada), None)
+        if not self._respalda(ultima_ejecucion, self.cierre, "ejecucion"):
+            raise ValueError("El cierre no respalda la orden ejecutada")
+        certificacion = self.ultima_transicion if self.estado == EstadoOrden.certificada else None
+        if not self._respalda(certificacion, self.habilita, "certificacion") or (
+            self.habilita and (self.cierre.diferencias_pendientes or self.habilita.nota_id != self.cierre.nota_id)
+        ):
+            raise ValueError("La certificación requiere habilita y cierre conciliado de la misma orden")
+        if self.estado in (EstadoOrden.pendiente, EstadoOrden.rechazada, EstadoOrden.observada) and not self.motivo:
+            raise ValueError("El estado requiere un motivo")
+
+    def _respalda(self, registro, evidencia, origen: Origen) -> bool:
+        if registro is None:
+            return evidencia is None
+        cmd = registro.comando
+        identidad = self.identidad.model_copy(update={"revision": cmd.revision_esperada})
+        return (
+            evidencia is not None and evidencia.identidad == identidad
+            and evidencia.fuente.origen == origen and evidencia.fuente.vigente(cmd.ts)
+        )
+
+
+def _evaluar_transicion(orden, cmd, evaluacion, destino) -> DecisionAutomatica:
+    if (
+        not isinstance(evaluacion, EvaluacionAprobacion) or evaluacion.identidad != orden.identidad
+        or evaluacion.instante.astimezone(timezone.utc) != cmd.ts.astimezone(timezone.utc)
+    ):
+        raise TransicionInvalida("La decisión requiere una evaluación de esta revisión en el instante del comando")
+    decision = evaluar_aprobacion(evaluacion)
+    if not decision.publicable or decision.plan_publicable != orden.plan or decision.estado_propuesto != destino:
+        raise TransicionInvalida("La decisión evaluada no autoriza esta transición del borrador")
+    return decision
+
+
+def crear_borrador(entrada: EvaluacionAprobacion) -> OrdenTrabajo:
+    """Conservar la evaluación del candidato con su plan proyectable, si existe."""
+    decision = evaluar_aprobacion(entrada)
+    return OrdenTrabajo(
+        identidad=decision.identidad, ts=decision.instante, plan=decision.plan_publicable, evaluacion=decision,
+    )
+
+
+def aplicar_transicion(
+    orden: OrdenTrabajo, comando: ComandoTransicion, autoridad: Autoridad, *,
+    evaluacion: EvaluacionAprobacion | None = None, liberacion: LiberacionEjecucion | None = None,
+    cierre: CierreVerificado | None = None, habilita: HabilitaVerificada | None = None,
+) -> OrdenTrabajo:
+    """Validar un comando y devolver la siguiente revisión sin escribir ni publicar."""
+    if not isinstance(autoridad, Autoridad):
+        raise TransicionInvalida("Se requiere un contexto de autoridad acreditado")
+    if any(e is not None and not isinstance(e, tipo) for e, tipo in (
+        (liberacion, LiberacionEjecucion), (cierre, CierreVerificado), (habilita, HabilitaVerificada),
+    )):
+        raise TransicionInvalida("Las evidencias requieren un contrato del servicio responsable")
+    orden = OrdenTrabajo.model_validate(orden)
+    comando = ComandoTransicion.model_validate(comando)
+    autoridad = Autoridad.model_validate(autoridad)
+    accion = comando.accion
+    origen, destino, rol = _TRANSICIONES[accion]
+    if orden.estado != origen or autoridad.rol != rol or not autoridad.vigente(comando.ts):
+        raise TransicionInvalida("Estado de origen o autoridad inválidos")
+    if (comando.orden_id, comando.revision_esperada) != (orden.identidad.id, orden.identidad.revision):
+        raise TransicionInvalida("El comando corresponde a otra orden o revisión")
+    if comando.ts.astimezone(timezone.utc) < orden.ts.astimezone(timezone.utc) or any(
+        r.comando.id == comando.id for r in orden.historial
+    ):
+        raise TransicionInvalida("Instante anterior o comando ya aplicado")
+    if orden.plan is None:
+        raise TransicionInvalida("La orden todavía carece de un plan publicable")
+
+    decision = orden.evaluacion
+    if origen == EstadoOrden.borrador:
+        decision = _evaluar_transicion(orden, comando, evaluacion, destino)
+    requiere_motivo = accion in ("rechazar", "observar") or (
+        accion == "aprobar" and any(m.codigo == "danio_estructural_grave" for m in decision.motivos)
+    )
+    if requiere_motivo and comando.motivo is None:
+        raise TransicionInvalida("La decisión requiere un motivo explícito")
+    if accion == "cerrar" and orden.plan.ejecutor.tipo != "propio":
+        raise TransicionInvalida("El supervisor cierra únicamente trabajos de personal propio")
+    if accion in ("observar", "certificar") and orden.plan.ejecutor.tipo != "contratista":
+        raise TransicionInvalida("El inspector decide únicamente sobre trabajos de contratista")
+    if accion == "conciliar_aclaracion" and cierre and orden.cierre and (
+        cierre.nota_id, cierre.fuente.referencia, cierre.fuente.revision
+    ) == (orden.cierre.nota_id, orden.cierre.fuente.referencia, orden.cierre.fuente.revision):
+        raise TransicionInvalida("La observación requiere nueva evidencia de cierre")
+
+    registro = RegistroTransicion(origen=origen, destino=destino, comando=comando, autoridad=autoridad)
+    try:
+        return OrdenTrabajo(
+            identidad=orden.identidad.model_copy(update={"revision": orden.identidad.revision + 1}),
+            ts=comando.ts, estado=destino, plan=orden.plan, evaluacion=decision, historial=(*orden.historial, registro),
+            liberacion=liberacion if destino == EstadoOrden.aprobada else orden.liberacion,
+            cierre=cierre if destino == EstadoOrden.ejecutada else orden.cierre,
+            habilita=habilita if destino == EstadoOrden.certificada else None,
+        )
+    except ValueError as error:
+        raise TransicionInvalida("Falta evidencia válida para aplicar la transición") from error

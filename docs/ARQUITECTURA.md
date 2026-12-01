@@ -92,6 +92,12 @@ El ensamblador recibe datos tipados ya obtenidos, selecciona fuentes y turnos po
 
 `WorkerPartes` ejecuta una `RunnableSequence` por turno con extracción o interpretación, Context Builder y validación estructurada. La cadena produce un plan y el worker entrega la persistencia al almacén existente. SQLite registra la reserva del turno, el consumo y el estado, junto con mensaje y outbox cuando corresponde. El circuito de seguridad conserva sus propios workers y el catálogo del parte tiene una caché independiente. [Mini spec y evidencia](SPEC_AGENT_RUNTIME.md)
 
+## Dominio de órdenes en el Issue #47
+
+El paquete [sistema.ordenes](../src/sistema/ordenes/) reúne propuestas sin autoridad, hechos tipados con procedencia, evaluación determinista, transiciones y proyección oficial. Usa el mismo catálogo empaquetado que las tools y lee directamente los numerales de precio y cantidad como decimales. El saldo y los compromisos llegan en un snapshot operativo separado. Una evaluación favorable informa una intención. La transición a Aprobada exige una liberación acreditada por el servicio responsable para esa revisión y ese plan.
+
+Este dominio aún funciona de forma aislada. E2-03 integrará autoridad de los datos, reservas, concurrencia, persistencia y outbox. E2-04 conectará los escalados. El adaptador genera `OrdenSistema` con los modelos del paquete oficial. [Reglas y contratos](SPEC_APROBACION_ORDENES.md) · [Workflow](SPEC_WORKFLOW_ORDENES.md)
+
 ## Validación de cambios
 
 GitHub Actions ejecuta la suite habitual con dobles y con el corpus oficial verificado. Comprueba procedencia del contrato, analiza el código y las dependencias, examina el historial en busca de secretos y resuelve Compose con la plantilla de entorno. Los ensayos con servicios, modelos e infraestructura de la planta conservan sus entornos de ejecución dedicados. [Pipeline de CI](DEVSECOPS.md)

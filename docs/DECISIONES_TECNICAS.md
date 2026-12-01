@@ -112,3 +112,10 @@ Este registro conserva el motivo y el estado de cada decisión. El seguimiento d
 - **Estado** · Adoptada y verificada en Linux en el Issue #43.
 - **Justificación** · La imagen del agente debe ejecutar las dependencias auditadas. El Dockerfile copia las constraints de runtime y las aplica a pip. Las herramientas de prueba y auditoría se ejecutan fuera de la imagen operativa.
 - **Alcance** · El inventario de Linux y la procedencia del contrato se cotejan con la imagen evaluada. La etiqueta de la imagen base y los repositorios del sistema siguen teniendo sus propios ciclos de actualización. [Evidencia de imagen y dependencias](EVALUACION_FINAL_ENTREGA1.md#imagen-y-entorno)
+
+## DT-18 · Evaluar la aprobación y acreditar la liberación por revisión
+
+- **Estado** · Dominio puro implementado localmente en el [Issue #47](https://github.com/eduardoTrigo/eduardo-trigo/issues/47).
+- **Decisión** · Las propuestas agénticas tienen su propio contrato sin campos de autoridad. El dominio recibe hechos con procedencia y vigencia de adaptadores confiables. Evalúa las reglas con `Decimal`, conserva los motivos en orden y exige un servicio de liberación separado antes de aceptar una transición que habilite la ejecución.
+- **Catálogo** · Se reutiliza la referencia empaquetada y su esquema. El dominio toma los numerales de origen para precios y cantidades y reserva el inventario operativo a un contrato con compromisos. La aplicabilidad explícita vincula equipo y tarea. Las tareas que carecen de alcance oficial requieren el respaldo técnico del plan.
+- **Límite** · Pydantic comprueba estructura e invariantes. La identidad y la procedencia deberán acreditarse en los adaptadores que construyan los hechos. El historial detecta reuso dentro del agregado. E2-03 debe proveer la reserva transaccional, la revisión esperada, la recuperación del resultado de comando y el outbox. [Especificación y evidencia](SPEC_APROBACION_ORDENES.md#implementación-del-issue-47)
