@@ -2,6 +2,7 @@
 
 import json
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
@@ -146,7 +147,7 @@ class EnriquecedorB1:
             except ValueError as error:
                 foto.update(estado="invalida", motivo=str(error))
             else:
-                foto.update(estado="recuperada", mime=mime, bytes=len(contenido))
+                foto.update(estado="recuperada", mime=mime, bytes=len(contenido), sha256=sha256(contenido).hexdigest())
                 foto.pop("motivo", None)
                 archivos.append((foto["ruta"], mime, contenido))
         return archivos, reintentar

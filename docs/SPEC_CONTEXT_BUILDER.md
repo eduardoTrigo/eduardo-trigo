@@ -2,6 +2,18 @@
 
 El Anexo de Entrega 1, página 4, pide diseñar el Context Builder y sitúa el análisis completo en Entrega 2. El Issue #27 implementa un ensamblador determinista para futuros consumidores. Su entrada contiene lecturas ya obtenidas. El ejemplo de integración obtiene datos de forma explícita y el agente habitual sigue usando sus propios circuitos. [Issue #27](https://github.com/eduardoTrigo/eduardo-trigo-Novit2026/issues/27)
 
+## Contexto de diagnóstico E2-05
+
+`SolicitudContextoDiagnostico` reutiliza el ensamblador determinista, los contratos de tools, la selección temporal y el presupuesto. `LecturasDiagnostico` obtiene datos de solo lectura y entrega un `ContextoCaso` al workflow. El bloque de instrucciones procede del código. Los escalados, observaciones, antecedentes y extractos son datos serializados.
+
+El adaptador usa las referencias exactas del inbox y comprueba su incidente, ID, revisión e identidad original. Agrupa revisiones de un mismo evento y señala discordancias, faltantes y recortes. El corte de planta es el mayor timestamp original incluido en el incidente. Una revisión tardía del mismo evento conserva el corte. La reconstrucción con un corte explícito excluye eventos y muestras posteriores. Las fechas de obtención registran el reloj técnico por separado.
+
+Por incidente consulta el TAG observado y hasta un equipo aguas arriba cuando haya indicios de baja succión. MBP-4 §2.1 acredita la relación topológica entre bombas, filtros y tanque. La raíz candidata sigue siendo una hipótesis. El adaptador puede reutilizar tendencias B1 o consultar hasta dos series adicionales de diez minutos y doce muestras por página. Consulta tres órdenes recientes por activo en una ventana de 180 días. Conserva páginas, extremos, nulos y cantidades recibidas. B1 aporta las marcas de huecos y calidad. Las unidades se mantienen en su origen. Las órdenes previas aportan antecedentes y el stock proviene del catálogo de referencia.
+
+El contexto conserva los identificadores de parte y notas, las referencias B1, la huella de revisión y las referencias de fotos. Una asociación por equipo y proximidad temporal requiere una referencia del mismo incidente para incorporarse. El enriquecimiento nuevo incorpora el hash de los archivos recibidos. Las fotos anteriores pueden carecer del hash.
+
+El presupuesto de entrada es de 4200 tokens aproximados, con 900 tokens reservados para salida y un límite de 20.000 bytes. Aplican topes de tools, citas y detalle B1. Los recortes conservan la identidad de los eventos y registran las omisiones. La integración reserva 80 ms del paso de 3000 ms para ensamblar. Usa hasta 450 ms por consulta HTTP y 850 ms por equipo para consultas documentales, acotados al plazo restante. El checkpoint mantiene su cota independiente. [Ensamblador](../src/sistema/context_builder.py) · [Lecturas](../src/sistema/contexto_diagnostico_lecturas.py) · [Pruebas](../tests/test_contexto_diagnostico.py)
+
 ## Contratos y orden
 
 `construir_contexto(EntradaContexto)` recibe nota, tarea, fecha de evaluación, alcance, resultados de fuentes, lecturas de memoria y presupuesto. `NotaContexto.desde_recorrida` conserva el ID, el timestamp original con offset y el texto del turno. Los modelos son estrictos y rechazan campos extra. La entrada reutiliza resultados del catálogo, resultados RAG y, para las filas conversacionales, `FilaParte` del contrato. [Contratos Python](../src/sistema/context_builder_models.py) · [Validación estricta de Pydantic](https://docs.pydantic.dev/latest/concepts/strict_mode/)

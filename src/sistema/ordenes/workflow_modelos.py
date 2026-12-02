@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Annotated, Literal, Protocol
 
 from pydantic import AwareDatetime, Field, model_validator
 
+from sistema.context_builder_models import EntradaCasoDiagnostico, ResultadoContexto
 from sistema.ordenes.estados import Autoridad
 from sistema.ordenes.modelos import ContratoOrden, IdentidadOrden, Identificador, PropuestaOrden, Revision
 from sistema.ordenes.reglas_aprobacion import EvaluacionAprobacion
@@ -44,12 +45,21 @@ class Hallazgo(ContratoOrden):
 class ContextoCaso(ContratoOrden):
     referencias: Annotated[tuple[ReferenciaEvidencia, ...], Field(max_length=MAX_EVIDENCIAS)]
     hallazgos: Annotated[tuple[Hallazgo, ...], Field(max_length=30)] = ()
+    diagnostico: ResultadoContexto | None = Field(default=None, exclude_if=lambda valor: valor is None)
 
     @model_validator(mode="after")
     def hallazgos_con_referencia(self):
         referencias = set(self.referencias)
         if any(h.referencia not in referencias for h in self.hallazgos):
             raise ValueError("Un hallazgo debe remitir a una evidencia del contexto")
+        if self.diagnostico:
+            entrada = self.diagnostico.contexto.entrada_actual
+            if not isinstance(entrada, EntradaCasoDiagnostico) or self.hallazgos:
+                raise ValueError("El contexto de diagnóstico requiere su entrada B1 y carece de hallazgos acreditados")
+            presentes = {ReferenciaEvidencia(evento_id=e.evento_id, revision=r)
+                         for e in entrada.caso.evidencias for r in e.revisiones}
+            if referencias != presentes:
+                raise ValueError("Las referencias de diagnóstico deben coincidir con la evidencia del contexto")
         return self
 
 

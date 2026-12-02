@@ -6,6 +6,10 @@ import re
 import unicodedata
 from collections.abc import Iterator
 from contextlib import contextmanager
+from copy import copy
+from datetime import date
+from hashlib import sha256
+from time import monotonic
 from typing import Annotated, Literal, Protocol
 
 import psycopg
@@ -82,7 +86,7 @@ class ResultadoManual(Estricto):
     tipo_documento: TipoDocumento
     seccion: str | None
     titulo: str
-    cita: str
+    cita: Annotated[str, Field(min_length=1, max_length=160)]
     pagina: int | None
     texto: Annotated[str, Field(max_length=MAX_TEXTO)]
     texto_truncado: bool
@@ -92,12 +96,26 @@ class ResultadoManual(Estricto):
     puntaje: FiniteFloat
     posicion: Annotated[int, Field(ge=1, le=MAX_RESULTADOS)]
 
+    def huella_contenido(self) -> str:
+        return sha256(self.model_dump_json(exclude={"posicion", "puntaje"}).encode()).hexdigest()
+
 
 class ResultadoManuales(Estricto):
     modo: ModoRecuperacion
     corpus: Sha256
     resultados: Annotated[list[ResultadoManual], Field(max_length=MAX_RESULTADOS)]
     motivo_fallback: MotivoFallback | None = None
+
+
+class ResolucionCita(Estricto):
+    cita: Annotated[str, Field(min_length=1, max_length=160)]
+    corpus: Sha256
+    equipo: Codigo
+    estado: Literal[
+        "verificada", "inexistente", "inconsistente", "obsoleta", "no_aplicable", "indeterminada", "fuera_del_corte",
+    ]
+    sha_texto: Sha256 | None = None
+    huella_contenido: Sha256 | None = None
 
 
 class BuscadorDocumental(Protocol):
@@ -117,6 +135,20 @@ _FILAS = """
     (c.metadatos->>'vigente')::boolean, d.metadatos->>'revision', c.metadatos->'aplicabilidad'
 """
 
+_CITAS_PERSISTIDAS = f"""
+SELECT {_FILAS}, 0::double precision, c.sha_texto,
+       c.sha_texto = encode(sha256(convert_to(c.texto, 'UTF8')), 'hex'),
+       (d.metadatos->>'vigente')::boolean,
+       (d.metadatos->>'vigente_desde')::date,
+       (c.metadatos->'equipos' ? %(equipo)s
+         OR c.metadatos#>>'{{orden,equipo}}' = %(equipo)s
+         OR (d.metadatos->>'tipo' IN ('manual_operadora', 'contrato')
+             AND jsonb_array_length(d.metadatos->'equipos') = 0))
+FROM rag.chunk c
+JOIN rag.documento d ON (d.corpus_id, d.id) = (c.corpus_id, c.documento_id)
+WHERE c.corpus_id = %(corpus)s AND c.id = ANY(%(citas)s)
+"""  # nosec B608
+
 _FILTROS_OPERATIVOS = """
     AND c.metadatos#>>'{aplicabilidad,estado}' <> 'no_aplicable'
     AND (%(aplicabilidad)s::text IS NULL OR c.metadatos#>>'{aplicabilidad,estado}' = %(aplicabilidad)s)
@@ -128,6 +160,7 @@ _FILTROS_OPERATIVOS = """
     AND (%(documento)s::text IS NULL OR c.documento_id = %(documento)s)
     AND (%(fabricante)s::text IS NULL OR lower(d.metadatos->>'fabricante') = lower(%(fabricante)s))
     AND (%(modelo)s::text IS NULL OR c.metadatos->'modelos' ? %(modelo)s)
+    AND (%(fecha_corte)s::date IS NULL OR (d.metadatos->>'vigente_desde')::date <= %(fecha_corte)s)
     AND (%(equipo)s::text IS NULL OR c.metadatos->'equipos' ? %(equipo)s
          OR c.metadatos#>>'{orden,equipo}' = %(equipo)s
          OR (d.metadatos->>'tipo' IN ('manual_operadora', 'contrato')
@@ -231,18 +264,25 @@ def _parametros(consulta: ConsultaManuales, corpus: str, n: int) -> dict:
         "texto": f"{texto} {sin_tildes} {expansion}", "codigos": codigos,
         "citas": sorted(citas), "codigos_min": [c.lower() for c in codigos],
         "patrones": [f"(?<![[:alnum:]_-]){c.lower()}(?![[:alnum:]_-])" for c in codigos],
-        "candidatos": MAX_CANDIDATOS, "top_k": consulta.top_k, "max_texto": MAX_TEXTO,
+        "candidatos": MAX_CANDIDATOS, "top_k": consulta.top_k, "max_texto": MAX_TEXTO, "fecha_corte": None,
     }
 
 
 class RecuperadorPostgres:
-    def __init__(self, config: ConfiguracionPostgres, corpus: str, *, proveedor: ProveedorEmbedding | None = None):
+    def __init__(self, config: ConfiguracionPostgres, corpus: str, *, proveedor: ProveedorEmbedding | None = None,
+                 plazo: float | None = None, revision: str | None = None, cantidad_chunks: int | None = None,
+                 fecha_corte: date | None = None):
         if not _CORPUS_ID.fullmatch(corpus):
             raise ErrorTool("configuracion_invalida", "Se requiere un SHA-256 explícito para el corpus RAG")
         self._config = config
         self.corpus = corpus
         self._proveedor = proveedor
         self._modelo = proveedor.modelo.model_copy(deep=True) if proveedor is not None else None
+        self._plazo = plazo
+        self._revision = revision
+        self._cantidad_chunks = cantidad_chunks
+        self._fecha_corte = fecha_corte
+        self._db_en_lote = None
 
     @classmethod
     def desde_entorno(cls) -> "RecuperadorPostgres":
@@ -257,9 +297,97 @@ class RecuperadorPostgres:
 
     @contextmanager
     def _lectura(self) -> Iterator[psycopg.Connection]:
-        with conectar_postgres(self._config, timeout_sentencia_ms=TIMEOUT_SQL_MS) as db:
-            db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            yield db
+        if self._db_en_lote is not None:
+            yield self._db_en_lote
+            return
+        timeout = self._restante()
+        opciones = {} if self._plazo is None else {"plazo": self._plazo}
+        try:
+            with conectar_postgres(self._config, timeout_sentencia_ms=timeout, **opciones) as db:
+                self._restante()
+                db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                yield db
+        except TimeoutError:
+            raise ErrorTool("tiempo_agotado", "Plazo de conexión PostgreSQL agotado") from None
+
+    @contextmanager
+    def lote_lectura(self) -> Iterator["RecuperadorPostgres"]:
+        """Comparte una instantánea de solo lectura entre búsquedas y la resolución de citas."""
+        try:
+            with self._lectura() as db:
+                buscador = copy(self)
+                buscador._db_en_lote = db
+                try:
+                    yield buscador
+                finally:
+                    buscador._db_en_lote = None
+        except (psycopg.Error, ErrorConexionPostgres) as error:
+            raise _error_postgres(error) from None
+
+    def _restante(self) -> int:
+        restante = TIMEOUT_SQL_MS if self._plazo is None else int((self._plazo - monotonic()) * 1000)
+        if restante < 1:
+            raise ErrorTool("tiempo_agotado", "Plazo documental agotado")
+        return min(TIMEOUT_SQL_MS, restante)
+
+    def _acotar_sql(self, db) -> None:
+        if self._plazo is not None:
+            db.execute("SELECT set_config('statement_timeout', %s, true)", (str(self._restante()),))
+
+    def _comprobar_corpus(self, db) -> int:
+        self._acotar_sql(db)
+        if self._revision is None:
+            fila = db.execute("SELECT chunks FROM rag.corpus WHERE id = %s", (self.corpus,)).fetchone()
+        else:
+            fila = db.execute("""
+                SELECT chunks FROM rag.corpus r
+                WHERE r.id = %s AND r.manifiesto->>'sha_simulador' = %s AND r.chunks = %s
+                  AND r.chunks = (SELECT count(*) FROM rag.chunk WHERE corpus_id = r.id)
+            """, (self.corpus, self._revision, self._cantidad_chunks)).fetchone()
+        if fila is None:
+            raise ErrorTool("corpus_no_disponible", "El corpus indicado no está disponible con la identidad solicitada")
+        return fila[0]
+
+    def resolver_citas(self, lote: ResultadoManuales, equipo: str) -> tuple[ResolucionCita, ...]:
+        """Comprueba integridad y elegibilidad documental. El puntaje no acredita una conclusión."""
+        if lote.corpus != self.corpus:
+            raise ErrorTool("corpus_incorrecto", "Las citas pertenecen a otro corpus")
+        try:
+            with self._lectura() as db:
+                self._comprobar_corpus(db)
+                self._acotar_sql(db)
+                filas = db.execute(_CITAS_PERSISTIDAS, {
+                    "corpus": self.corpus, "equipo": equipo, "max_texto": MAX_TEXTO,
+                    "citas": [r.cita for r in lote.resultados],
+                }).fetchall()
+        except (psycopg.Error, ErrorConexionPostgres) as error:
+            raise _error_postgres(error) from None
+        self._restante()
+        por_cita = {fila[5]: fila for fila in filas}
+        return tuple(self._resolver(r, por_cita.get(r.cita), equipo) for r in lote.resultados)
+
+    def _resolver(self, resultado, fila, equipo):
+        estado, sha, huella = "inexistente", None, None
+        if fila is not None:
+            *datos, sha_persistido, integra, vigente, desde, coincide = fila
+            original = _resultado(datos, resultado.posicion)
+            if not integra or original.huella_contenido() != resultado.huella_contenido():
+                estado = "inconsistente"
+            else:
+                sha, huella = sha_persistido, original.huella_contenido()
+                if vigente is False or original.vigente is False:
+                    estado = "obsoleta"
+                elif not coincide or original.aplicabilidad.estado == "no_aplicable":
+                    estado = "no_aplicable"
+                elif self._fecha_corte is not None and desde is not None and desde > self._fecha_corte:
+                    estado = "fuera_del_corte"
+                elif (original.vigente is not True or original.aplicabilidad.estado != "confirmada"
+                      or self._fecha_corte is not None and desde is None):
+                    estado = "indeterminada"
+                else:
+                    estado = "verificada"
+        return ResolucionCita(cita=resultado.cita, corpus=self.corpus, equipo=equipo, estado=estado,
+                              sha_texto=sha, huella_contenido=huella)
 
     def buscar(self, consulta: ConsultaManuales) -> ResultadoManuales:
         if consulta.modo == "textual":
@@ -280,17 +408,17 @@ class RecuperadorPostgres:
         for intento in range(2):
             try:
                 with self._lectura() as db:
-                    fila = db.execute("SELECT chunks FROM rag.corpus WHERE id = %s", (self.corpus,)).fetchone()
-                    if fila is None:
-                        raise ErrorTool("corpus_no_disponible", "El corpus indicado no está ingresado en PostgreSQL")
-                    parametros = _parametros(consulta, self.corpus, fila[0])
+                    parametros = _parametros(consulta, self.corpus, self._comprobar_corpus(db))
+                    parametros["fecha_corte"] = self._fecha_corte
                     if base:
                         parametros["texto"] = consulta.consulta
+                    self._acotar_sql(db)
                     filas = db.execute(_FTS_BASE if base else _FTS_OPERATIVA, parametros).fetchall()
+                self._restante()
                 resultados = [_resultado(fila, pos) for pos, fila in enumerate(filas, 1)]
                 return ResultadoManuales(modo="textual_postgresql", corpus=self.corpus, resultados=resultados)
             except (psycopg.errors.SerializationFailure, psycopg.errors.DeadlockDetected):
-                if intento == 1:
+                if intento == 1 or self._db_en_lote is not None:
                     raise ErrorTool("fuente_no_disponible", "PostgreSQL no pudo completar la lectura") from None
             except (psycopg.Error, ErrorConexionPostgres) as error:
                 raise _error_postgres(error) from None

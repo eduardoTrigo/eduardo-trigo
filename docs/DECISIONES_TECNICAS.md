@@ -130,3 +130,9 @@ Este registro conserva el motivo y el estado de cada decisión. El seguimiento d
 
 - **Decisión** · E2-04 usa una máquina de estados explícita con los checkpoints de DT-19. La versión instalada de LangGraph 1.2.24 puede compilar un grafo sin checkpointer. Para reanudar desde nuestro registro esa variante igual necesitaría despachar desde el cursor externo y controlar el commit de cada nodo. Usar su reanudación nativa requeriría adaptar la interfaz de saver a los checkpoints y reconciliar ambos modelos de estado. El cursor explícito implementa esos límites en una sola capa.
 - **Autoridad** · Los dobles aportan contexto, propuesta y revisión mediante contratos cerrados. La captura acreditada y el servicio transaccional controlan la ejecución. El workflow arranca solo mediante el modo de laboratorio del entrypoint real. [Workflow](SPEC_WORKFLOW_ORDENES.md#implementación-de-e2-04)
+
+## DT-21 · Reutilizar FTS y el Context Builder en diagnóstico
+
+- **Decisión** · E2-05 ensambla B1 y lecturas acotadas en el Context Builder existente y conserva el resultado en el checkpoint Psycopg. El corte se deriva de los eventos originales y la duración de las consultas usa un reloj monotónico compartido.
+- **Documento** · FTS usa el corpus fijado. La resolución comprueba texto y metadatos persistidos. Una cita de aplicabilidad indeterminada mantiene su incertidumbre. Los antecedentes y la topología aportan insumos para hipótesis.
+- **Evidencia** · El laboratorio usa PostgreSQL con el corpus oficial y fixtures HTTP reproducibles. FTS queda predeterminado. BGE-M3 continúa experimental y la inferencia y el reviewer semántico corresponden a E2-06. [Contexto](SPEC_CONTEXT_BUILDER.md#contexto-de-diagnóstico-e2-05) · [Evaluación](EVALUACION_RAG.md#evaluación-diagnóstica-e2-05)

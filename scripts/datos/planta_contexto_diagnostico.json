@@ -1,0 +1,40 @@
+{
+  "/api/planta": {
+    "equipos": [
+      {"tag":"B-101","tipo":"bomba","descripcion":"Bomba 1","nombres":[],"fabricante":"Trimax Industrial","modelo":"TX-350"},
+      {"tag":"B-102","tipo":"bomba","descripcion":"Bomba 2","nombres":[],"fabricante":"Trimax Industrial","modelo":"TX-350"},
+      {"tag":"B-103","tipo":"bomba","descripcion":"Bomba 3","nombres":[],"fabricante":"Trimax Industrial","modelo":"TX-350"},
+      {"tag":"F-201A","tipo":"filtro","descripcion":"Filtro primario","nombres":[],"fabricante":"Filtrapat","modelo":"FC-48"},
+      {"tag":"F-201B","tipo":"filtro","descripcion":"Filtro secundario","nombres":[],"fabricante":"Filtrapat","modelo":"FC-48"},
+      {"tag":"TK-301","tipo":"tanque","descripcion":"Tanque pulmón","nombres":[]}
+    ],
+    "sensores": [
+      {"tag":"B-101","variable":"vibracion","unidad":"mm/s"},
+      {"tag":"B-101","variable":"temperatura_aceite","unidad":"degC"},
+      {"tag":"B-102","variable":"vibracion","unidad":"mm/s"},
+      {"tag":"B-102","variable":"temperatura_aceite","unidad":"degC"},
+      {"tag":"B-102","variable":"caudal","unidad":"m3/d"},
+      {"tag":"B-103","variable":"presion_succion","unidad":"kg/cm2"},
+      {"tag":"B-103","variable":"vibracion","unidad":"mm/s"},
+      {"tag":"F-201A","variable":"presion_diferencial","unidad":"kg/cm2"},
+      {"tag":"F-201B","variable":"presion_diferencial","unidad":"kg/cm2"}
+    ]
+  },
+  "/api/historial-ordenes?equipo=B-101": [
+    {"id":"OT-LAB-01","equipo":"B-101","fecha":"2025-05-01T11:00:00-03:00","fecha_cierre":"2025-05-02T12:00:00-03:00","estado":"Cerrada","ejecutor":"propio","tareas":["T-B-ACO"],"origen":"archivo","descripcion":"Vibración en el acople","trabajo_realizado":"Alineación del acople anterior","repuestos":[{"codigo":"ACO-ELAST-90","cantidad":1}]}
+  ],
+  "/api/historial-ordenes?equipo=B-102": [],
+  "/api/historial-ordenes?equipo=B-103": [],
+  "/api/historial-ordenes?equipo=F-201A": [],
+  "/api/historial-ordenes?equipo=F-201B": [],
+  "/api/historial-ordenes?equipo=TK-301": [],
+  "/api/historian/B-101/vibracion": [{"ts":"2025-08-10T14:57:00Z","valor":7.3}],
+  "/api/historian/B-101/temperatura_aceite": [],
+  "/api/historian/B-102/vibracion": [],
+  "/api/historian/B-102/temperatura_aceite": [],
+  "/api/historian/B-102/caudal": [],
+  "/api/historian/B-103/presion_succion": [{"ts":"2025-08-10T14:56:00Z","valor":0.7},{"ts":"2025-08-10T14:59:00Z","valor":null}],
+  "/api/historian/B-103/vibracion": [],
+  "/api/historian/F-201A/presion_diferencial": [],
+  "/api/historian/F-201B/presion_diferencial": [{"ts":"2025-08-10T14:57:00Z","valor":2.1}]
+}

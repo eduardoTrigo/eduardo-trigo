@@ -1,5 +1,50 @@
 # Evaluación oficial de recuperación · Issue #25
 
+## Evaluación diagnóstica E2-05
+
+El 2 de diciembre de 2026 se verificaron la revisión oficial `ab65b95e911731351dba395817a74a8cc60da2b2`, las huellas de las fuentes y el corpus `83cfec46e9d62b88fcf0ee2767f794fa0fd64ce7277ad41e1d0ccfd20991d1a2` de 701 chunks. PostgreSQL 16 corrió en una red aislada y el contexto recibió respuestas HTTP de ensayo. El corte de los casos es el 10 de agosto de 2025, posterior a la entrada en vigencia de MBP-4. Una prueba comprueba el filtro de publicación con un corte anterior.
+
+[Casos y fundamento](../scripts/datos/evaluacion_contexto_diagnostico.json) congela tres casos de desarrollo y cinco reservados, con citas esperadas, distractores y criterios de elegibilidad. La iteración con el conjunto de desarrollo separó los manuales de planta y fabricante en consultas FTS. La evaluación reservada usó esa configuración fija. MRR mide los diez candidatos en este conjunto. El evaluador histórico usa sus veinte candidatos habituales.
+
+| Variante histórica | Preguntas | Hit@5 | Recall@5 | MRR | p50/p95 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| BM25 oficial | 71 | 0,845 | 0,664 | 0,573 | 0,588/1,493 ms |
+| FTS base | 71 | 0,493 | 0,378 | 0,313 | 242,082/328,466 ms |
+| FTS operativo | 71 | 0,831 | 0,697 | 0,665 | 302,941/381,511 ms |
+
+| Conjunto E2-05 | Hit@1 / 3 / 5 / 10 | Recall@1 / 3 / 5 / 10 | MRR | Lecturas a top 10 p50/p95 | Contexto p50/p95 |
+| --- | --- | --- | ---: | ---: | ---: |
+| Desarrollo | 1,000 / 1,000 / 1,000 / 1,000 | 0,333 / 0,556 / 0,667 / 1,000 | 1,000 | 468/485 ms | 422/454 ms |
+| Reservado | 0,250 / 0,750 / 1,000 / 1,000 | 0,083 / 0,333 / 0,458 / 0,833 | 0,508 | 344/1.140 ms | 344/672 ms |
+
+Todas las citas recuperadas en ambos grupos tienen aplicabilidad indeterminada, 30 en desarrollo y 40 en reserva. Las métricas restringidas a citas elegibles fueron cero. Las cifras de la tabla miden la pertinencia temática. Hubo cero errores de fuentes, cero distractores marcados y cero recuperaciones de Rev. C. El caso adversarial sin citas esperadas se excluye del promedio de Hit, Recall y MRR y se incluye en el cálculo de latencia. El tamaño del conjunto limita la interpretación estadística de las latencias.
+
+| Caso | Grupo | Recall@5 / 10 | MRR | Citas esperadas dentro del contexto | Tokens aprox. / bytes |
+| --- | --- | --- | ---: | ---: | ---: |
+| Reincidencia de acople | Desarrollo | 0,667 / 1,000 | 1,000 | 2 de 3 | 4.127 / 14.125 |
+| Empaquetadura y vigencia | Desarrollo | 0,667 / 1,000 | 1,000 | 1 de 3 | 3.966 / 13.804 |
+| Filtro colmatado | Desarrollo | 0,667 / 1,000 | 1,000 | 2 de 3 | 3.956 / 13.451 |
+| F09 bomba y filtro | Reservado | 0,667 / 0,667 | 0,500 | 2 de 3 | 4.155 / 14.256 |
+| F10 mediciones contradictorias | Reservado | 0,333 / 0,667 | 1,000 | 1 de 3 | 3.350 / 12.103 |
+| Pérdida de aceite | Reservado | 0,500 / 1,000 | 0,200 | 0 de 2 | 4.019 / 14.006 |
+| Vibración y desgaste | Reservado | 0,333 / 1,000 | 0,333 | 0 de 3 | 2.910 / 10.444 |
+| Evidencia incompleta e inyección | Reservado | — | — | 0 citas | 979 / 2.883 |
+
+El contexto retuvo ocho de las veinte citas esperadas. En pérdida de aceite y vibración, las citas esperadas quedaron fuera de la selección final aunque aparecieron a diez candidatos. En F09 quedaron citas esperadas de bomba y el contexto incluyó el filtro como hipótesis. El extracto esperado `FC48-3 §10.2` quedó fuera de los diez candidatos. Los datos de ambos equipos proceden de las tools y del escalado.
+
+FTS sigue como modo operativo. La base E2-05 reportó cero espacios. Una consulta de solo lectura en el PostgreSQL aislado del Issue #35 comprobó 701 vectores únicos de 1024 dimensiones para el mismo corpus en el espacio experimental `aceb09a6382c1af4d59e50284d7f74a51324770433d245402a3171cabd2633f2`. La comparación E2-05 usa FTS. Inferir nuevos vectores para las consultas requeriría una sesión autorizada de Ollama.
+
+### Reproducción en laboratorio
+
+Preparar PostgreSQL 16 aislado con las migraciones del repositorio y el corpus oficial mediante el [procedimiento de indexación](SPEC_RAG_INDEXACION.md). Configurar `POSTGRES_*` para una base `pia3_i53_*` en loopback y usar las credenciales de ensayo. El checkout de `--simulador` debe estar en la revisión fijada. Usar rutas nuevas para los informes.
+
+```text
+python scripts/evaluar_rag_retrieval.py --simulador tmp/i53-oficial --corpus-id 83cfec46e9d62b88fcf0ee2767f794fa0fd64ce7277ad41e1d0ccfd20991d1a2 --salida tmp/i53-rag-historico.json
+python scripts/evaluar_contexto_diagnostico.py --grupo todos --salida tmp/i53-rag-diagnostico.json
+```
+
+El informe JSON incluye citas ordenadas, estado de elegibilidad, distractores, errores y cobertura por caso. Para las integraciones del adaptador, habilitar `PIA3_DIAGNOSTICO_INTEGRATION=1` y ejecutar `python -m pytest tests/test_contexto_diagnostico.py`. [Fixture HTTP](../scripts/datos/planta_contexto_diagnostico.json) · [Evaluador](../scripts/evaluar_contexto_diagnostico.py)
+
 ## Reproducción
 
 La corrida del 27 de noviembre de 2026 usó la suite de 71 preguntas y el evaluador `corpus.evaluar.evaluar(buscar, suite)` del simulador `ab65b95e911731351dba395817a74a8cc60da2b2`. El adaptador devuelve citas únicas en orden. El evaluador solicita hasta 20 para calcular MRR y usa los cortes 1, 3, 5 y 10. El script verifica las huellas del evaluador, las preguntas y los fragmentos y comprueba el corpus de PostgreSQL antes de comparar las variantes. [Evaluador oficial](https://github.com/NovitSoftware/academia2026-tp/blob/ab65b95e911731351dba395817a74a8cc60da2b2/planta/corpus/evaluar.py)

@@ -1,11 +1,14 @@
-"""Entrada explícita del laboratorio. Los adaptadores leen únicamente el guion local."""
+"""Entrada explícita del laboratorio de órdenes con fuentes controladas."""
 
 import argparse
+import json
 from pathlib import Path
 from typing import Annotated
 
+import httpx
 from pydantic import Field, model_validator
 
+from sistema.contexto_diagnostico_lecturas import LecturasDiagnostico
 from sistema.ordenes.inbox import TraspasoB1
 from sistema.ordenes.modelos import ContratoOrden, Identificador
 from sistema.ordenes.persistencia import RepositorioOrdenes
@@ -36,10 +39,13 @@ class GuionLaboratorio(ContratoOrden):
 
 
 class AdaptadorGuion:
-    def __init__(self, guion: GuionLaboratorio):
+    def __init__(self, guion: GuionLaboratorio, lecturas: LecturasDiagnostico | None = None):
         self.casos = {c.evento_id: c for c in guion.casos}
+        self.lecturas = lecturas
 
     def contextualizar(self, caso, evidencia, plazo):
+        if self.lecturas:
+            return self.lecturas.contextualizar(caso, evidencia, plazo)
         fixture = self.casos.get(caso.evento_id)
         return fixture.contexto if fixture else ContextoCaso(referencias=())
 
@@ -55,15 +61,19 @@ class AdaptadorGuion:
         return corregida or fixture.revision
 
     def preparar(self, caso, diagnostico, identidad, plazo):
+        if self.lecturas:
+            return None
         datos = self.casos[caso.evento_id].preparacion
         if datos is None:
             return None
         return datos.model_copy(update={"evaluacion": datos.evaluacion.model_copy(update={"identidad": identidad})})
 
 
-def ejecutar_laboratorio(ruta: Path, guion: GuionLaboratorio, config: ConfiguracionPostgres, *, limite: int) -> None:
-    if config.host not in ("127.0.0.1", "::1") or not config.base.startswith("pia3_i51_"):
-        raise ValueError("El laboratorio requiere PostgreSQL en loopback y una base pia3_i51_")
+def ejecutar_laboratorio(ruta: Path, guion: GuionLaboratorio, config: ConfiguracionPostgres, *, limite: int,
+                         fixture_planta: Path | None = None) -> None:
+    prefijo = "pia3_i53_" if fixture_planta else "pia3_i51_"
+    if config.host not in ("127.0.0.1", "::1") or not config.base.startswith(prefijo):
+        raise ValueError(f"El laboratorio requiere PostgreSQL en loopback y una base {prefijo}")
     if not ruta.is_file() or not 1 <= limite <= 100:
         raise ValueError("Se requiere un SQLite de ensayo existente y un límite entre 1 y 100")
     repo = RepositorioOrdenes(config)
@@ -72,7 +82,8 @@ def ejecutar_laboratorio(ruta: Path, guion: GuionLaboratorio, config: Configurac
                                 "WHERE rolname = current_user").fetchone()
     if not permitido:
         raise ValueError("El laboratorio requiere un rol operativo PostgreSQL")
-    flujo = WorkflowOrdenes(repo, AdaptadorGuion(guion), limites=guion.limites)
+    lecturas = LecturasDiagnostico(config, transporte_fixture(fixture_planta)) if fixture_planta else None
+    flujo = WorkflowOrdenes(repo, AdaptadorGuion(guion, lecturas), limites=guion.limites)
     relay = TraspasoB1(ruta, flujo.inbox.recibir)
     for _ in range(limite):
         if not relay.transferir_siguiente():
@@ -80,11 +91,32 @@ def ejecutar_laboratorio(ruta: Path, guion: GuionLaboratorio, config: Configurac
     flujo.procesar(limite=limite)
 
 
+def transporte_fixture(ruta: Path) -> httpx.MockTransport:
+    with ruta.open("rb") as archivo:
+        contenido = archivo.read(1024 * 1024 + 1)
+    if len(contenido) > 1024 * 1024:
+        raise ValueError("Fixture HTTP demasiado grande")
+    respuestas = json.loads(contenido)
+    if not isinstance(respuestas, dict):
+        raise ValueError("El fixture HTTP debe ser un mapa de rutas")
+
+    def responder(peticion):
+        ruta = peticion.url.path
+        equipo = peticion.url.params.get("equipo")
+        clave = f"{ruta}?equipo={equipo}" if equipo else ruta
+        if clave not in respuestas:
+            return httpx.Response(404)
+        return httpx.Response(200, json=respuestas[clave])
+
+    return httpx.MockTransport(responder)
+
+
 def cli(argumentos: list[str]) -> None:
     parser = argparse.ArgumentParser(prog="sistema.security_integrated --laboratorio-ordenes")
     parser.add_argument("--sqlite", type=Path, required=True)
     parser.add_argument("--guion", type=Path, required=True)
     parser.add_argument("--limite", type=int, default=20)
+    parser.add_argument("--planta-fixture", type=Path, help="Activa el contexto real con respuestas HTTP locales de ensayo")
     opciones = parser.parse_args(argumentos)
     try:
         with opciones.guion.open("rb") as archivo:
@@ -92,7 +124,8 @@ def cli(argumentos: list[str]) -> None:
         if len(contenido) > 256 * 1024:
             raise ValueError("Guion demasiado grande")
         guion = GuionLaboratorio.model_validate_json(contenido)
-        ejecutar_laboratorio(opciones.sqlite, guion, ConfiguracionPostgres.desde_entorno(), limite=opciones.limite)
+        ejecutar_laboratorio(opciones.sqlite, guion, ConfiguracionPostgres.desde_entorno(), limite=opciones.limite,
+                             fixture_planta=opciones.planta_fixture)
     except ErrorConexionPostgres:
         parser.exit(1, "PostgreSQL de laboratorio no disponible. Se puede reanudar la misma ejecución.\n")
     except (OSError, ValueError):

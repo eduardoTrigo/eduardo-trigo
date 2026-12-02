@@ -175,6 +175,8 @@ class WorkflowOrdenes:
                                evento_ids=tuple(dict.fromkeys(r.evento_id for r in caso.referencias)),
                                equipo_observado=caso.observado)
             )
+            if estado.contexto and estado.contexto.diagnostico is not None:
+                return self._despues_acreditar, (identidad, None)
             datos = self._leer(estado, plazo, lambda: self.adaptadores.preparar(caso, estado.diagnostico, identidad, plazo))
             return self._despues_acreditar, (identidad, Preparacion.model_validate(datos) if datos is not None else None)
         if nodo == "borrador":
@@ -194,8 +196,15 @@ class WorkflowOrdenes:
         return self.lecturas.invocar(operacion, control)
 
     def _despues_contexto(self, previo, estado, contexto):
-        if not set(contexto.referencias) <= set(estado.caso.referencias):
+        caso = estado.caso
+        if not set(contexto.referencias) <= set(caso.referencias):
             return self._cerrar(previo, estado, "espera_evidencia", "contexto_fuera_del_caso")
+        if contexto.diagnostico:
+            entrada = contexto.diagnostico.contexto.entrada_actual.caso
+            if (entrada.correlation_id, entrada.evento_id, entrada.equipo_observado) != (
+                caso.correlation_id, caso.evento_id, caso.observado
+            ) or entrada.corte != max((caso.instante_evento, *(e.ts for e in entrada.evidencias))):
+                return self._cerrar(previo, estado, "espera_evidencia", "contexto_fuera_del_caso")
         return self._guardar(previo, estado.model_copy(update={"contexto": contexto}), "diagnostico")
 
     def _despues_diagnostico(self, previo, estado, diagnostico):

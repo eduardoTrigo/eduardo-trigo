@@ -85,10 +85,10 @@ class _Tool(NamedTuple):
 class CatalogoToolsPlanta:
     def __init__(
         self, destino: str = "http://sim:8100", *, transport: httpx.AsyncBaseTransport | None = None,
-        retriever: BuscadorDocumental | None = None,
+        retriever: BuscadorDocumental | None = None, plazo: float | None = None,
     ):
         self._destino = destino
-        self._leer_http = LectorPlanta(destino, transport)
+        self._leer_http = LectorPlanta(destino, transport, plazo=plazo)
         self._retriever = retriever
         self._tools = {
             "consultar_equipos": _Tool("Consulta equipos, aliases y sensores de planta.",
