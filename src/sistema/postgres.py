@@ -1,7 +1,11 @@
 import os
 from dataclasses import dataclass, field
+from selectors import EVENT_READ, EVENT_WRITE, DefaultSelector
+from time import monotonic
 
 import psycopg
+from psycopg.conninfo import make_conninfo
+from psycopg.pq import PGconn, PollingStatus
 
 
 @dataclass(frozen=True)
@@ -46,13 +50,15 @@ class ErrorConexionPostgres(RuntimeError):
 
 
 def conectar_postgres(
-    config: ConfiguracionPostgres, *, timeout_sentencia_ms: int | None = None,
+    config: ConfiguracionPostgres, *, timeout_sentencia_ms: int | None = None, plazo: float | None = None,
 ) -> psycopg.Connection:
     """Abre una conexión. El llamador la cierra al salir de su bloque with."""
     opciones = {}
     if timeout_sentencia_ms is not None:
         opciones = {"options": f"-c statement_timeout={timeout_sentencia_ms}"}
     try:
+        if plazo is not None:
+            return _conectar_local(config, plazo, opciones)
         return psycopg.connect(
             host=config.host,
             port=config.puerto,
@@ -62,5 +68,34 @@ def conectar_postgres(
             connect_timeout=config.timeout,
             **opciones,
         )
-    except psycopg.Error:
+    except TimeoutError:
+        raise
+    except (OSError, psycopg.Error):
         raise ErrorConexionPostgres("No se pudo conectar a PostgreSQL") from None
+
+
+def _conectar_local(config, plazo, opciones):
+    if config.host not in {"127.0.0.1", "::1"}:
+        raise ErrorConexionPostgres("El plazo de conexión acotado requiere una dirección local sin DNS")
+    conninfo = make_conninfo(hostaddr=config.host, port=config.puerto, dbname=config.base,
+                             user=config.usuario, password=config.clave, **opciones)
+    pgconn = PGconn.connect_start(conninfo.encode())
+    try:
+        evento = EVENT_WRITE
+        while True:
+            restante = plazo - monotonic()
+            if restante <= 0:
+                raise TimeoutError("Plazo de conexión PostgreSQL agotado")
+            with DefaultSelector() as selector:
+                selector.register(pgconn.socket, evento)
+                if not selector.select(restante):
+                    raise TimeoutError("Plazo de conexión PostgreSQL agotado")
+            estado = pgconn.connect_poll()
+            if estado == PollingStatus.OK:
+                return psycopg.Connection(pgconn)
+            if estado not in {PollingStatus.READING, PollingStatus.WRITING}:
+                raise ErrorConexionPostgres("No se pudo conectar a PostgreSQL")
+            evento = EVENT_READ if estado == PollingStatus.READING else EVENT_WRITE
+    except (ErrorConexionPostgres, OSError, ValueError, psycopg.Error):
+        pgconn.finish()
+        raise

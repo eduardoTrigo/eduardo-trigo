@@ -2,6 +2,12 @@
 
 El Issue #25 agrega un recuperador léxico de solo lectura y la octava tool de `CatalogoToolsPlanta`. Cada consulta apunta al SHA-256 de un corpus ingresado. La tool obtiene la configuración PostgreSQL cuando se invoca. Los consumidores también pueden inyectar un `BuscadorDocumental` por el constructor. MCP publica `consultar_equipos` y `consultar_stock` mediante su allowlist. [Issue #25](https://github.com/eduardoTrigo/eduardo-trigo-Novit2026/issues/25)
 
+## Lectura diagnóstica E2-05
+
+El adaptador fija el corpus de 701 chunks y su revisión histórica. Construye consultas FTS con términos técnicos, variables oficiales y antecedentes delimitados al corte. El TAG y la vigencia actúan como filtros. Se consulta el manual de planta y el del fabricante en carriles separados. Fabricante y modelo se aplican cuando coinciden con la identidad oficial del equipo. Se restringen las revisiones por su fecha de vigencia en el reloj de planta. Los contratos siguen disponibles en la tool original y los antecedentes del incidente se obtienen como órdenes estructuradas.
+
+`RecuperadorPostgres.resolver_citas` resuelve IDs exactos y compara el documento, la sección, revisión, aplicabilidad, equipo, vigencia y texto recuperado con lo persistido. Comprueba el hash de texto de PostgreSQL y calcula una huella del resultado que vincula su contenido con la resolución. Las citas indeterminadas conservan extracto y condición de incertidumbre. Las citas inexistentes, obsoletas, ajenas o inconsistentes quedan fuera de los extractos. La existencia acredita procedencia. La evaluación semántica de conclusiones corresponde a E2-06. [Código](../src/sistema/rag_retrieval.py) · [Evaluación](EVALUACION_RAG.md#evaluación-diagnóstica-e2-05)
+
 ## Consulta, ranking y citas
 
 PostgreSQL 16 ejecuta Full Text Search con el diccionario `spanish` y el `tsvector` de `rag.chunk` que soporta el GIN existente. La consulta se normaliza a NFC. PostgreSQL convierte el texto en lexemas y construye una unión OR a partir de esos lexemas escapados. El comparador FTS base puntúa con `ts_rank_cd(..., 32)` sobre los 701 chunks completos. BM25 oficial es otra variante léxica ejecutada por el evaluador Novit. Utiliza su tokenización, IDF y saturación por frecuencia y longitud. [PostgreSQL 16 y búsqueda de texto](https://www.postgresql.org/docs/16/textsearch-controls.html) · [Evaluación reproducible](EVALUACION_RAG.md)

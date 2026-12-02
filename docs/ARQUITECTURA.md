@@ -1,5 +1,9 @@
 # Arquitectura de PIA-3
 
+## Contexto de diagnóstico en laboratorio
+
+Las referencias del inbox de órdenes apuntan a B1. El adaptador E2-05 obtiene lecturas de planta por los contratos de tools y recupera documentos con FTS. Un ensamblador puro selecciona evidencia, antecedentes y citas verificadas y registra la cobertura y los recortes. El workflow persiste el contexto en su checkpoint y reserva las decisiones al servicio de dominio. Este modo usa fixtures HTTP y dobles en laboratorio, con la acreditación bloqueada. [Context Builder](SPEC_CONTEXT_BUILDER.md#contexto-de-diagnóstico-e2-05) · [Workflow](SPEC_WORKFLOW_ORDENES.md#integración-de-e2-05-en-laboratorio)
+
 ## Circuito persistente de seguridad
 
 El [Dockerfile](../Dockerfile) instala el proyecto con pip sobre Python 3.12 y ejecuta `python -m sistema.security_integrated`. El [entrypoint](../src/sistema/security_integrated.py) abre SQLite, carga Whisper, inicia el worker de notas, conecta MQTT y activa el monitor de estado y el heartbeat. Con `PIA3_ENABLE_OUTBOX=1`, valor del [Compose](../docker-compose.yml), inicia los publicadores persistentes. La imagen usa `0` como valor por defecto.

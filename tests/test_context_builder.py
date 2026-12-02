@@ -8,8 +8,9 @@ from pydantic import ValidationError
 
 from sistema.context_builder import ErrorContexto, construir_contexto, proyectar_memoria
 from sistema.context_builder_models import (
-    Alcance, DatosContexto, EntradaContexto, FalloFuente, Lectura, LecturaMemoria,
-    LimiteDocumental, NotaContexto, PaginaContexto, Presupuesto, VersionMemoria,
+    Alcance, CasoDiagnostico, ContextoModelo, DatosContexto, DatosDiagnostico, EntradaContexto, FalloFuente, Lectura,
+    LecturaMemoria, LimiteDocumental, NotaContexto, PaginaContexto, Presupuesto,
+    SolicitudContextoDiagnostico, VersionMemoria,
 )
 from sistema.part_memory_store import CapturaMemoria
 from sistema.plant_tool_models import (
@@ -18,7 +19,7 @@ from sistema.plant_tool_models import (
 )
 from sistema.plant_tools import CatalogoToolsPlanta
 from sistema.rag_corpus import Aplicabilidad
-from sistema.rag_retrieval import ResultadoManual, ResultadoManuales
+from sistema.rag_retrieval import ResolucionCita, ResultadoManual, ResultadoManuales
 
 
 TS = datetime(2026, 11, 27, 14, tzinfo=timezone(timedelta(hours=-3)))
@@ -157,6 +158,70 @@ def test_d_conflicto_de_unidades_y_valores_preserva_fuente_oficial():
     assert {c.estado for c in r.contexto.contradicciones} == {"contradictoria", "indeterminada"}
     assert all(c.valor_oficial == 120 and c.documento.valor == 90 for c in r.contexto.contradicciones)
     assert all(b.naturaleza != "medicion_historian" for b in r.contexto.resultados_tools)
+
+
+def _cita_resuelta(doc, equipo="B-102", estado="verificada"):
+    return ResolucionCita(cita=doc.cita, equipo=equipo, corpus=CORPUS, estado=estado,
+                          sha_texto="b" * 64, huella_contenido=doc.huella_contenido())
+
+
+def _solicitud_diagnostico(datos, presupuesto=Presupuesto()):
+    return SolicitudContextoDiagnostico(
+        caso=CasoDiagnostico(correlation_id="incidente", evento_id="evento", equipo_observado="B-102",
+                             corte=TS, evidencias=()),
+        alcance=Alcance(equipos=("B-102", "F-201B"), variables=("presion_descarga",)),
+        evaluado_en=TS, datos=datos, presupuesto=presupuesto,
+    )
+
+
+def test_cita_sin_extracto_queda_en_auditoria_fuera_del_contexto():
+    doc = documento(estado="confirmada")
+    resolucion = _cita_resuelta(doc)
+    datos = DatosDiagnostico(documentos=documentos(doc), citas=(resolucion,))
+    resultado = construir_contexto(_solicitud_diagnostico(datos, Presupuesto(tope_documentos=1)))
+    assert not resultado.contexto.documentos and not resultado.contexto.citas_resueltas
+    assert doc.cita not in resultado.serializar_contexto()
+    registro, = resultado.auditoria_retrieval
+    assert registro.resolucion == resolucion and registro.destino == "omitida_presupuesto"
+    anterior = json.loads(resultado.serializar_contexto()) | {"citas_resueltas": [resolucion.model_dump(mode="json")]}
+    assert not ContextoModelo.model_validate_json(json.dumps(anterior)).citas_resueltas
+
+
+def test_diagnostico_conserva_aplicabilidad_y_equipo_por_resolucion():
+    doc = documento()
+    indeterminada = _cita_resuelta(doc, estado="indeterminada")
+    promocion_invalida = _cita_resuelta(doc, equipo="F-201B")
+    resultado = construir_contexto(_solicitud_diagnostico(DatosDiagnostico(
+        documentos=documentos(doc, doc), citas=(indeterminada, promocion_invalida),
+    )))
+    assert resultado.contexto.citas_resueltas == (indeterminada,)
+    assert {r.resolucion.equipo: r.destino for r in resultado.auditoria_retrieval} == {
+        "B-102": "incluida", "F-201B": "descartada",
+    }
+
+
+@pytest.mark.parametrize("tope", ["tope_tools", "tope_documentos"])
+def test_contradiccion_recortada_no_queda_sin_una_de_sus_fuentes(tope):
+    doc = documento()
+    limite = LimiteDocumental(cita=doc.cita, tag="B-102", variable="presion_descarga",
+                              tipo="alarma_alta", valor=90, unidad="kg/cm2")
+    datos = DatosContexto(equipos=equipos(), documentos=documentos(doc), limites_documentales=(limite,))
+    resultado = construir_contexto(entrada(tarea="documentacion", datos=datos, presupuesto=Presupuesto(**{tope: 1})))
+    assert not resultado.contexto.contradicciones
+    assert [c.documento for c in resultado.contradicciones_omitidas] == [limite]
+    assert ("buscar_manuales", "omitido_presupuesto") in motivos(resultado)
+    assert resultado.contexto.paginas_fuente[0].total == 2
+
+
+def test_diagnostico_entra_con_el_limite_exacto_de_tokens_y_bytes():
+    datos = DatosDiagnostico()
+    referencia = construir_contexto(_solicitud_diagnostico(datos))
+    uso = referencia.uso
+    exacto = Presupuesto(entrada=uso.tokens, max_bytes=uso.bytes_serializados)
+    assert construir_contexto(_solicitud_diagnostico(datos, exacto)).contexto == referencia.contexto
+    for presupuesto in (Presupuesto(entrada=uso.tokens - 1), Presupuesto(max_bytes=uso.bytes_serializados - 1)):
+        with pytest.raises(ErrorContexto, match="presupuesto_insuficiente"):
+            construir_contexto(_solicitud_diagnostico(datos, presupuesto))
 
 
 def test_e_degradacion_registra_fuente_inaccesible_datos_faltantes_y_vacios():
@@ -345,6 +410,23 @@ def test_compactacion_del_historian_preserva_cobertura_original(truncado):
     assert pagina.cobertura_historian.ultima_recibida == TS + timedelta(seconds=1)
     assert {"fuera_de_alcance", "compactado"} <= estados
     assert ("truncada_origen" in estados) == truncado
+
+
+def test_compactacion_del_historian_preserva_contradiccion_con_offset_equivalente():
+    base = serie().dato.items[:-1]
+    primera = base[0].ts
+    conflicto = Muestra(ts=primera.astimezone(timezone.utc), valor=110)
+    items = [*base, conflicto]
+    lectura = _serie_con_items(items, total=len(items), truncado=False)
+    resultado = construir_contexto(entrada(datos=DatosContexto(historian=(lectura,)),
+                                          presupuesto=Presupuesto(tope_tools=300)))
+    bloque, = resultado.contexto.resultados_tools
+
+    muestras = bloque.datos["muestras"]
+    assert [m["valor"] for m in muestras] == [base[0].valor, 110, None]
+    assert [m["ts"] for m in muestras[:2]] == [
+        m.model_dump(mode="json")["ts"] for m in (base[0], conflicto)
+    ]
 
 
 def test_pagina_truncada_sobrevive_omision_y_cuenta_como_esencial():

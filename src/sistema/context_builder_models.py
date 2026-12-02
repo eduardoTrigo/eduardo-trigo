@@ -4,13 +4,13 @@ from math import isfinite
 from typing import Annotated, Generic, Literal, TypeVar
 
 from planta_contrato import FilaParte, NotaRecorrida
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, FiniteFloat, JsonValue, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, FiniteFloat, JsonValue, field_validator, model_validator
 
 from sistema.plant_tool_models import (
     Codigo, Equipo, HistorialSensores, ListaMateriales, Material, Orden, Pagina, PaginaReferencia,
     Sha256, ShaGit, Stock, Tarea, Unidad, Variable,
 )
-from sistema.rag_retrieval import ModoRecuperacion, ResultadoManual, ResultadoManuales
+from sistema.rag_retrieval import ModoRecuperacion, ResolucionCita, ResultadoManual, ResultadoManuales
 
 
 class ContratoContexto(BaseModel):
@@ -25,7 +25,7 @@ Tool = Literal[
     "consultar_equipos", "consultar_historial_sensores", "consultar_historial_ordenes", "consultar_inventario",
     "consultar_stock", "consultar_lista_materiales", "consultar_catalogo_tareas", "buscar_manuales",
 ]
-Fuente = Tool | Literal["memoria_sqlite", "memoria_postgres"]
+Fuente = Tool | Literal["memoria_sqlite", "memoria_postgres", "evidencia_b1"]
 ToolPaginada = Literal[
     "consultar_equipos", "consultar_historial_sensores", "consultar_historial_ordenes",
     "consultar_inventario", "consultar_lista_materiales", "consultar_catalogo_tareas",
@@ -108,6 +108,66 @@ class DatosContexto(ContratoContexto):
     fallos: Annotated[tuple[FalloFuente, ...], Field(max_length=32)] = ()
 
 
+class FotoDiagnostico(ContratoContexto):
+    ruta: Annotated[str, Field(max_length=240)]
+    nota_id: Identidad
+    asociacion: Literal["nota"]
+    estado: Literal["pendiente", "invalida", "inaccesible", "omitida_limite", "ausente", "recuperada"]
+    sha256: Sha256 | None = None
+
+
+class EvidenciaDiagnostico(ContratoContexto):
+    evento_id: Identidad
+    revision: Conteo
+    revisiones: Annotated[tuple[Conteo, ...], Field(min_length=1, max_length=100)]
+    origen: Literal["parte", "sensor"]
+    equipo: Codigo
+    ts: AwareDatetime
+    parte_id: Identidad | None = None
+    nota_ids: Annotated[tuple[Identidad, ...], Field(max_length=32)] = ()
+    variable: Variable | None = None
+    estado: Literal["pendiente", "parcial", "registrado", "sin_detalle"]
+    huella: Sha256
+    detalle: dict[str, JsonValue] = Field(default_factory=dict)
+    fotos: Annotated[tuple[FotoDiagnostico, ...], Field(max_length=3)] = ()
+    omisiones: tuple[str, ...] = ()
+
+
+class RelacionDiagnostico(ContratoContexto):
+    observado: Codigo
+    candidato: Codigo
+    fuente: Annotated[str, Field(min_length=1, max_length=160)]
+
+
+class CasoDiagnostico(ContratoContexto):
+    correlation_id: Identidad
+    evento_id: Identidad
+    equipo_observado: Codigo
+    corte: AwareDatetime
+    evidencias: Annotated[tuple[EvidenciaDiagnostico, ...], Field(max_length=100)]
+    raiz_candidata: RelacionDiagnostico | None = None
+    incertidumbres: tuple[str, ...] = ()
+
+
+class EntradaCasoDiagnostico(ContratoContexto):
+    tarea: Literal["diagnostico"] = "diagnostico"
+    caso: CasoDiagnostico
+
+
+class OrdenesDiagnostico(Pagina[Orden]):
+    equipo: Codigo
+    desde: AwareDatetime
+    hasta: AwareDatetime
+
+
+class DatosDiagnostico(DatosContexto):
+    equipos_relacionados: Annotated[tuple[Lectura[Pagina[Equipo]], ...], Field(max_length=1)] = ()
+    historiales_ordenes: Annotated[tuple[Lectura[OrdenesDiagnostico], ...], Field(max_length=2)] = ()
+    citas: Annotated[tuple[ResolucionCita, ...], Field(max_length=20)] = ()
+    referencias_aplicables: bool = False
+    historian_cubierto_por_b1: bool = False
+
+
 class VersionMemoria(ContratoContexto):
     version: Annotated[int, Field(ge=0)]
     mensaje_id: Identidad
@@ -165,11 +225,28 @@ class EntradaContexto(ContratoContexto):
     memoria: LecturaMemoria = Field(default_factory=LecturaMemoria)
     presupuesto: Presupuesto = Field(default_factory=Presupuesto)
 
+    @property
+    def corte(self):
+        return self.nota.ts
+
     @model_validator(mode="after")
     def orden_temporal(self):
         if self.evaluado_en < self.nota.ts:
             raise ValueError("La referencia de evaluación precede a la nota")
         return self
+
+
+class SolicitudContextoDiagnostico(ContratoContexto):
+    tarea: Literal["diagnostico"] = "diagnostico"
+    caso: CasoDiagnostico
+    evaluado_en: AwareDatetime
+    alcance: Alcance
+    datos: DatosDiagnostico
+    presupuesto: Presupuesto = Field(default_factory=Presupuesto)
+
+    @property
+    def corte(self):
+        return self.caso.corte
 
 
 class DocumentoContexto(ContratoContexto):
@@ -178,6 +255,7 @@ class DocumentoContexto(ContratoContexto):
     corpus: Sha256
     modo: ModoRecuperacion
     resultado: ResultadoManual
+    resolucion: ResolucionCita | None = Field(default=None, exclude_if=lambda valor: valor is None)
 
 
 class MemoriaContexto(ContratoContexto):
@@ -196,6 +274,7 @@ class CoberturaHistorian(ContratoContexto):
     hasta: AwareDatetime
     primera_recibida: AwareDatetime | None
     ultima_recibida: AwareDatetime | None
+    nulas_recibidas: Conteo | None = Field(default=None, exclude_if=lambda valor: valor is None)
 
 
 class PaginaContexto(ContratoContexto):
@@ -207,6 +286,8 @@ class PaginaContexto(ContratoContexto):
     truncado: bool
     cobertura_historian: CoberturaHistorian | None = None
     equipo: Codigo | None = None
+    desde: AwareDatetime | None = Field(default=None, exclude_if=lambda valor: valor is None)
+    hasta: AwareDatetime | None = Field(default=None, exclude_if=lambda valor: valor is None)
     origen: Literal["referencia"] | None = None
     sha: ShaGit | None = None
 
@@ -255,7 +336,14 @@ class ContextoModelo(ContratoContexto):
     resultados_tools: tuple[ResultadoTool, ...]
     contradicciones: tuple[Contradiccion, ...]
     estado_fuentes: tuple[DecisionContexto, ...]
-    entrada_actual: EntradaActual
+    entrada_actual: EntradaActual | EntradaCasoDiagnostico
+    citas_resueltas: tuple[ResolucionCita, ...] = Field(default=(), validate_default=True, exclude_if=lambda valor: not valor)
+
+    @field_validator("citas_resueltas", mode="before")
+    @classmethod
+    def citas_con_extracto(cls, _valor, info):
+        # Los checkpoints anteriores podían incluir resoluciones de extractos omitidos.
+        return tuple(d.resolucion for d in info.data.get("documentos", ()) if d.resolucion is not None)
 
 
 class UsoContexto(ContratoContexto):
@@ -266,10 +354,21 @@ class UsoContexto(ContratoContexto):
     reserva_salida: int
 
 
+class RegistroRecuperacion(ContratoContexto):
+    resolucion: ResolucionCita
+    destino: Literal["incluida", "omitida_presupuesto", "descartada"]
+
+
 class ResultadoContexto(ContratoContexto):
     contexto: ContextoModelo
     decisiones: tuple[DecisionContexto, ...]
     uso: UsoContexto
+    auditoria_retrieval: Annotated[tuple[RegistroRecuperacion, ...], Field(max_length=20)] = Field(
+        default=(), exclude_if=lambda valor: not valor,
+    )
+    contradicciones_omitidas: Annotated[tuple[Contradiccion, ...], Field(max_length=32)] = Field(
+        default=(), exclude_if=lambda valor: not valor,
+    )
 
     def serializar_contexto(self) -> str:
         return self.contexto.model_dump_json(exclude_none=False)

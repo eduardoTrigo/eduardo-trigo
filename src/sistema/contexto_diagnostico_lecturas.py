@@ -1,0 +1,229 @@
+"""Lecturas acotadas para el contexto de diagnóstico del workflow de laboratorio."""
+
+import json
+import logging
+from datetime import date, datetime, timedelta, timezone
+from time import monotonic
+
+from sistema.context_builder import ErrorContexto, construir_contexto
+from sistema.context_builder_models import (
+    Alcance, DatosDiagnostico, FalloFuente, Lectura, OrdenesDiagnostico, Presupuesto,
+    RelacionDiagnostico, SolicitudContextoDiagnostico,
+)
+from sistema.contexto_diagnostico import (
+    CANTIDAD_CHUNKS, CORPUS_DIAGNOSTICO, _fecha, consultas_documentales, seleccionar_evidencia, terminos_tecnicos,
+)
+from sistema.ordenes.workflow_modelos import ContextoCaso, ReferenciaEvidencia
+from sistema.plant_tool_models import (
+    Equipo, ErrorTool, HistorialSensores, ListaMateriales, Orden, Pagina, PaginaReferencia, Stock, Tarea,
+)
+from sistema.plant_tools import CatalogoToolsPlanta, cargar_referencia
+from sistema.rag_corpus import SHA_SIMULADOR
+from sistema.rag_retrieval import RecuperadorPostgres, ResultadoManuales
+
+
+logger = logging.getLogger(__name__)
+_BOMBAS = {"B-101", "B-102", "B-103"}
+_AGUAS_ARRIBA = {"F-201A": "presion_diferencial", "F-201B": "presion_diferencial", "TK-301": "nivel"}
+_ZONA_PLANTA = timezone(timedelta(hours=-3))
+_VIGENCIA_TOPOLOGIA = date(2025, 7, 1)
+
+
+def _indicios(entrada):
+    for evidencia in entrada.evidencias:
+        if evidencia.variable:
+            yield evidencia.equipo, evidencia.variable, None
+        for fila in evidencia.detalle.get("filas", ()):
+            yield evidencia.equipo, fila.get("variable"), fila.get("observacion")
+        for regla in evidencia.detalle.get("reglas", ()):
+            yield evidencia.equipo, regla.get("variable_canonica"), regla.get("observacion")
+
+
+def _raiz_candidata(entrada, pares, terminos, fecha_planta):
+    observado = entrada.equipo_observado
+    if fecha_planta < _VIGENCIA_TOPOLOGIA or observado not in _BOMBAS or (
+        (observado, "presion_succion") not in pares and "cavitación succión" not in terminos
+    ):
+        return None
+    otro = next((tag for tag, variable in pares if _AGUAS_ARRIBA.get(tag) == variable), "F-201B")
+    return RelacionDiagnostico(observado=observado, candidato=otro, fuente="MBP-4 §2.1 · Proceso")
+
+
+def _estado(error):
+    if error.codigo in {"corpus_no_disponible", "fuente_no_disponible"}:
+        return "no_disponible"
+    return "tiempo_agotado" if error.codigo == "tiempo_agotado" else "invalida"
+
+
+class LecturasDiagnostico:
+    def __init__(self, config, transport, *, presupuesto=Presupuesto()):
+        self.config, self.transport, self.presupuesto = config, transport, presupuesto
+
+    def contextualizar(self, caso, evidencia, plazo) -> ContextoCaso:
+        entrada = seleccionar_evidencia(caso, evidencia)
+        solicitud = self.obtener(entrada, plazo - 0.08)
+        ensamblado = construir_contexto(solicitud)
+        referencias = tuple(ReferenciaEvidencia(evento_id=e.evento_id, revision=r)
+                            for e in entrada.evidencias for r in e.revisiones)
+        logger.info("contexto_diagnostico correlation_id=%s evidencias=%d tokens=%d bytes=%d",
+                    caso.correlation_id, len(entrada.evidencias), ensamblado.uso.tokens, ensamblado.uso.bytes_serializados)
+        return ContextoCaso(referencias=referencias, diagnostico=ensamblado)
+
+    def obtener(self, entrada, plazo, *, top_k=4):
+        observado, corte = entrada.equipo_observado, entrada.corte
+        try:
+            fecha_planta = corte.astimezone(_ZONA_PLANTA).date()
+            desde_ordenes = corte - timedelta(days=180)
+            desde_muestras = corte - timedelta(minutes=10)
+        except OverflowError:
+            raise ErrorContexto("entrada_temporal_invalida") from None
+        oficial = cargar_referencia()
+        indicios = tuple(_indicios(entrada))
+        terminos = terminos_tecnicos(texto for _, _, texto in indicios if isinstance(texto, str))
+        pares = tuple(sorted({(tag, variable) for tag, variable, _ in indicios
+                             if isinstance(variable, str) and variable in oficial.equipos.get(tag, {})}))
+        raiz = _raiz_candidata(entrada, pares, terminos, fecha_planta)
+        equipos = (observado, raiz.candidato) if raiz else (observado,)
+        entrada = entrada.model_copy(update={"raiz_candidata": raiz})
+        if raiz and _AGUAS_ARRIBA[raiz.candidato] in oficial.equipos.get(raiz.candidato, {}):
+            pares = tuple(dict.fromkeys((*pares, (raiz.candidato, _AGUAS_ARRIBA[raiz.candidato]))))
+        pares = tuple(par for par in pares if par[0] in equipos)
+        cubiertos = {
+            (e.equipo, t["variable"])
+            for e in entrada.evidencias if e.ts == corte
+            for t in e.detalle.get("tendencias", ())
+            if t.get("cobertura_verificada") is True and _fecha(t.get("hasta")) == corte
+            and (desde_tendencia := _fecha(t.get("desde"))) is not None and desde_tendencia <= desde_muestras
+            and t.get("unidad") == oficial.equipos.get(e.equipo, {}).get(t["variable"])
+        }
+        fallos = []
+
+        def leer(fuente, argumentos, modelo):
+            limite = min(plazo, monotonic() + 0.45)
+            catalogo = CatalogoToolsPlanta(transport=self.transport, plazo=limite)
+            try:
+                if monotonic() >= limite:
+                    raise ErrorTool("tiempo_agotado", "Presupuesto de consulta agotado")
+                bruto = catalogo.ejecutar(fuente, argumentos)
+                return Lectura(obtenida_en=datetime.now(timezone.utc), dato=modelo.model_validate_json(json.dumps(bruto)))
+            except ErrorTool as error:
+                fallos.append(FalloFuente(fuente=fuente, estado=_estado(error)))
+            except (TypeError, ValueError):
+                fallos.append(FalloFuente(fuente=fuente, estado="invalida"))
+            return None
+
+        definiciones = tuple(
+            leer("consultar_equipos", {"tag": tag, "limite": 1}, Pagina[Equipo]) for tag in equipos
+        )
+        # La página oficial no repite el filtro. Se agrega al envelope de procedencia al validar la lectura.
+        ordenes = self._ordenes(leer, equipos, desde_ordenes, corte)
+        documentos, citas = self._documentos(corte, fecha_planta, equipos, pares, terminos, definiciones, ordenes,
+                                            fallos, plazo, top_k)
+        pendientes = [par for par in pares if par not in cubiertos]
+        if raiz:
+            pendientes.sort(key=lambda par: (par[0] == observado, par[1] != "presion_succion"))
+        historian = tuple(filter(None, (
+            leer("consultar_historial_sensores",
+                 {"tag": tag, "variable": var, "desde": desde_muestras, "hasta": corte, "limite": 12},
+                 HistorialSensores) for tag, var in pendientes[:2]
+        )))
+        if len(pendientes) > 2:
+            entrada = entrada.model_copy(update={
+                "incertidumbres": (*entrada.incertidumbres, "series_opcionales_omitidas_por_tope"),
+            })
+        if not pares and not terminos:
+            entrada = entrada.model_copy(update={
+                "incertidumbres": (*entrada.incertidumbres, "consulta_documental_sin_indicios"),
+            })
+        referencias = any(t.startswith(("acople", "empaquetadura", "cartuchos", "retén")) for t in terminos)
+        materiales = tareas = stock = None
+        codigos = ()
+        if referencias:
+            materiales = leer("consultar_lista_materiales", {"equipo": observado, "limite": 3}, ListaMateriales)
+            tareas = leer("consultar_catalogo_tareas", {"equipo": observado, "limite": 2}, PaginaReferencia[Tarea])
+            oficiales = {m.codigo for m in oficial.repuestos}
+            codigo = next((r.codigo for p in ordenes if p.dato.equipo == observado
+                           for o in p.dato.items if self._orden_al_corte(o, corte)
+                           for r in o.repuestos or () if r.codigo in oficiales), None)
+            if codigo:
+                stock = leer("consultar_stock", {"codigo": codigo}, Stock)
+                codigos = (codigo,)
+        datos = DatosDiagnostico(
+            equipos=definiciones[0], equipos_relacionados=tuple(filter(None, definiciones[1:])),
+            historiales_ordenes=ordenes, historian=historian, documentos=documentos, citas=citas, fallos=tuple(fallos),
+            materiales=(materiales,) if materiales else (), tareas=tareas, stock=(stock,) if stock else (),
+            referencias_aplicables=referencias, historian_cubierto_por_b1=bool(pares and not pendientes),
+        )
+        return SolicitudContextoDiagnostico(
+            caso=entrada, alcance=Alcance(equipos=equipos, variables=tuple(dict.fromkeys(v for _, v in pares)),
+                                        incluir_ordenes=True, codigos=codigos),
+            datos=datos, evaluado_en=datetime.now(timezone.utc), presupuesto=self.presupuesto,
+        )
+
+    @staticmethod
+    def _ordenes(leer, equipos, desde, corte):
+        paginas = []
+        for tag in equipos:
+            filtros = {"equipo": tag, "desde": desde, "hasta": corte}
+            lectura = leer("consultar_historial_ordenes", filtros | {"limite": 3}, Pagina[Orden])
+            if lectura:
+                paginas.append(Lectura[OrdenesDiagnostico](
+                    obtenida_en=lectura.obtenida_en,
+                    dato=OrdenesDiagnostico(items=lectura.dato.items, total=lectura.dato.total,
+                                           truncado=lectura.dato.truncado, **filtros),
+                ))
+        return tuple(paginas)
+
+    @staticmethod
+    def _orden_al_corte(orden, corte):
+        return all(f is None or f <= corte for f in (orden.fecha, orden.fecha_inicio, orden.fecha_cierre, orden.fecha_aviso))
+
+    def _documentos(self, corte, fecha_planta, equipos, pares, terminos, definiciones, ordenes, fallos, plazo, top_k):
+        documentos, resoluciones = [], []
+        obtenida_en = None
+        for equipo, lectura in zip(equipos, definiciones, strict=True):
+            definicion = lectura.dato.items[0] if lectura and lectura.dato.items else None
+            variables = tuple(v for tag, v in pares if tag == equipo)
+            antecedentes = (o.descripcion for p in ordenes if p.dato.equipo == equipo
+                            for o in p.dato.items if o.descripcion and self._orden_al_corte(o, corte))
+            try:
+                consultas = consultas_documentales(equipo, variables, terminos, definicion=definicion,
+                                                   antecedentes=antecedentes, top_k=top_k)
+                if not consultas:
+                    continue
+                recuperador = RecuperadorPostgres(
+                    self.config, CORPUS_DIAGNOSTICO, plazo=min(plazo, monotonic() + 0.85),
+                    revision=SHA_SIMULADOR, cantidad_chunks=CANTIDAD_CHUNKS,
+                    fecha_corte=fecha_planta,
+                )
+                with recuperador.lote_lectura() as lector:
+                    lote = self._buscar_lote(lector, consultas)
+                    verificadas = lector.resolver_citas(lote, equipo)
+                obtenida_en = datetime.now(timezone.utc)
+                documentos.extend(lote.resultados)
+                resoluciones.extend(verificadas)
+            except ErrorTool as error:
+                fallos.append(FalloFuente(fuente="buscar_manuales", estado=_estado(error)))
+            except (TypeError, ValueError):
+                fallos.append(FalloFuente(fuente="buscar_manuales", estado="invalida"))
+        lote = None
+        if obtenida_en:
+            lote = Lectura[ResultadoManuales](obtenida_en=obtenida_en, dato=ResultadoManuales(
+                corpus=CORPUS_DIAGNOSTICO, modo="textual_postgresql", resultados=documentos,
+            ))
+        return lote, tuple(resoluciones)
+
+    @staticmethod
+    def _buscar_lote(lector, consultas):
+        catalogo = CatalogoToolsPlanta(retriever=lector)
+        resultados = []
+        for consulta in consultas:
+            bruto = catalogo.ejecutar("buscar_manuales", consulta.model_dump())
+            paginas = ResultadoManuales.model_validate_json(json.dumps(bruto))
+            if paginas.corpus != CORPUS_DIAGNOSTICO or paginas.modo != "textual_postgresql":
+                raise ErrorTool("respuesta_invalida", "El corpus o el modo de lectura no coincide")
+            resultados.extend(paginas.resultados)
+        candidatos = sorted(resultados, key=lambda item: item.posicion)
+        return ResultadoManuales(corpus=CORPUS_DIAGNOSTICO, modo="textual_postgresql", resultados=[
+            item.model_copy(update={"posicion": rank}) for rank, item in enumerate(candidatos, 1)
+        ])
