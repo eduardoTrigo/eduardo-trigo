@@ -1,14 +1,19 @@
+import os
 import sqlite3
+import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, nullcontext
 from datetime import timedelta, timezone
+from dataclasses import replace
+from decimal import Decimal
 from threading import Event
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import httpx
 import pytest
-from planta_contrato import EstadoSistema, EventoSistema, FilaParte, Topicos
+from planta_contrato import EstadoSistema, EventoSistema, FilaParte, TipoEvento, Topicos
 
 from sistema.b1_event_worker import WorkerEventosB1
 from sistema.b1_evidence import EnriquecedorB1
@@ -40,8 +45,9 @@ def entorno(tmp_path):
     return notas, seguridad, tablet, partes, worker, sensores, salida, eventos
 
 
-def clasificar(notas, partes, worker, filas, fotos=(), *, confirmar_parte=True):
-    nota = crear_nota().model_copy(update={"fotos": list(fotos)})
+def clasificar(notas, partes, worker, filas, fotos=(), *, confirmar_parte=True, nota_id=None):
+    original = crear_nota()
+    nota = original.model_copy(update={"fotos": list(fotos), "id": nota_id or original.id})
     transcribir_nota(notas, nota, "Parte de prueba")
     assert partes.guardar(nota, "borrador_pendiente", filas, crear_borrador(nota, filas))
     if confirmar_parte:
@@ -509,3 +515,93 @@ def test_entrypoint_respeta_flag_y_publica_por_carril_b1(tmp_path, monkeypatch, 
     else:
         assert publicadores == [] and eventos.estado_publicacion(original["id"]) == "encolado"
         cliente.publish.assert_not_called()
+
+
+@pytest.mark.skipif(os.getenv("PIA3_WORKFLOW_INTEGRATION") != "1", reason="Requiere PostgreSQL E2-04 aislado")
+@pytest.mark.parametrize("origen", ("parte", "sensor", "sin_novedad", "seguridad"))
+def test_entrypoint_laboratorio_lee_solo_escalados_sqlite_sin_puback(tmp_path, origen):
+    from sistema.ordenes.catalogo import cargar_catalogo_ordenes
+    from sistema.ordenes.estados import Autoridad
+    from sistema.ordenes.inbox import correlacion_de
+    from sistema.ordenes.laboratorio import CasoGuion, GuionLaboratorio
+    from sistema.ordenes.modelos import ContinuidadVerificada, Ejecutor, Fuente, Hecho, IdentidadOrden, Intervalo
+    from sistema.ordenes.modelos import MaterialNecesario, PlanOrden, PropuestaOrden
+    from sistema.ordenes.persistencia import RepositorioOrdenes
+    from sistema.ordenes.reglas_aprobacion import EvaluacionAprobacion
+    from sistema.ordenes.workflow import id_orden
+    from sistema.ordenes.workflow_modelos import ContextoCaso, Diagnostico, Preparacion, ReferenciaEvidencia, RevisionCandidato
+    from sistema.postgres import ConfiguracionPostgres
+
+    notas, seguridad, _, partes, worker, sensores, salida, eventos = entorno(tmp_path)
+    if origen in ("parte", "sin_novedad"):
+        clasificar(notas, partes, worker, [descarga(130 if origen == "parte" else 110)], nota_id=f"NOTA-LAB-{origen}")
+        assert eventos.encolar_siguiente()
+    elif origen == "sensor":
+        for t in (0, 60, 120):
+            persistir(sensores, t)
+        assert eventos.encolar_siguiente()
+    else:
+        transcribir_nota(notas, crear_nota(), "Se siente olor a gas")
+
+    publicaciones = pendiente(salida)
+    if origen == "seguridad":
+        with closing(sqlite3.connect(notas.ruta)) as local:
+            publicaciones = [{"payload": p} for (p,) in local.execute(
+                "SELECT payload FROM outbox WHERE topico = ?", (Topicos.EVENTOS,),
+            ).fetchall()]
+    evento, = [EventoSistema.model_validate_json(r["payload"]) for r in publicaciones]
+    config = replace(ConfiguracionPostgres.desde_entorno(), base=os.getenv("PIA3_WORKFLOW_FIXTURE_DB", "pia3_i51_fixture"))
+    assert config.host == "127.0.0.1" and config.base.startswith("pia3_i51_")
+    repo = RepositorioOrdenes(config)
+    cid = correlacion_de(evento.id)
+    guion = GuionLaboratorio(casos=())
+    if origen in ("parte", "sensor"):
+        assert evento.origen == origen and evento.tipo == TipoEvento.escalado
+        assert eventos.estado_publicacion(evento.id) == "encolado"
+
+        def fuente(tipo):
+            return Fuente(origen=tipo, referencia="LAB-I51", revision="1", observada_en=evento.ts - timedelta(minutes=1),
+                          vence_en=evento.ts + timedelta(minutes=5))
+
+        kit = MaterialNecesario(codigo="TX-VAL-KIT", unidad="kit", cantidad=Decimal(1))
+        plan = PlanOrden(equipo=evento.equipo, tareas=("T-B-VAL",), materiales=(kit,))
+        evaluacion = EvaluacionAprobacion(
+            identidad=IdentidadOrden(id=id_orden(cid), revision=0, correlation_id=cid, evento_ids=(evento.id,),
+                                     equipo_observado=evento.equipo),
+            instante=evento.ts, plan=plan, catalogo=cargar_catalogo_ordenes(),
+            continuidad=Hecho[ContinuidadVerificada](valor=ContinuidadVerificada(
+                equipo=evento.equipo, tareas=plan.tareas, detiene_equipo=True, reduce_inyeccion=False,
+                estado_bomba="parada", intervencion=Intervalo(desde=evento.ts, hasta=evento.ts + timedelta(hours=6)),
+            ), fuente=fuente("planta")),
+            ejecutor=Hecho[Ejecutor](valor=Ejecutor(tipo="propio", nombre="propio"), fuente=fuente("planificacion")),
+        )
+        referencia = ReferenciaEvidencia(evento_id=evento.id, revision=0)
+        guion = GuionLaboratorio(casos=(CasoGuion(
+            evento_id=evento.id, contexto=ContextoCaso(referencias=(referencia,)),
+            diagnostico=Diagnostico(ruta="candidato", observado=evento.equipo, motivo="Guion confirmado",
+                                   referencias=(referencia,), propuesta=PropuestaOrden(equipo=evento.equipo,
+                                                                                      tareas=plan.tareas)),
+            revision=RevisionCandidato(favorable=True, motivo="Guion revisado"),
+            preparacion=Preparacion(evaluacion=evaluacion, autoridad=Autoridad(actor_id="lab", rol="sistema",
+                                                                              acreditacion=fuente("identidad"))),
+        ),))
+    else:
+        assert evento.tipo != TipoEvento.escalado
+    archivo = tmp_path / "guion.json"
+    archivo.write_text(guion.model_dump_json(), encoding="utf-8")
+    proceso = subprocess.run([sys.executable, "-B", "-m", "sistema.security_integrated", "--laboratorio-ordenes",
+                              "--sqlite", str(notas.ruta), "--guion", str(archivo)], capture_output=True, timeout=35,
+                             env=os.environ | {"POSTGRES_DB": config.base}, check=False)
+    assert proceso.returncode == 0, proceso.stderr.decode(errors="replace")
+    assert "Conectado al broker" not in proceso.stderr.decode(errors="replace")
+    orden = repo.obtener(id_orden(cid))
+    if origen in ("parte", "sensor"):
+        assert orden.estado.value == "PendienteAprobacion" and orden.motivo
+        with repo.transaccion() as db:
+            assert db.execute("""SELECT estado FROM ordenes.outbox WHERE orden_id = %s ORDER BY revision""",
+                              (orden.identidad.id,)).fetchall() == [("pendiente",), ("pendiente",)]
+        assert eventos.estado_publicacion(evento.id) == "encolado"
+    else:
+        assert orden is None
+        with repo.transaccion() as db:
+            assert db.execute("SELECT 1 FROM ordenes.evento WHERE id = %s", (evento.id,)).fetchone() is None

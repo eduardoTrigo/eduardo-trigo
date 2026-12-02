@@ -12,7 +12,7 @@ from psycopg.types.json import Jsonb
 from pydantic import JsonValue, model_validator
 
 from sistema.ordenes.modelos import ContratoOrden, Identificador, Revision
-from sistema.ordenes.persistencia import ConflictoOrden, RepositorioOrdenes, bloquear, documento, huella
+from sistema.ordenes.persistencia import ConflictoOrden, RepositorioOrdenes, bloquear, desde_jsonb, documento, huella
 
 
 class CapturaEscalado(ContratoOrden):
@@ -37,6 +37,40 @@ def correlacion_de(evento_id: str) -> str:
 class InboxOrdenes:
     def __init__(self, repositorio: RepositorioOrdenes):
         self.repositorio = repositorio
+
+    def incidentes_listos(self, version_workflow: str, *, limite: int) -> tuple[str, ...]:
+        """Incluye commits de inbox sin checkpoint y esperas con evidencia nueva."""
+        with self.repositorio.transaccion() as db:
+            filas = db.execute("""
+                WITH entradas AS (
+                    SELECT e.correlation_id, min(i.recibido_en) AS primera, count(*) AS recibidas
+                    FROM ordenes.evento e JOIN ordenes.inbox i ON i.evento_id = e.id GROUP BY e.correlation_id
+                )
+                SELECT e.correlation_id FROM entradas e LEFT JOIN ordenes.checkpoint c ON c.thread_id = e.correlation_id
+                WHERE c.thread_id IS NULL OR (c.documento->>'version_workflow' = %s AND (
+                    c.documento->>'espera' IS NULL AND c.documento->>'nodo' NOT IN ('aprobada', 'sin_orden', 'bloqueado')
+                    OR c.documento->>'nodo' IN ('espera_evidencia', 'sin_orden')
+                       AND e.recibidas > (c.documento #>> '{estado,caso,recibidas}')::bigint
+                )) ORDER BY e.primera, e.correlation_id LIMIT %s
+            """, (version_workflow, limite)).fetchall()
+        return tuple(correlation_id for (correlation_id,) in filas)
+
+    def leer_incidente(self, correlation_id: str, *, limite: int,
+                       referencias: tuple[tuple[str, int], ...] = ()) -> tuple[int, tuple[CapturaEscalado, ...]]:
+        ids = [ref[0] for ref in referencias]
+        revisiones = [ref[1] for ref in referencias]
+        with self.repositorio.transaccion() as db:
+            filas = db.execute("""
+                SELECT e.payload, i.revision, i.evidencia, count(*) OVER ()
+                FROM ordenes.evento e JOIN ordenes.inbox i ON i.evento_id = e.id
+                WHERE e.correlation_id = %s AND (NOT %s OR (i.evento_id, i.revision) IN (
+                    SELECT * FROM unnest(%s::text[], %s::bigint[])
+                )) ORDER BY i.recibido_en, e.id, i.revision LIMIT %s
+            """, (correlation_id, bool(referencias), ids, revisiones, limite)).fetchall()
+        return (filas[0][3] if filas else 0), tuple(
+            CapturaEscalado(evento=desde_jsonb(EventoSistema, evento), revision=revision, evidencia=evidencia,
+                            correlation_id=correlation_id) for evento, revision, evidencia, _ in filas
+        )
 
     def recibir(self, captura: CapturaEscalado) -> str:
         captura = CapturaEscalado.model_validate(captura)

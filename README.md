@@ -240,7 +240,9 @@ docker compose exec -T agente-planta python -m sistema.part_memory NOTA-00001
 
 ### Persistencia de órdenes de Entrega 2
 
-El esquema `ordenes` conserva revisiones, reservas, comandos, outbox y checkpoints. Para una base existente administrada y autorizada, aplicar `004` explícitamente después de `001` a `003` y comprobar su versión. El flujo de órdenes se conectará en E2-04. [Migración 004 y laboratorio](docs/SPEC_PERSISTENCIA_ORDENES.md#aplicación-de-la-migración)
+El esquema `ordenes` conserva revisiones, reservas, comandos, outbox y checkpoints. Para una base existente administrada y autorizada, aplicar `004` explícitamente después de `001` a `003` y comprobar su versión. [Migración 004](docs/SPEC_PERSISTENCIA_ORDENES.md#aplicación-de-la-migración)
+
+El workflow E2-04 tiene una entrada explícita de laboratorio en `sistema.security_integrated --laboratorio-ordenes`. Consume escalados SQLite de ensayo y deja el resultado en el PostgreSQL aislado, con adaptadores de guion. [Diagrama, guion y comando de ejecución](docs/SPEC_WORKFLOW_ORDENES.md#implementación-de-e2-04)
 
 ### Pruebas de integración y persistencia aisladas
 

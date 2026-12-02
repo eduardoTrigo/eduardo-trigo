@@ -62,15 +62,9 @@ class RepositorioOrdenes:
         captura = documento(entrada)
         with self.transaccion() as db:
             bloquear(db, f"orden:{identidad.id}")
-            anterior = db.execute("""
-                SELECT documento, snapshot, version FROM ordenes.revision
-                WHERE orden_id = %s AND revision = %s
-            """, (identidad.id, identidad.revision)).fetchone()
-            if anterior:
-                previo, snapshot, version = anterior
-                if version != VERSION_PERSISTENCIA or snapshot != captura or desde_jsonb(OrdenTrabajo, previo) != orden:
-                    raise ConflictoOrden("La revisión ya existe con otro contenido")
-                return orden
+            previo = self._borrador_confirmado(db, orden, captura)
+            if previo is not None:
+                return previo
 
             asociados = db.execute("""
                 SELECT id FROM ordenes.evento WHERE correlation_id = %s AND id = ANY(%s)
@@ -97,6 +91,23 @@ class RepositorioOrdenes:
                 self._avanzar(db, actual, orden, captura)
             if orden.plan is not None:
                 self._encolar(db, orden)
+        return orden
+
+    def recuperar_borrador(self, entrada: EvaluacionAprobacion) -> OrdenTrabajo | None:
+        with self.transaccion() as db:
+            return self._borrador_confirmado(db, crear_borrador(entrada), documento(entrada))
+
+    @staticmethod
+    def _borrador_confirmado(db, orden: OrdenTrabajo, captura: dict) -> OrdenTrabajo | None:
+        identidad = orden.identidad
+        anterior = db.execute("""
+            SELECT documento, snapshot, version FROM ordenes.revision WHERE orden_id = %s AND revision = %s
+        """, (identidad.id, identidad.revision)).fetchone()
+        if anterior is None:
+            return None
+        previo, snapshot, version = anterior
+        if version != VERSION_PERSISTENCIA or snapshot != captura or desde_jsonb(OrdenTrabajo, previo) != orden:
+            raise ConflictoOrden("La revisión ya existe con otro contenido")
         return orden
 
     def obtener(self, orden_id: str, revision: int | None = None) -> OrdenTrabajo | None:
