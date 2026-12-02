@@ -2,6 +2,61 @@
 
 Un evento `Escalado` inicia un proceso durable de diagnóstico, borrador, decisión y, si se ejecuta el trabajo, cierre. El workflow coordina pasos fijos y delega el análisis abierto y la revisión semántica a componentes agénticos con lectura acotada. El servicio de dominio valida y escribe las transiciones. El circuito local de seguridad tiene prioridad y completa sus publicaciones sin esperar contexto, fotos, modelo, aprobación ni PostgreSQL. Este documento especifica el diseño de E2-02 a E2-11. La implementación, migración, infraestructura y evaluación real quedan en el [roadmap](PLAN_ENTREGA2.md).
 
+## Implementación de E2-04
+
+```mermaid
+flowchart TD
+    B1[Escalado confirmado en SQLite] --> I[Traspaso e inbox PostgreSQL]
+    I --> C[Incidente y contexto]
+    C --> D[Diagnóstico y routing]
+    D -->|Candidato respaldado| R[Reviewer]
+    D -->|F10 aislada| N[Sin orden por ahora]
+    D -->|Faltan datos o hay una anomalía coexistente| E[Espera de evidencia]
+    R -->|Una corrección por evidencia| D
+    R -->|Aceptado| V[Acreditar evaluación y guardar solicitud]
+    V --> B[Guardar borrador]
+    B -->|Plan publicable| S[Servicio de órdenes]
+    B -->|Datos obligatorios ausentes| E
+    S --> A[Aprobada]
+    S --> P[Pendiente de planificador]
+    S -->|Bloqueo sin transición compatible| E
+    E -->|Evidencia nueva| C
+    N -->|Evidencia nueva| C
+```
+
+| Nodo | Responsabilidad |
+| --- | --- |
+| Contexto | Recuperar solo las referencias fijadas para la versión en curso. El adaptador recibe las capturas originales del inbox. |
+| Diagnóstico y routing | Validar contrato y referencias. Un F09 requiere un hallazgo corroborado para el equipo raíz y conserva el equipo observado. Un F10 corroborado permite terminar sin orden para esa evidencia si está aislado. Una inspección exige una tarea propuesta y evidencia de aplicabilidad. |
+| Reviewer | Aceptar o devolver un motivo. Hay una corrección por revisión de evidencia. La huella de ruta, plan y referencias detecta una propuesta técnicamente repetida. |
+| Acreditación y borrador | El adaptador confiable entrega `EvaluacionAprobacion` y `Autoridad`. El workflow coteja identidad, equipo, tareas y materiales con el candidato. El repositorio valida el dominio y solo encola un borrador publicable. |
+| Decisión | Solicitar la decisión de `ServicioOrdenes`. Si el automático no confirma y la evaluación acredita una pendiente publicable para el mismo plan, preparar un comando distinto `enviar_revision`. El servicio revalida al ejecutarlo. |
+
+El entrypoint de Docker `sistema.security_integrated` mantiene el flujo E1 en su ejecución habitual. Recorridas, respuestas, sensores y energía conservan sus callbacks y QoS. En laboratorio el relay lee únicamente escalados B1 confirmados en SQLite, incluso antes del PUBACK, y acusa después del commit en PostgreSQL. `SinNovedad` y `AlertaSeguridad` carecen de ruta directa a órdenes. La suscripción y persistencia de `planta/cierres` corresponden a E2-10. [Entrypoint](../src/sistema/security_integrated.py) · [Contrato MQTT](https://github.com/NovitSoftware/academia2026-tp/blob/d361e2d/docs/contrato.md)
+
+`thread_id` conserva el `correlation_id` persistido. IDs de evento distintos permanecen separados aunque coincida el TAG, salvo una correlación suministrada explícitamente al inbox. La orden tiene un ID determinista por incidente en E2-04. Antes de escribir, el cursor guarda la entrada exacta del borrador o el `SolicitudComando` completo. El ID de comando deriva del contenido canónico que se va a ejecutar. Si hubo un corte, el orquestador consulta revisión y huella confirmadas antes de invocar de nuevo el efecto. Una sesión PostgreSQL independiente excluye pasos simultáneos sobre ese incidente. Checkpoint, borrador y comando conservan sus propios commits.
+
+El contador de capturas únicas descubre incidentes sin checkpoint y despierta esperas cuando llega evidencia nueva. Las revisiones recibidas tarde se agregan al mismo incidente. Un borrador bloqueado se puede reanudar bajo el mismo ID y una revisión nueva. Una aprobación o una espera de planificador ya confirmadas conservan su resultado. El fin sin orden por F10 se reevalúa al recibir evidencia nueva del mismo incidente para no perder una anomalía posterior.
+
+Cada intento reserva consumo en PostgreSQL antes de ejecutar. Un corte consume la cuota reservada y un paso completado guarda la medición monotónica. Por defecto cada caso dispone de 32 pasos, 96 s activos, una cuota de hasta 3 s por paso, tres intentos por nodo y un plazo UTC de 24 h. Los adaptadores de solo lectura usan el aislador del runtime de partes. Las escrituras utilizan los timeouts de Psycopg y recuperan primero un resultado incierto. El checkpoint está limitado a 120 KiB y 100 referencias, con límites configurables en el guion. La espera se procesa por invocación explícita y evidencia nueva. No consume trabajo continuo.
+
+El laboratorio se ejecuta contra una base aislada `pia3_i51_*` con `004`, rol operativo, acceso por loopback y un SQLite de ensayo. Inyecta dobles mediante un guion JSON. Cada caso del guion contiene el ID del escalado, `contexto`, `diagnostico`, `revision` y, cuando corresponde, una `preparacion` acreditada. La prueba del entrypoint genera ejemplos reproducibles para parte y sensor. [Prueba del entrypoint](../tests/test_b1_publication.py) · [Contratos del guion](../src/sistema/ordenes/laboratorio.py)
+
+```bash
+python -m sistema.security_integrated --laboratorio-ordenes \
+  --sqlite /ruta/ensayo.sqlite3 --guion /ruta/guion.json --limite 20
+```
+
+Para repetir la matriz, usar dos bases frescas en el mismo laboratorio, por ejemplo `pia3_i51_flujo` y `pia3_i51_fixture`. Aplicar `001` a `004` en ambas y exponer el puerto de prueba con el puente de loopback. Configurar `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_USER` y `POSTGRES_PASSWORD` del laboratorio. [Preparación de PostgreSQL y puente](SPEC_PERSISTENCIA_ORDENES.md#ensayos-de-laboratorio)
+
+```bash
+POSTGRES_DB=pia3_i51_flujo PIA3_WORKFLOW_FIXTURE_DB=pia3_i51_fixture PIA3_WORKFLOW_INTEGRATION=1 \
+  python -m pytest -q tests/test_ordenes/test_workflow.py tests/test_ordenes/test_workflow_postgres.py \
+  tests/test_b1_publication.py tests/test_mqtt_client.py
+```
+
+El transporte de órdenes queda en el outbox persistido del laboratorio. Diagnóstico, contexto y reviewer usan dobles. D1, D2, E3 y F3 requieren evaluación posterior con los componentes reales.
+
 ## Diagrama
 
 ```mermaid

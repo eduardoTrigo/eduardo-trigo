@@ -54,6 +54,21 @@ class ServicioOrdenes:
     def __init__(self, repositorio: RepositorioOrdenes):
         self.repositorio = repositorio
 
+    def recuperar(self, solicitud: SolicitudComando) -> ResultadoComando | None:
+        """Consultar un efecto incierto por identidad y huella sin volver a ejecutarlo."""
+        solicitud = SolicitudComando.model_validate(solicitud)
+        with self.repositorio.transaccion() as db:
+            return self._confirmado(db, solicitud.comando.id, huella(documento(solicitud)))
+
+    @staticmethod
+    def _confirmado(db, comando_id: str, firma: str) -> ResultadoComando | None:
+        anterior = db.execute("SELECT huella, resultado FROM ordenes.comando WHERE id = %s", (comando_id,)).fetchone()
+        if anterior is None:
+            return None
+        if anterior[0] != firma:
+            raise ConflictoOrden("El identificador de comando pertenece a otra solicitud")
+        return desde_jsonb(ResultadoComando, anterior[1])
+
     def ejecutar(self, solicitud: SolicitudComando) -> ResultadoComando:
         if not isinstance(solicitud, SolicitudComando):
             raise TypeError("Se requiere una solicitud del adaptador acreditado")
@@ -64,11 +79,9 @@ class ServicioOrdenes:
         firma = huella(documento(solicitud))
         with self.repositorio.transaccion() as db:
             bloquear(db, f"comando:{cmd.id}")
-            anterior = db.execute("SELECT huella, resultado FROM ordenes.comando WHERE id = %s", (cmd.id,)).fetchone()
-            if anterior:
-                if anterior[0] != firma:
-                    raise ConflictoOrden("El identificador de comando pertenece a otra solicitud")
-                return desde_jsonb(ResultadoComando, anterior[1])
+            anterior = self._confirmado(db, cmd.id, firma)
+            if anterior is not None:
+                return anterior
 
             bloquear(db, f"orden:{cmd.orden_id}")
             actual = self.repositorio._obtener(db, cmd.orden_id)

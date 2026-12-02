@@ -76,7 +76,7 @@ Los códigos E2 son identificadores internos. E2-01 corresponde al Issue #45. La
 | E2-01 | Baseline, trazabilidad y dos especificaciones revisadas de forma independiente | Issue #45 |
 | E2-02 | Dominio, transiciones, adaptador a `OrdenSistema` y función pura con tabla D, límites y datos desconocidos. Implementación local del [Issue #47](https://github.com/eduardoTrigo/eduardo-trigo/issues/47) con 172 casos unitarios tras la revisión del [PR #48](https://github.com/eduardoTrigo/eduardo-trigo/pull/48) | E2-01, PR #46 fusionado |
 | E2-03 | Inbox, reservas, transacciones, outbox y checkpoint PostgreSQL. Implementación local del [Issue #49](https://github.com/eduardoTrigo/eduardo-trigo/issues/49) con pruebas en PostgreSQL 16 aislado | E2-02 |
-| E2-04 | Routing E1/E2 y workflow con dobles. Enlaces end-to-end de B1 a decisión pendiente | E2-02, E2-03 |
+| E2-04 | Routing E1/E2 y workflow durable con dobles, desde B1 hasta decisión o espera en el laboratorio. Implementación local del [Issue #51](https://github.com/eduardoTrigo/eduardo-trigo/issues/51) | E2-02, E2-03 |
 | E2-05 | Contexto de diagnóstico, citas y evaluación FTS con conjunto reservado | E2-01, E2-04 para integración |
 | E2-06 | LLM de análisis y reviewer con esquema, grounding y presupuesto medido | E2-04, E2-05, autorización académica del artefacto |
 | E2-07 | Adaptador de visión validado, detección de daño e integración medición/costo | E2-04, E2-08 para tráfico real, modelo NVIDIA autorizado |
@@ -87,7 +87,7 @@ Los códigos E2 son identificadores internos. E2-01 corresponde al Issue #45. La
 | E2-12 | Seguridad, concurrencia, caída de PostgreSQL, broker, enlace y corte abrupto con evidencias | E2-03, E2-06 a E2-11 para evaluación integral |
 | E2-13 | Forward y regresión oficiales en laboratorio, revisión manual, README con diagrama e INFORME actualizados | E2-12, entorno y permiso para corrector, revisión humana |
 
-E2-03 conserva snapshot, evaluación, revisión y comando junto con las reservas y el outbox. Los ensayos usan un saldo de apertura autorizado y acreditan compromisos bajo concurrencia en el dominio. E2-04 conectará esos servicios con el flujo mediante dobles. Antes del despacho operativo, quedan por acreditar las fuentes físicas de stock y disponibilidad y por probar la entrega con broker aislado. E2-08 precede a la llamada externa real de E2-07. E2-10 puede trabajar con fixtures mientras E2-09 termina la interfaz. [Persistencia y recuperación](SPEC_PERSISTENCIA_ORDENES.md)
+E2-03 conserva snapshot, evaluación, revisión y comando junto con las reservas y el outbox. Los ensayos usan un saldo de apertura autorizado y acreditan compromisos bajo concurrencia en el dominio. E2-04 conecta esos servicios al flujo de laboratorio mediante dobles. Antes del despacho operativo, quedan por acreditar las fuentes físicas de stock y disponibilidad y por probar la entrega con broker aislado. E2-08 precede a la llamada externa real de E2-07. E2-10 puede trabajar con fixtures mientras E2-09 termina la interfaz. [Persistencia y recuperación](SPEC_PERSISTENCIA_ORDENES.md)
 
 ## Evaluación, riesgos y finalización
 

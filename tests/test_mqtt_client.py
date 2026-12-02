@@ -142,3 +142,28 @@ def test_mqtt_respuestas_estrictas_y_resuscripcion(monkeypatch):
                                                       payload=r.model_dump_json().encode()))
     guardar_respuesta.assert_called_once_with(r)
     guardar_nota.assert_not_called()
+
+
+def test_puerta_e2_respeta_rutas_y_qos_sin_suscribir_cierres(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import call
+
+    from sistema.mqtt_client import conectar_mqtt
+    from test_security_messages import crear_nota
+
+    cliente = MagicMock()
+    cliente.subscribe.return_value = (mqtt.MQTT_ERR_SUCCESS, 1)
+    monkeypatch.setattr(mqtt, "Client", MagicMock(return_value=cliente))
+    nota, respuesta, sensor = MagicMock(), MagicMock(), MagicMock()
+    conectar_mqtt(encolar_nota=nota, encolar_respuesta=respuesta, encolar_sensor=sensor)
+    cliente.on_connect(cliente, None, None, 0, None)
+    assert cliente.subscribe.call_args_list == [call(Topicos.RECORRIDAS), call(Topicos.RESPUESTAS, qos=1),
+                                               call("planta/sensores/#", qos=0), call(Topicos.ENERGIA, qos=1)]
+    for topico in ("planta/desconocido", "planta/cierres"):
+        cliente.on_message(cliente, None, SimpleNamespace(topic=topico, payload=crear_nota().model_dump_json().encode()))
+    cliente.on_message(cliente, None, SimpleNamespace(topic=Topicos.RECORRIDAS, payload=b"{}"))
+    nota.assert_not_called()
+    respuesta.assert_not_called()
+    for topico in ("planta/sensores/B-101/presion_descarga", Topicos.ENERGIA):
+        cliente.on_message(cliente, None, SimpleNamespace(topic=topico, payload=b"{}"))
+    assert sensor.call_args_list == [call("planta/sensores/B-101/presion_descarga", b"{}"), call(Topicos.ENERGIA, b"{}")]

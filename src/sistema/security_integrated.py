@@ -11,6 +11,7 @@ PIA3_ENABLE_OUTBOX=1.
 import logging
 import os
 import signal
+import sys
 import threading
 from functools import partial
 from pathlib import Path
@@ -271,6 +272,17 @@ def main():
         logger.info("Sistema integrado detenido")
 
 
+def ejecutar(argumentos: list[str]) -> None:
+    if argumentos and argumentos[0] == "--laboratorio-ordenes":
+        from sistema.ordenes.laboratorio import cli
+
+        cli(argumentos[1:])
+        return
+    if argumentos:
+        raise SystemExit("Modo de ejecución desconocido")
+    main()
+
+
 if __name__ == "__main__":
     signal.signal(signal.SIGTERM, signal.default_int_handler)
-    main()
+    ejecutar(sys.argv[1:])
