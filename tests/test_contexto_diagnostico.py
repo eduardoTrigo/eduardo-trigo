@@ -16,10 +16,11 @@ from sistema.contexto_diagnostico import CANTIDAD_CHUNKS, CORPUS_DIAGNOSTICO, se
 from sistema.contexto_diagnostico_lecturas import LecturasDiagnostico
 from sistema.ordenes.inbox import CapturaEscalado
 from sistema.ordenes.laboratorio import AdaptadorGuion, CasoGuion, GuionLaboratorio, transporte_fixture
+from sistema.ordenes.modelos import PropuestaOrden
 from sistema.ordenes.persistencia import RepositorioOrdenes, desde_jsonb
 from sistema.ordenes.workflow import WorkflowOrdenes, id_orden
 from sistema.ordenes.workflow_modelos import (
-    CasoOrdenes, ContextoCaso, Diagnostico, EstadoWorkflow, ReferenciaEvidencia, RevisionCandidato,
+    MAX_EVIDENCIAS, CasoOrdenes, ContextoCaso, Diagnostico, EstadoWorkflow, ReferenciaEvidencia, RevisionCandidato,
 )
 from sistema.plant_tool_models import ErrorTool
 from sistema.postgres import ConfiguracionPostgres
@@ -121,6 +122,28 @@ def test_revision_manipulada_no_sustituye_el_detalle_previo():
     resultado = seleccionar_evidencia(caso(inicial, nueva), (nueva, inicial)).evidencias[0]
     assert resultado.revisiones == (1, 2) and resultado.revision == 1 and resultado.variable == "vibracion"
     assert "detalle_inconsistente_con_el_evento" in resultado.omisiones
+
+
+@pytest.mark.parametrize(("detalle", "omision"), [
+    ({"contexto_parte": {"parte_id": [], "nota_id": {}, "ts": CORTE.isoformat()}}, "parte_sin_vinculo_al_incidente"),
+    ({"tendencias": [{"variable": ["vibracion"], "unidad": "mm/s", "estado": "disponible",
+                      "desde": (CORTE - timedelta(minutes=1)).isoformat(), "hasta": CORTE.isoformat()}]},
+     "identidad_tendencia_invalida"),
+])
+def test_detalle_b1_malformado_se_omite_sin_perder_el_evento(detalle, omision):
+    evento = captura("invalidos", **detalle)
+    salida = LecturasDiagnostico(CONFIG_SIN_POSTGRES, transporte_fixture(FIXTURE)).contextualizar(
+        caso(evento), (evento,), monotonic() + 3,
+    )
+    evidencia, = salida.diagnostico.contexto.entrada_actual.caso.evidencias
+    assert evidencia.evento_id == "invalidos" and omision in evidencia.omisiones
+
+
+def test_corte_sin_ventana_representable_se_clasifica_como_entrada_invalida():
+    evento = captura("fecha-limite", 0, ts=datetime.min.replace(tzinfo=timezone.utc))
+    adaptador = LecturasDiagnostico(CONFIG_SIN_POSTGRES, transporte_fixture(FIXTURE))
+    with pytest.raises(ErrorContexto, match="entrada_temporal_invalida"):
+        adaptador.contextualizar(caso(evento), (evento,), monotonic() + 3)
 
 
 def test_inyeccion_es_dato_y_no_define_consultas(monkeypatch):
@@ -313,3 +336,90 @@ def test_replay_y_evidencia_tardia_en_checkpoint(postgres):
     assert flujo.checkpoints.obtener(incidente) == actual
     assert repo.obtener(id_orden(incidente)) is None and adaptador.preparar(None, None, None, None) is None
     assert not json.loads(estado.contexto.model_dump_json())["hallazgos"]
+
+
+@pytest.mark.parametrize("masivo", [True, False], ids=["presupuesto", "entrada-invalida"])
+def test_lote_continua_tras_incidente_bloqueado(postgres, masivo, monkeypatch):
+    primero, segundo = f"PR54-{uuid4().hex}", f"PR54-{uuid4().hex}"
+    cantidad = MAX_EVIDENCIAS if masivo else 1
+    entradas = tuple(captura(f"B1-{primero}-{i:03}", 0, correlation=primero,
+                             equipo="B-101" if masivo else "tag no normalizado") for i in range(cantidad))
+    posterior = captura(f"B1-{segundo}", 0, correlation=segundo)
+    lecturas = LecturasDiagnostico(postgres, transporte_fixture(FIXTURE))
+    adaptador = AdaptadorGuion(GuionLaboratorio(casos=()), lecturas)
+    repo = RepositorioOrdenes(postgres)
+    flujo = WorkflowOrdenes(repo, adaptador)
+    for item in (*entradas, posterior):
+        flujo.inbox.recibir(item)
+    listos = flujo.inbox.incidentes_listos
+    monkeypatch.setattr(flujo.inbox, "incidentes_listos",
+                        lambda *a, **k: tuple(c for c in listos(*a, **k) if c in (primero, segundo)))
+    flujo.procesar(limite=100)
+    bloqueado = flujo.checkpoints.obtener(primero)
+    assert bloqueado.correlation_id == primero and bloqueado.nodo == "bloqueado"
+    assert bloqueado.estado["motivo"] == ("contexto_presupuesto_insuficiente" if masivo else "entrada_invalida")
+    assert flujo.checkpoints.obtener(segundo).estado["contexto"]["diagnostico"]
+    if masivo:
+        estado = desde_jsonb(EstadoWorkflow, bloqueado.estado)
+        assert estado.pasos == 1 and estado.activo_ms == estado.limites.cuota_paso_ms
+        assert estado.caso.recibidas == MAX_EVIDENCIAS
+        assert {(r.evento_id, r.revision) for r in estado.caso.referencias} == {(c.evento.id, 0) for c in entradas}
+    assert flujo.inbox.leer_incidente(primero, limite=MAX_EVIDENCIAS)[0] == cantidad
+    flujo = WorkflowOrdenes(repo, adaptador)
+    flujo.procesar(limite=100)
+    assert flujo.avanzar(primero) == bloqueado
+    assert bloqueado.intentos == 0 and not bloqueado.comandos_confirmados
+    assert repo.obtener(id_orden(primero)) is None and repo.obtener(id_orden(segundo)) is None
+
+
+@pytest.mark.parametrize(("error", "nodo", "motivo", "intentos"), [
+    (TimeoutError(), "contexto", "lectura_transitoria_agotada", 1),
+    (ErrorContexto("entrada_sensible"), "espera_evidencia", "entrada_invalida", 0),
+    (ErrorContexto("memoria_invalida"), "espera_evidencia", "entrada_invalida", 0),
+    (ErrorContexto("entrada_temporal_invalida"), "espera_evidencia", "entrada_invalida", 0),
+    (ErrorContexto("contador_tokens_invalido"), "contexto", None, 1),
+])
+def test_workflow_distingue_timeout_entrada_y_defecto_interno(postgres, error, nodo, motivo, intentos):
+    incidente = f"PR54-{uuid4().hex}"
+
+    class Adaptador(AdaptadorGuion):
+        def contextualizar(self, caso, evidencia, plazo):
+            raise error
+
+    repo = RepositorioOrdenes(postgres)
+    flujo = WorkflowOrdenes(repo, Adaptador(GuionLaboratorio(casos=())))
+    flujo.inbox.recibir(captura(f"B1-{incidente}", 0, correlation=incidente))
+    assert flujo.avanzar(incidente).nodo == "contexto"
+    if motivo is None:
+        with pytest.raises(ErrorContexto, match="contador_tokens_invalido"):
+            flujo.avanzar(incidente)
+    else:
+        flujo.avanzar(incidente)
+    checkpoint = flujo.checkpoints.obtener(incidente)
+    assert (checkpoint.nodo, checkpoint.estado["motivo"], checkpoint.intentos) == (nodo, motivo, intentos)
+    assert checkpoint.estado["pasos"] == 1 and checkpoint.estado["activo_ms"] == 3000
+    assert repo.obtener(id_orden(incidente)) is None
+
+
+def test_contexto_disponible_no_habilita_acreditacion(postgres):
+    incidente = f"PR54-{uuid4().hex}"
+    evento = captura(f"B1-{incidente}", 0, correlation=incidente)
+    guion = GuionLaboratorio(casos=(CasoGuion(
+        evento_id=evento.evento.id, contexto=ContextoCaso(referencias=()),
+        diagnostico=Diagnostico(ruta="candidato", observado="B-101", raiz="B-101", motivo="Ensayo",
+                                referencias=(ReferenciaEvidencia(evento_id=evento.evento.id, revision=0),),
+                                propuesta=PropuestaOrden(equipo="B-101", tareas=("T-B-VAL",))),
+        revision=RevisionCandidato(favorable=True, motivo="Ensayo"),
+    ),))
+
+    class Adaptador(AdaptadorGuion):
+        def preparar(self, caso, diagnostico, identidad, plazo):
+            pytest.fail("El contexto de laboratorio no puede llegar a la acreditación")
+
+    repo = RepositorioOrdenes(postgres)
+    flujo = WorkflowOrdenes(repo, Adaptador(guion, LecturasDiagnostico(postgres, transporte_fixture(FIXTURE))))
+    flujo.inbox.recibir(evento)
+    for _ in range(5):
+        checkpoint = flujo.avanzar(incidente)
+    assert checkpoint.nodo == "espera_evidencia" and checkpoint.estado["motivo"] == "hechos_operativos_ausentes"
+    assert not checkpoint.comandos_confirmados and repo.obtener(id_orden(incidente)) is None

@@ -45,6 +45,15 @@ python scripts/evaluar_contexto_diagnostico.py --grupo todos --salida tmp/i53-ra
 
 El informe JSON incluye citas ordenadas, estado de elegibilidad, distractores, errores y cobertura por caso. Para las integraciones del adaptador, habilitar `PIA3_DIAGNOSTICO_INTEGRATION=1` y ejecutar `python -m pytest tests/test_contexto_diagnostico.py`. [Fixture HTTP](../scripts/datos/planta_contexto_diagnostico.json) · [Evaluador](../scripts/evaluar_contexto_diagnostico.py)
 
+### Revisión del PR #54
+
+La repetición con los ocho casos congelados devolvió las mismas citas en el mismo orden y conservó **8 de 20 citas esperadas** dentro del contexto. Las 70 resoluciones de los diez primeros candidatos siguieron con aplicabilidad indeterminada y cero adquirieron elegibilidad confirmada. La auditoría por caso registra el equipo, la resolución y si el extracto se incluyó, se descartó o se omitió por presupuesto.
+
+- **Pérdida de aceite.** Las citas esperadas `TX350-D §8.6` y `MBP-4 §6.6` quedaron en los puestos 5 y 8. El adaptador arma el contexto con hasta cuatro candidatos por equipo.
+- **Vibración y desgaste.** `TX350-D §8.5` llegó en el tercer puesto y la auditoría registró su omisión por presupuesto. Las otras dos citas esperadas quedaron en los puestos 6 y 9, fuera de los cuatro candidatos del contexto.
+
+El máximo de reserva fue de 4.145 tokens aproximados y 14.132 bytes. En F09, retirar las resoluciones de extractos omitidos redujo el contexto de 4.155 a 4.009 tokens. Los parámetros de consulta y ranking y los límites del context builder conservaron sus valores. La selección para el diagnóstico semántico queda en E2-06.
+
 ## Reproducción
 
 La corrida del 27 de noviembre de 2026 usó la suite de 71 preguntas y el evaluador `corpus.evaluar.evaluar(buscar, suite)` del simulador `ab65b95e911731351dba395817a74a8cc60da2b2`. El adaptador devuelve citas únicas en orden. El evaluador solicita hasta 20 para calcular MRR y usa los cortes 1, 3, 5 y 10. El script verifica las huellas del evaluador, las preguntas y los fragmentos y comprueba el corpus de PostgreSQL antes de comparar las variantes. [Evaluador oficial](https://github.com/NovitSoftware/academia2026-tp/blob/ab65b95e911731351dba395817a74a8cc60da2b2/planta/corpus/evaluar.py)

@@ -9,6 +9,7 @@ from uuid import NAMESPACE_URL, uuid5
 from planta_contrato import EstadoOrden
 from pydantic import ValidationError
 
+from sistema.context_builder import ErrorContexto
 from sistema.execution_budget import AisladorLecturas, ConsumoEjecucion, ControlEjecucion, CorteEjecucion, PresupuestoEjecucion
 from sistema.ordenes.catalogo import consolidar_repuestos
 from sistema.ordenes.checkpoint import CheckpointOrdenes, RepositorioCheckpoints
@@ -68,7 +69,17 @@ class WorkflowOrdenes:
     def _avanzar(self, correlation_id):
         previo = self.checkpoints.obtener(correlation_id)
         if previo is None:
-            caso = self._caso(correlation_id)
+            try:
+                caso = self._caso(correlation_id)
+            except ValidationError:
+                inicial = CheckpointOrdenes(
+                    thread_id=correlation_id, correlation_id=correlation_id, revision=0,
+                    version_workflow=VERSION_WORKFLOW, nodo="bloqueado",
+                    estado={"motivo": "entrada_invalida", "pasos": 0, "activo_ms": 0},
+                )
+                self.checkpoints.guardar(inicial)
+                logger.info("workflow_ordenes correlation_id=%s nodo=bloqueado motivo=entrada_invalida", correlation_id)
+                return inicial
             if caso is None:
                 return None
             estado = EstadoWorkflow(caso=caso, limites=self.limites)
@@ -83,10 +94,15 @@ class WorkflowOrdenes:
             return inicial
         if previo.version_workflow != VERSION_WORKFLOW:
             raise ConflictoOrden("El incidente usa otra versión del workflow")
-        estado = desde_jsonb(EstadoWorkflow, previo.estado)
         nodo = previo.nodo
+        if nodo == "bloqueado" and previo.estado.get("motivo") == "entrada_invalida" and "caso" not in previo.estado:
+            return previo
+        estado = desde_jsonb(EstadoWorkflow, previo.estado)
         if nodo in ("espera_evidencia", "sin_orden"):
-            caso = self._caso(correlation_id)
+            try:
+                caso = self._caso(correlation_id)
+            except ValidationError:
+                return self._cerrar(previo, estado, "bloqueado", "entrada_invalida")
             if caso is None or caso.recibidas <= estado.caso.recibidas:
                 return previo
             nuevo = EstadoWorkflow(caso=caso, limites=estado.limites, pasos=estado.pasos, activo_ms=estado.activo_ms,
@@ -124,6 +140,13 @@ class WorkflowOrdenes:
         except (TimeoutError, CorteEjecucion):
             agotada = reservado.model_copy(update={"motivo": "lectura_transitoria_agotada"})
             return self._guardar(preparado, agotada, nodo, intentos=preparado.intentos)
+        except ErrorContexto as error:
+            if nodo == "contexto":
+                if error.codigo == "presupuesto_insuficiente":
+                    return self._cerrar(preparado, reservado, "bloqueado", "contexto_presupuesto_insuficiente")
+                if error.codigo in {"entrada_sensible", "memoria_invalida", "entrada_temporal_invalida"}:
+                    return self._cerrar(preparado, reservado, "espera_evidencia", "entrada_invalida")
+            raise
         except TransicionInvalida:
             if nodo != "revision":
                 raise

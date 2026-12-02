@@ -5,7 +5,7 @@ import logging
 from datetime import date, datetime, timedelta, timezone
 from time import monotonic
 
-from sistema.context_builder import construir_contexto
+from sistema.context_builder import ErrorContexto, construir_contexto
 from sistema.context_builder_models import (
     Alcance, DatosDiagnostico, FalloFuente, Lectura, OrdenesDiagnostico, Presupuesto,
     RelacionDiagnostico, SolicitudContextoDiagnostico,
@@ -39,9 +39,9 @@ def _indicios(entrada):
             yield evidencia.equipo, regla.get("variable_canonica"), regla.get("observacion")
 
 
-def _raiz_candidata(entrada, pares, terminos):
+def _raiz_candidata(entrada, pares, terminos, fecha_planta):
     observado = entrada.equipo_observado
-    if entrada.corte.astimezone(_ZONA_PLANTA).date() < _VIGENCIA_TOPOLOGIA or observado not in _BOMBAS or (
+    if fecha_planta < _VIGENCIA_TOPOLOGIA or observado not in _BOMBAS or (
         (observado, "presion_succion") not in pares and "cavitación succión" not in terminos
     ):
         return None
@@ -71,12 +71,18 @@ class LecturasDiagnostico:
 
     def obtener(self, entrada, plazo, *, top_k=4):
         observado, corte = entrada.equipo_observado, entrada.corte
+        try:
+            fecha_planta = corte.astimezone(_ZONA_PLANTA).date()
+            desde_ordenes = corte - timedelta(days=180)
+            desde_muestras = corte - timedelta(minutes=10)
+        except OverflowError:
+            raise ErrorContexto("entrada_temporal_invalida") from None
         oficial = cargar_referencia()
         indicios = tuple(_indicios(entrada))
         terminos = terminos_tecnicos(texto for _, _, texto in indicios if isinstance(texto, str))
         pares = tuple(sorted({(tag, variable) for tag, variable, _ in indicios
                              if isinstance(variable, str) and variable in oficial.equipos.get(tag, {})}))
-        raiz = _raiz_candidata(entrada, pares, terminos)
+        raiz = _raiz_candidata(entrada, pares, terminos, fecha_planta)
         equipos = (observado, raiz.candidato) if raiz else (observado,)
         entrada = entrada.model_copy(update={"raiz_candidata": raiz})
         if raiz and _AGUAS_ARRIBA[raiz.candidato] in oficial.equipos.get(raiz.candidato, {}):
@@ -107,11 +113,10 @@ class LecturasDiagnostico:
         definiciones = tuple(
             leer("consultar_equipos", {"tag": tag, "limite": 1}, Pagina[Equipo]) for tag in equipos
         )
-        desde_ordenes = corte - timedelta(days=180)
         # La página oficial no repite el filtro. Se agrega al envelope de procedencia al validar la lectura.
         ordenes = self._ordenes(leer, equipos, desde_ordenes, corte)
-        documentos, citas = self._documentos(entrada, equipos, pares, terminos, definiciones, ordenes, fallos, plazo, top_k)
-        desde_muestras = corte - timedelta(minutes=10)
+        documentos, citas = self._documentos(corte, fecha_planta, equipos, pares, terminos, definiciones, ordenes,
+                                            fallos, plazo, top_k)
         pendientes = [par for par in pares if par not in cubiertos]
         if raiz:
             pendientes.sort(key=lambda par: (par[0] == observado, par[1] != "presion_succion"))
@@ -171,14 +176,14 @@ class LecturasDiagnostico:
     def _orden_al_corte(orden, corte):
         return all(f is None or f <= corte for f in (orden.fecha, orden.fecha_inicio, orden.fecha_cierre, orden.fecha_aviso))
 
-    def _documentos(self, entrada, equipos, pares, terminos, definiciones, ordenes, fallos, plazo, top_k):
-        documentos, resoluciones = [], {}
+    def _documentos(self, corte, fecha_planta, equipos, pares, terminos, definiciones, ordenes, fallos, plazo, top_k):
+        documentos, resoluciones = [], []
         obtenida_en = None
         for equipo, lectura in zip(equipos, definiciones, strict=True):
             definicion = lectura.dato.items[0] if lectura and lectura.dato.items else None
             variables = tuple(v for tag, v in pares if tag == equipo)
             antecedentes = (o.descripcion for p in ordenes if p.dato.equipo == equipo
-                            for o in p.dato.items if o.descripcion and self._orden_al_corte(o, entrada.corte))
+                            for o in p.dato.items if o.descripcion and self._orden_al_corte(o, corte))
             try:
                 consultas = consultas_documentales(equipo, variables, terminos, definicion=definicion,
                                                    antecedentes=antecedentes, top_k=top_k)
@@ -187,17 +192,14 @@ class LecturasDiagnostico:
                 recuperador = RecuperadorPostgres(
                     self.config, CORPUS_DIAGNOSTICO, plazo=min(plazo, monotonic() + 0.85),
                     revision=SHA_SIMULADOR, cantidad_chunks=CANTIDAD_CHUNKS,
-                    fecha_corte=entrada.corte.astimezone(_ZONA_PLANTA).date(),
+                    fecha_corte=fecha_planta,
                 )
                 with recuperador.lote_lectura() as lector:
                     lote = self._buscar_lote(lector, consultas)
                     verificadas = lector.resolver_citas(lote, equipo)
                 obtenida_en = datetime.now(timezone.utc)
-                for item, verificacion in zip(lote.resultados, verificadas, strict=True):
-                    previa = resoluciones.get(item.cita)
-                    if previa is None or previa.estado != "verificada" and verificacion.estado == "verificada":
-                        resoluciones[item.cita] = verificacion
-                    documentos.append(item)
+                documentos.extend(lote.resultados)
+                resoluciones.extend(verificadas)
             except ErrorTool as error:
                 fallos.append(FalloFuente(fuente="buscar_manuales", estado=_estado(error)))
             except (TypeError, ValueError):
@@ -207,7 +209,7 @@ class LecturasDiagnostico:
             lote = Lectura[ResultadoManuales](obtenida_en=obtenida_en, dato=ResultadoManuales(
                 corpus=CORPUS_DIAGNOSTICO, modo="textual_postgresql", resultados=documentos,
             ))
-        return lote, tuple(resoluciones.values())
+        return lote, tuple(resoluciones)
 
     @staticmethod
     def _buscar_lote(lector, consultas):

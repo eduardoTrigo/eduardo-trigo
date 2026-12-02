@@ -4,7 +4,7 @@ from math import isfinite
 from typing import Annotated, Generic, Literal, TypeVar
 
 from planta_contrato import FilaParte, NotaRecorrida
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, FiniteFloat, JsonValue, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, FiniteFloat, JsonValue, field_validator, model_validator
 
 from sistema.plant_tool_models import (
     Codigo, Equipo, HistorialSensores, ListaMateriales, Material, Orden, Pagina, PaginaReferencia,
@@ -337,7 +337,13 @@ class ContextoModelo(ContratoContexto):
     contradicciones: tuple[Contradiccion, ...]
     estado_fuentes: tuple[DecisionContexto, ...]
     entrada_actual: EntradaActual | EntradaCasoDiagnostico
-    citas_resueltas: tuple[ResolucionCita, ...] = Field(default=(), exclude_if=lambda valor: not valor)
+    citas_resueltas: tuple[ResolucionCita, ...] = Field(default=(), validate_default=True, exclude_if=lambda valor: not valor)
+
+    @field_validator("citas_resueltas", mode="before")
+    @classmethod
+    def citas_con_extracto(cls, _valor, info):
+        # Los checkpoints anteriores podían incluir resoluciones de extractos omitidos.
+        return tuple(d.resolucion for d in info.data.get("documentos", ()) if d.resolucion is not None)
 
 
 class UsoContexto(ContratoContexto):
@@ -348,10 +354,21 @@ class UsoContexto(ContratoContexto):
     reserva_salida: int
 
 
+class RegistroRecuperacion(ContratoContexto):
+    resolucion: ResolucionCita
+    destino: Literal["incluida", "omitida_presupuesto", "descartada"]
+
+
 class ResultadoContexto(ContratoContexto):
     contexto: ContextoModelo
     decisiones: tuple[DecisionContexto, ...]
     uso: UsoContexto
+    auditoria_retrieval: Annotated[tuple[RegistroRecuperacion, ...], Field(max_length=20)] = Field(
+        default=(), exclude_if=lambda valor: not valor,
+    )
+    contradicciones_omitidas: Annotated[tuple[Contradiccion, ...], Field(max_length=32)] = Field(
+        default=(), exclude_if=lambda valor: not valor,
+    )
 
     def serializar_contexto(self) -> str:
         return self.contexto.model_dump_json(exclude_none=False)

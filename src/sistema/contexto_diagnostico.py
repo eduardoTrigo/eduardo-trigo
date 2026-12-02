@@ -63,6 +63,11 @@ def _muestras(datos, clave, corte, omisiones):
 
 def _tendencias(datos, corte, omisiones):
     for tendencia in _objetos(datos, "tendencias"):
+        variable, unidad = tendencia.get("variable"), tendencia.get("unidad")
+        if (not isinstance(variable, str) or len(variable) > 64 or not _VARIABLE.fullmatch(variable)
+                or not isinstance(unidad, str) or not 1 <= len(unidad) <= 40):
+            omisiones.add("identidad_tendencia_invalida")
+            continue
         desde, hasta = _fecha(tendencia.get("desde")), _fecha(tendencia.get("hasta"))
         if desde is None or hasta is None or not desde <= hasta <= corte:
             omisiones.add("ventana_fuera_del_corte_o_invalida")
@@ -109,7 +114,8 @@ def _contenido(captura, datos, corte, notas_del_caso):
     parte = datos.get("contexto_parte")
     if isinstance(parte, dict):
         fecha = _fecha(parte.get("ts"))
-        if (parte.get("parte_id"), parte.get("nota_id")) in notas_del_caso and fecha and fecha <= corte:
+        vinculo = parte.get("parte_id"), parte.get("nota_id")
+        if all(isinstance(id_, str) for id_ in vinculo) and vinculo in notas_del_caso and fecha and fecha <= corte:
             detalle["parte_asociado"] = {k: parte[k] for k in ("parte_id", "nota_id", "ts", "version") if k in parte}
         else:
             omisiones.add("parte_sin_vinculo_al_incidente")

@@ -12,7 +12,8 @@ from pydantic import AwareDatetime, TypeAdapter
 from sistema.context_builder_models import (
     CoberturaHistorian, ContextoModelo, Contradiccion, ContratoTool, DecisionContexto, DocumentoContexto,
     EntradaActual, EntradaCasoDiagnostico, EntradaContexto, MemoriaContexto, MemoriaNota, OrdenesDiagnostico, PaginaContexto,
-    RespuestaMemoria, ResultadoContexto, ResultadoTool, SolicitudContextoDiagnostico, Tool, UsoContexto, VersionMemoria,
+    RegistroRecuperacion, RespuestaMemoria, ResultadoContexto, ResultadoTool, SolicitudContextoDiagnostico,
+    Tool, UsoContexto, VersionMemoria,
 )
 from sistema.part_memory_store import CapturaMemoria
 from sistema.plant_tool_models import (
@@ -377,27 +378,17 @@ class _Seleccion:
         lectura = self.solicitud.datos.documentos
         vistas = set()
         citas = self.diagnostico.datos.citas if self.diagnostico else ()
-        por_cita = {c.cita: c for c in citas}
+        por_cita = {}
+        for cita in citas:
+            por_cita.setdefault(cita.cita, []).append(cita)
         for lote in self.lecturas(fuente, (lectura,) if lectura else ()):
             if not lote.dato.resultados:
                 self.marcar(fuente, "vacia")
             for item in sorted(lote.dato.resultados, key=lambda r: (r.posicion, r.cita, r.model_dump_json())):
                 verificacion = None
                 if self.diagnostico:
-                    verificacion = por_cita.get(item.cita)
-                    if (not verificacion or verificacion.corpus != lote.dato.corpus
-                            or verificacion.equipo not in self.solicitud.alcance.equipos):
-                        self.marcar(fuente, "invalida")
-                        continue
-                    if verificacion.estado != "verificada":
-                        estado = verificacion.estado
-                        decision = {"fuera_del_corte": "fuera_de_alcance", "obsoleta": "obsoleta",
-                                    "no_aplicable": "no_aplicable", "indeterminada": "indeterminada"}
-                        self.marcar(fuente, decision.get(estado, "invalida"))
-                        if estado != "indeterminada":
-                            continue
-                    if not verificacion.sha_texto or verificacion.huella_contenido != item.huella_contenido():
-                        self.marcar(fuente, "invalida")
+                    verificacion = self._resolver_documento(item, lote.dato.corpus, por_cita.get(item.cita, ()))
+                    if verificacion is None:
                         continue
                 if item.vigente is False:
                     self.marcar(fuente, "obsoleta")
@@ -417,6 +408,32 @@ class _Seleccion:
                     ))
                     self.marcar(fuente, "seleccionada")
 
+    def _resolver_documento(self, item, corpus, resoluciones):
+        decision = {"fuera_del_corte": "fuera_de_alcance", "obsoleta": "obsoleta",
+                    "no_aplicable": "no_aplicable", "indeterminada": "indeterminada"}
+        huella = item.huella_contenido()
+        elegibles = []
+        if not resoluciones:
+            self.marcar("buscar_manuales", "invalida")
+        for verificacion in resoluciones:
+            estado = verificacion.estado
+            if (verificacion.corpus != corpus or verificacion.equipo not in self.solicitud.alcance.equipos
+                    or estado in {"verificada", "indeterminada"} and (
+                        not verificacion.sha_texto or verificacion.huella_contenido != huella
+                    )
+                    or estado == "verificada" and (
+                        item.vigente is not True or item.aplicabilidad.estado != "confirmada"
+                    )):
+                self.marcar("buscar_manuales", "invalida")
+                continue
+            if estado != "verificada":
+                self.marcar("buscar_manuales", decision.get(estado, "invalida"))
+            if estado in {"verificada", "indeterminada"}:
+                elegibles.append(verificacion)
+        # El alcance del equipo observado prevalece para un extracto compartido.
+        observado = self.diagnostico.caso.equipo_observado
+        return min(elegibles, key=lambda c: (c.equipo != observado, c.equipo, c.estado), default=None)
+
     def contradicciones(self):
         citas = {d.resultado.cita: d for d in self.documentos if d.resultado.tipo_documento != "historial"}
         resultados = []
@@ -429,6 +446,11 @@ class _Seleccion:
             vistos.add(clave)
             if limite.cita not in citas or _SENSIBLE.search(clave):
                 self.marcar("buscar_manuales", "fuera_de_alcance")
+                continue
+            resolucion = citas[limite.cita].resolucion
+            if self.diagnostico and (resolucion is None or resolucion.estado != "verificada"
+                                     or resolucion.equipo != limite.tag):
+                self.marcar("buscar_manuales", "indeterminada")
                 continue
             oficial = self.limites.get((limite.tag, limite.variable))
             if oficial is None or (valor := getattr(oficial[0], limite.tipo)) is None:
@@ -443,6 +465,14 @@ class _Seleccion:
                     obtenida_en=obtenida_en, corpus=citas[limite.cita].corpus, documento=limite,
                 ))
         return tuple(resultados)
+
+    def contradicciones_recortadas(self, contradicciones):
+        documentos = {(d.corpus, d.resultado.cita) for d in self.documentos}
+        sensores = {(s["tag"], s["variable"]) for bloque in self.resultados
+                    if bloque.naturaleza == "definicion_oficial" for s in bloque.datos["sensores"]}
+        return tuple(c for c in contradicciones if (
+            (c.corpus, c.documento.cita) not in documentos or (c.documento.tag, c.documento.variable) not in sensores
+        ))
 
     def memoria(self) -> MemoriaContexto:
         consulta = self.solicitud.memoria
@@ -577,6 +607,7 @@ def construir_contexto(
     seleccion.historian()
     seleccion.referencias()
     seleccion.seleccionar_documentos()
+    resoluciones_seleccionadas = tuple(d.resolucion for d in seleccion.documentos if d.resolucion is not None)
     memoria = MemoriaContexto(sincronizacion="no_encontrada") if diagnostico else seleccion.memoria()
     entrada = (EntradaCasoDiagnostico(caso=solicitud.caso) if diagnostico
                else EntradaActual(tarea=solicitud.tarea, nota=solicitud.nota))
@@ -629,27 +660,38 @@ def construir_contexto(
         if contar(memoria.datos.model_dump_json()) > presupuesto.tope_memoria:
             raise ErrorContexto("presupuesto_insuficiente")
 
+    omitidas = ()
     while True:
+        recortadas = seleccion.contradicciones_recortadas(contradicciones)
+        seleccion.marcar("buscar_manuales", "omitido_presupuesto", len(recortadas) - len(omitidas))
+        omitidas = recortadas
         decisiones = seleccion.informe()
         contexto = ContextoModelo(
             instrucciones_confiables=reglas, contratos_tools=contratos,
             documentos=tuple(seleccion.documentos), memoria=memoria,
             paginas_fuente=tuple(seleccion.paginas), resultados_tools=tuple(seleccion.resultados),
-            contradicciones=contradicciones,
+            contradicciones=tuple(c for c in contradicciones if c not in omitidas),
             estado_fuentes=tuple(
                 d for d in decisiones if d.estado in _ESTADOS_CONTEXTUALES
                 or (d.fuente in fuentes_paginadas and d.estado in _TRANSFORMACIONES_PAGINADAS)
             ),
             entrada_actual=entrada,
-            citas_resueltas=solicitud.datos.citas if diagnostico else (),
         )
         serializado = contexto.model_dump_json(exclude_none=False)
         tokens, bytes_serializados = contar(serializado), len(serializado.encode())
         if tokens <= presupuesto.disponible and bytes_serializados <= presupuesto.max_bytes:
-            return ResultadoContexto(contexto=contexto.model_copy(deep=True), decisiones=decisiones, uso=UsoContexto(
-                aproximado=contar_tokens is None, tokens=tokens, bytes_serializados=bytes_serializados,
-                entrada_disponible=presupuesto.disponible, reserva_salida=presupuesto.reserva_salida,
-            ))
+            auditoria = tuple(RegistroRecuperacion(
+                resolucion=cita,
+                destino=("incluida" if cita in contexto.citas_resueltas else
+                         "omitida_presupuesto" if cita in resoluciones_seleccionadas else "descartada"),
+            ) for cita in solicitud.datos.citas) if diagnostico else ()
+            return ResultadoContexto(
+                contexto=contexto.model_copy(deep=True), decisiones=decisiones, auditoria_retrieval=auditoria,
+                contradicciones_omitidas=omitidas, uso=UsoContexto(
+                    aproximado=contar_tokens is None, tokens=tokens, bytes_serializados=bytes_serializados,
+                    entrada_disponible=presupuesto.disponible, reserva_salida=presupuesto.reserva_salida,
+                ),
+            )
         if seleccion.resultados:
             _recortar_tool(seleccion)
         elif seleccion.documentos:

@@ -69,7 +69,10 @@ def evaluar_caso(adaptador, datos):
     lectura_ms = (monotonic() - inicio) * 1000
     lote = solicitud.datos.documentos
     candidatos = sorted(lote.dato.resultados, key=lambda r: (r.posicion, r.cita)) if lote else ()
-    resoluciones = {r.cita: r.estado for r in solicitud.datos.citas}
+    resoluciones = {}
+    for r in solicitud.datos.citas:
+        if r.cita not in resoluciones or r.estado == "verificada":
+            resoluciones[r.cita] = r.estado
     citas = list(dict.fromkeys(r.cita for r in candidatos))[:10]
     elegibles = [c for c in citas if resoluciones.get(c) == "verificada"]
     inicio = monotonic()
@@ -88,6 +91,7 @@ def evaluar_caso(adaptador, datos):
             "evidencias": len(salida.contexto.entrada_actual.caso.evidencias),
             "equipos": solicitud.alcance.equipos, "paginas": len(salida.contexto.paginas_fuente),
             "citas": [d.resultado.cita for d in salida.contexto.documentos],
+            "auditoria_retrieval": [r.model_dump(mode="json") for r in salida.auditoria_retrieval],
             "esperadas_incluidas": sorted(esperadas.intersection(d.resultado.cita for d in salida.contexto.documentos)),
             "uso": salida.uso.model_dump(),
         },

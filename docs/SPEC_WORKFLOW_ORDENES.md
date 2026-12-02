@@ -8,6 +8,8 @@ Un evento `Escalado` inicia un proceso durable de diagnóstico, borrador, decisi
 
 El modo `--laboratorio-ordenes --sqlite <ruta> --guion <ruta> --planta-fixture scripts/datos/planta_contexto_diagnostico.json` exige una base aislada `pia3_i53_*`, loopback y un rol sin permisos administrativos. La opción activa HTTP en memoria con datos de ensayo, consultas FTS reales a PostgreSQL y dobles para el diagnóstico y la revisión. La composición devuelve ausencia de acreditación. El workflow mantiene ese bloqueo para cualquier adaptador que entregue este contexto E2-05. Las reglas de recuperación de comandos preparados y efectos confirmados siguen en el cursor durable. [Entrada del laboratorio](../src/sistema/ordenes/laboratorio.py) · [Pruebas](../tests/test_contexto_diagnostico.py)
 
+Si los datos obligatorios del contexto exceden el presupuesto después de compactar, el nodo guarda `bloqueado` con el motivo `contexto_presupuesto_insuficiente`, la cuota del intento ya reservada y las referencias del caso. El lote continúa con los demás incidentes. Este desenlace es terminal. Un timeout conserva el cursor `contexto` con los intentos ya consumidos y queda sujeto a la política de reintentos. Las entradas inválidas del ensamblador esperan evidencia. Si el escalado persistido impide construir el caso inicial, se guarda `bloqueado` con `entrada_invalida` y se conserva su correlación con el inbox. Los defectos internos, como un resultado inválido del contador de tokens, se propagan con el intento reservado.
+
 ## Implementación de E2-04
 
 ```mermaid
