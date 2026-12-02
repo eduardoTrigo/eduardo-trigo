@@ -11,7 +11,7 @@ from sistema.context_builder_models import (
     RelacionDiagnostico, SolicitudContextoDiagnostico,
 )
 from sistema.contexto_diagnostico import (
-    CANTIDAD_CHUNKS, CORPUS_DIAGNOSTICO, consultas_documentales, seleccionar_evidencia, terminos_tecnicos,
+    CANTIDAD_CHUNKS, CORPUS_DIAGNOSTICO, _fecha, consultas_documentales, seleccionar_evidencia, terminos_tecnicos,
 )
 from sistema.ordenes.workflow_modelos import ContextoCaso, ReferenciaEvidencia
 from sistema.plant_tool_models import (
@@ -90,9 +90,11 @@ class LecturasDiagnostico:
         pares = tuple(par for par in pares if par[0] in equipos)
         cubiertos = {
             (e.equipo, t["variable"])
-            for e in entrada.evidencias for t in e.detalle.get("tendencias", ())
-            if t.get("estado") == "disponible" and not t.get("nulas_en_ventana") and t.get("variable")
-            and t.get("hasta") == e.ts.isoformat() and t.get("unidad") == oficial.equipos.get(e.equipo, {}).get(t["variable"])
+            for e in entrada.evidencias if e.ts == corte
+            for t in e.detalle.get("tendencias", ())
+            if t.get("cobertura_verificada") is True and _fecha(t.get("hasta")) == corte
+            and (desde_tendencia := _fecha(t.get("desde"))) is not None and desde_tendencia <= desde_muestras
+            and t.get("unidad") == oficial.equipos.get(e.equipo, {}).get(t["variable"])
         }
         fallos = []
 

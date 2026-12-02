@@ -23,7 +23,7 @@ from sistema.ordenes.workflow_modelos import (
     MAX_EVIDENCIAS, CasoOrdenes, ContextoCaso, Diagnostico, EstadoWorkflow, ReferenciaEvidencia, RevisionCandidato,
 )
 from sistema.plant_tool_models import ErrorTool
-from sistema.postgres import ConfiguracionPostgres
+from sistema.postgres import ConfiguracionPostgres, ErrorConexionPostgres
 from sistema.rag_corpus import SHA_SIMULADOR
 from sistema.rag_retrieval import ConsultaManuales, FiltrosManuales, RecuperadorPostgres
 
@@ -69,6 +69,132 @@ def test_revisiones_tardias_y_anomalias_coexistentes():
 
 def _fila(equipo, variable, observacion, *, unidad=None, valor=None):
     return dict(tag=equipo, variable=variable, observacion=observacion, unidad=unidad, valor=valor)
+
+
+def _tendencia(hasta=CORTE, *, variable="vibracion", unidad="mm/s", minutos=10):
+    desde = hasta - timedelta(minutes=minutos)
+    return {
+        "variable": variable, "unidad": unidad, "desde": desde.isoformat(), "hasta": hasta.isoformat(),
+        "estado": "disponible", "huecos": 0, "invalidas": 0,
+        "muestras": [{"ts": (desde + timedelta(minutes=i)).isoformat(), "valor": float(i)}
+                     for i in range(minutos + 1)],
+    }
+
+
+@pytest.fixture
+def lecturas_y_llamadas(monkeypatch):
+    llamadas = []
+    planta = json.loads(FIXTURE.read_text(encoding="utf-8"))["/api/planta"]
+
+    def responder(peticion):
+        ruta = peticion.url.path
+        if ruta.startswith("/api/historian/"):
+            llamadas.append(peticion)
+        return httpx.Response(200, json=planta if ruta == "/api/planta" else [])
+
+    lecturas = LecturasDiagnostico(CONFIG_SIN_POSTGRES, httpx.MockTransport(responder))
+    monkeypatch.setattr(lecturas, "_documentos", lambda *a: (None, ()))
+    return lecturas, llamadas
+
+
+@pytest.mark.parametrize(("origen", "horas", "sufijo_z"), [
+    ("sensor", -3, False), ("sensor", 5.5, False), ("sensor", 0, True), ("parte", 0, False),
+])
+def test_cobertura_equivalente_por_instante_conserva_offset(lecturas_y_llamadas, origen, horas, sufijo_z):
+    lecturas, llamadas = lecturas_y_llamadas
+    tendencia = _tendencia(CORTE.astimezone(timezone(timedelta(hours=horas))), minutos=180)
+    if sufijo_z:
+        tendencia["hasta"] = tendencia["hasta"].replace("+00:00", "Z")
+    evento = captura("completo", origen=origen, variable="vibracion", tendencias=[tendencia])
+    salida = lecturas.contextualizar(caso(evento), (evento,), monotonic() + 3).diagnostico.contexto
+
+    assert not llamadas
+    proyectada, = salida.entrada_actual.caso.evidencias[0].detalle["tendencias"]
+    assert proyectada["hasta"] == tendencia["hasta"]
+    assert proyectada["incluidas_en_ventana"] == 181
+    assert proyectada["compactada"] and len(proyectada["muestras"]) == 2
+    assert proyectada["muestras"] == [tendencia["muestras"][0], tendencia["muestras"][-1]]
+
+
+@pytest.mark.parametrize("defecto", [
+    "instante_distinto", "fecha_invalida", "fecha_ausente", "fecha_sin_zona", "incompleta",
+    "vacia", "nulo", "valor_invalido", "muestra_descartada", "unidad_distinta",
+    "ventana_corta", "hueco", "conflicto", "invalidas_registradas",
+])
+def test_cobertura_insuficiente_consulta_historian(lecturas_y_llamadas, defecto):
+    lecturas, llamadas = lecturas_y_llamadas
+    tendencia = _tendencia(CORTE - timedelta(seconds=1) if defecto == "instante_distinto" else CORTE,
+                           minutos=9 if defecto == "ventana_corta" else 10)
+    cambios = {
+        "fecha_invalida": {"hasta": "invalida"},
+        "fecha_sin_zona": {"hasta": CORTE.replace(tzinfo=None).isoformat()},
+        "incompleta": {"estado": "incompleta"},
+        "vacia": {"muestras": []},
+        "unidad_distinta": {"unidad": "in/s"},
+        "hueco": {"muestras": [tendencia["muestras"][0], tendencia["muestras"][-1]]},
+        "conflicto": {"muestras": [*tendencia["muestras"], {"ts": CORTE.isoformat(), "valor": 99.0}]},
+        "invalidas_registradas": {"invalidas": 1},
+    }
+    tendencia.update(cambios.get(defecto, {}))
+    if defecto == "fecha_ausente":
+        tendencia.pop("hasta")
+    if defecto == "nulo":
+        tendencia["muestras"][4]["valor"] = None
+    if defecto == "valor_invalido":
+        tendencia["muestras"][4]["valor"] = "inválido"
+    if defecto == "muestra_descartada":
+        tendencia["muestras"].append({"ts": (CORTE + timedelta(seconds=1)).isoformat(), "valor": 42.0})
+    evento = captura("parcial", variable="vibracion", tendencias=[tendencia])
+    lecturas.contextualizar(caso(evento), (evento,), monotonic() + 3)
+
+    peticion, = llamadas
+    assert peticion.url.path == "/api/historian/B-101/vibracion"
+    assert datetime.fromisoformat(peticion.url.params["desde"]) == CORTE - timedelta(minutes=10)
+    assert datetime.fromisoformat(peticion.url.params["hasta"]) == CORTE
+
+
+def test_evento_anterior_no_cubre_corte_posterior(lecturas_y_llamadas):
+    lecturas, llamadas = lecturas_y_llamadas
+    anterior = CORTE - timedelta(seconds=30)
+    primero = captura("primero", ts=anterior, variable="vibracion", tendencias=[_tendencia(anterior)])
+    ultimo = captura("ultimo", origen="parte", filas=[])
+    salida = lecturas.contextualizar(caso(primero, ultimo), (primero, ultimo), monotonic() + 3)
+
+    peticion, = llamadas
+    assert datetime.fromisoformat(peticion.url.params["hasta"]) == CORTE
+    assert [e.evento_id for e in salida.diagnostico.contexto.entrada_actual.caso.evidencias] == ["primero", "ultimo"]
+
+
+@pytest.mark.parametrize(("cubiertas", "esperadas"), [
+    (True, ["vibracion"]), (False, ["presion_descarga", "temperatura_aceite"]),
+])
+def test_cobertura_deja_el_cupo_para_las_series_pendientes(lecturas_y_llamadas, cubiertas, esperadas):
+    lecturas, llamadas = lecturas_y_llamadas
+    hasta = CORTE.astimezone(timezone(timedelta(hours=-3)))
+    variables = ("presion_descarga", "temperatura_aceite", "vibracion")
+    tendencias = [
+        _tendencia(hasta, variable=v, unidad=u) for v, u in zip(variables[:2], ("kg/cm2", "degC"), strict=True)
+    ] if cubiertas else []
+    evento = captura("tres-series", origen="parte", filas=[_fila("B-101", v, None) for v in variables],
+                     tendencias=tendencias)
+    lecturas.contextualizar(caso(evento), (evento,), monotonic() + 3)
+
+    assert [r.url.path.rsplit("/", 1)[1] for r in llamadas] == esperadas
+
+
+def test_historian_respeta_plazo_compartido_entre_series(lecturas_y_llamadas, monkeypatch):
+    lecturas, llamadas = lecturas_y_llamadas
+    inicio = monotonic()
+    plazo = inicio + 3
+    monkeypatch.setattr("sistema.contexto_diagnostico_lecturas.monotonic", lambda: plazo if llamadas else inicio)
+    evento = captura("plazo-series", origen="parte", filas=[
+        _fila("B-101", "temperatura_aceite", None), _fila("B-101", "vibracion", None),
+    ])
+    salida = lecturas.contextualizar(caso(evento), (evento,), plazo)
+    assert [r.url.path for r in llamadas] == ["/api/historian/B-101/temperatura_aceite"]
+    assert ("consultar_historial_sensores", "tiempo_agotado") in {
+        (d.fuente, d.estado) for d in salida.diagnostico.decisiones
+    }
 
 
 def test_procedencia_fotos_y_mediciones_contradictorias():
@@ -158,19 +284,21 @@ def test_inyeccion_es_dato_y_no_define_consultas(monkeypatch):
     assert not resultado.diagnostico.contexto.documentos
 
 
-def test_degradacion_de_postgres_y_timeout_http_con_plazo_compartido():
+def test_degradacion_de_postgres_y_timeout_http(monkeypatch):
     async def demorar(request):
         await asyncio.sleep(2)
         pytest.fail(f"La lectura no respetó el límite de {request.url.path}")
 
+    def postgres_caido(*args):
+        raise ErrorConexionPostgres("Base de prueba no disponible")
+
+    monkeypatch.setattr("sistema.postgres._conectar_local", postgres_caido)
     entrada = captura("degradado", variable="vibracion")
     adaptador = LecturasDiagnostico(CONFIG_SIN_POSTGRES, httpx.MockTransport(demorar))
-    inicio = monotonic()
-    salida = adaptador.contextualizar(caso(entrada), (entrada,), inicio + 1.3).diagnostico
-    assert monotonic() - inicio < 1.3
+    salida = adaptador.contextualizar(caso(entrada), (entrada,), monotonic() + 3).diagnostico
     estados = {(d.fuente, d.estado) for d in salida.decisiones}
     assert ("consultar_equipos", "tiempo_agotado") in estados
-    assert estados & {("buscar_manuales", "no_disponible"), ("buscar_manuales", "tiempo_agotado")}
+    assert ("buscar_manuales", "no_disponible") in estados
     assert salida.contexto.entrada_actual.caso.evidencias
 
 

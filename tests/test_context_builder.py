@@ -412,6 +412,23 @@ def test_compactacion_del_historian_preserva_cobertura_original(truncado):
     assert ("truncada_origen" in estados) == truncado
 
 
+def test_compactacion_del_historian_preserva_contradiccion_con_offset_equivalente():
+    base = serie().dato.items[:-1]
+    primera = base[0].ts
+    conflicto = Muestra(ts=primera.astimezone(timezone.utc), valor=110)
+    items = [*base, conflicto]
+    lectura = _serie_con_items(items, total=len(items), truncado=False)
+    resultado = construir_contexto(entrada(datos=DatosContexto(historian=(lectura,)),
+                                          presupuesto=Presupuesto(tope_tools=300)))
+    bloque, = resultado.contexto.resultados_tools
+
+    muestras = bloque.datos["muestras"]
+    assert [m["valor"] for m in muestras] == [base[0].valor, 110, None]
+    assert [m["ts"] for m in muestras[:2]] == [
+        m.model_dump(mode="json")["ts"] for m in (base[0], conflicto)
+    ]
+
+
 def test_pagina_truncada_sobrevive_omision_y_cuenta_como_esencial():
     lectura = _serie_con_items(serie().dato.items, total=32, truncado=True)
     solicitud = entrada(datos=DatosContexto(historian=(lectura,)), presupuesto=Presupuesto(tope_tools=1))

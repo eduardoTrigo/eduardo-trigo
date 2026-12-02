@@ -9,6 +9,7 @@ from hashlib import sha256
 
 from pydantic import ValidationError
 
+from sistema.b1_evidence import _resumir_tendencia
 from sistema.b1_events import ruta_foto_valida
 from sistema.context_builder import _SENSIBLE
 from sistema.context_builder_models import CasoDiagnostico, EvidenciaDiagnostico, FotoDiagnostico
@@ -80,6 +81,12 @@ def _tendencias(datos, corte, omisiones):
         recibidas = tendencia.get("muestras")
         if isinstance(recibidas, list) and len(muestras) != len(recibidas):
             omisiones.add("muestras_excluidas_de_tendencia")
+        # Comprobar la cobertura sobre la serie original, antes de conservar solo sus extremos y nulos.
+        cobertura_verificada = (
+            tendencia.get("estado") == "disponible" and tendencia.get("huecos", 0) == tendencia.get("invalidas", 0) == 0
+            and isinstance(recibidas, list) and len(muestras) == len(recibidas)
+            and _resumir_tendencia(recibidas, desde, hasta)["estado"] == "disponible"
+        )
         yield {k: v for k, v in tendencia.items() if k in (
             "variable", "unidad", "desde", "hasta", "estado", "huecos", "invalidas", "ultimo_resultado",
         )} | {
@@ -88,6 +95,7 @@ def _tendencias(datos, corte, omisiones):
             "incluidas_en_ventana": len(muestras), "nulas_en_ventana": nulos,
             "primera_recibida_en_ventana": muestras[0]["ts"] if muestras else None,
             "ultima_recibida_en_ventana": muestras[-1]["ts"] if muestras else None,
+            "cobertura_verificada": cobertura_verificada,
             "compactada": len(muestras) > len(conservar),
         }
 

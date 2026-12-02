@@ -573,8 +573,9 @@ def _recortar_tool(seleccion: _Seleccion) -> None:
         bloque = seleccion.resultados[i]
         if bloque.fuente == _IDENTIDAD_HISTORIAN and len(bloque.datos["muestras"]) > 2:
             muestras = bloque.datos["muestras"]
-            extremos = {muestras[0]["ts"], muestras[-1]["ts"]}
-            resumen = [m for m in muestras if m["ts"] in extremos]
+            fechas = [_fecha(muestra["ts"]) for muestra in muestras]
+            extremos = {fechas[0], fechas[-1]}
+            resumen = [muestra for muestra, fecha in zip(muestras, fechas, strict=True) if fecha in extremos]
             if len(resumen) < len(muestras):
                 seleccion.resultados[i] = bloque.model_copy(update={"datos": bloque.datos | {"muestras": resumen}})
                 seleccion.marcar(bloque.fuente, "compactado", len(muestras) - len(resumen))
