@@ -13,6 +13,7 @@ from sistema.context_builder import ErrorContexto
 from sistema.execution_budget import AisladorLecturas, ConsumoEjecucion, ControlEjecucion, CorteEjecucion, PresupuestoEjecucion
 from sistema.ordenes.catalogo import consolidar_repuestos
 from sistema.ordenes.checkpoint import CheckpointOrdenes, RepositorioCheckpoints
+from sistema.ordenes.diagnostico_modelos import ErrorInferencia
 from sistema.ordenes.estados import ComandoTransicion, TransicionInvalida
 from sistema.ordenes.inbox import InboxOrdenes
 from sistema.ordenes.modelos import IdentidadOrden
@@ -21,6 +22,7 @@ from sistema.ordenes.servicio import ServicioOrdenes, SolicitudComando
 from sistema.ordenes.workflow_modelos import (
     MAX_EVIDENCIAS, AdaptadoresWorkflow, CasoOrdenes, ContextoCaso, Diagnostico, EstadoWorkflow,
     LimitesWorkflow, Preparacion, ReferenciaEvidencia, RevisionCandidato, clasificar_diagnostico,
+    enrutar_diagnostico, huella_diagnostico,
 )
 from sistema.postgres import conectar_postgres
 
@@ -106,7 +108,8 @@ class WorkflowOrdenes:
             if caso is None or caso.recibidas <= estado.caso.recibidas:
                 return previo
             nuevo = EstadoWorkflow(caso=caso, limites=estado.limites, pasos=estado.pasos, activo_ms=estado.activo_ms,
-                                   orden_id=estado.orden_id)
+                                   orden_id=estado.orden_id, tokens_entrada=estado.tokens_entrada,
+                                   tokens_salida=estado.tokens_salida, ultima_inferencia=estado.ultima_inferencia)
             if caso.recibidas > MAX_EVIDENCIAS:
                 return self._cerrar(previo, nuevo, "bloqueado", "limite_de_evidencias")
             return self._guardar(previo, nuevo, "contexto")
@@ -123,13 +126,19 @@ class WorkflowOrdenes:
                 return self._despues_comando(previo, estado, confirmado)
 
         limites = estado.limites
-        cuota = min(limites.cuota_paso_ms, limites.tiempo_activo_ms - estado.activo_ms)
+        cuota_nodo, tokens = self._cuota(estado, nodo)
+        cuota = min(cuota_nodo, limites.tiempo_activo_ms - estado.activo_ms)
         if previo.deadline <= self.utc() or estado.pasos >= limites.pasos or cuota <= 0:
             return self._cerrar(previo, estado, "bloqueado", "presupuesto_agotado")
         if previo.intentos >= limites.intentos_nodo:
             return self._cerrar(previo, estado, "bloqueado", "intentos_agotados")
+        if tokens is not None and (estado.tokens_entrada + tokens[0] > limites.inferencia.entrada_total
+                                  or estado.tokens_salida + tokens[1] > limites.inferencia.salida_total):
+            return self._cerrar(previo, estado, "bloqueado", "tokens_inferencia_agotados")
         # Reservar el consumo antes de salir del checkpoint. Un corte cobra la cuota completa del intento.
         reservado = estado.model_copy(update={"pasos": estado.pasos + 1, "activo_ms": estado.activo_ms + cuota,
+                                              "tokens_entrada": estado.tokens_entrada + (tokens[0] if tokens else 0),
+                                              "tokens_salida": estado.tokens_salida + (tokens[1] if tokens else 0),
                                               "motivo": None})
         preparado = self._guardar(previo, reservado, nodo, intentos=previo.intentos + 1)
         if preparado.nodo == "bloqueado":
@@ -137,6 +146,11 @@ class WorkflowOrdenes:
         inicio = self.reloj()
         try:
             funcion, operacion = self._ejecutar_nodo(nodo, reservado, inicio, cuota)
+        except ErrorInferencia as error:
+            fallido = reservado.model_copy(update={"motivo": error.motivo, "ultima_inferencia": error.traza})
+            if error.motivo in {"inferencia_timeout", "inferencia_no_disponible"}:
+                return self._guardar(preparado, fallido, nodo, intentos=preparado.intentos)
+            return self._cerrar(preparado, fallido, "espera_evidencia", error.motivo)
         except (TimeoutError, CorteEjecucion):
             agotada = reservado.model_copy(update={"motivo": "lectura_transitoria_agotada"})
             return self._guardar(preparado, agotada, nodo, intentos=preparado.intentos)
@@ -157,7 +171,28 @@ class WorkflowOrdenes:
             return self._cerrar(preparado, reservado, "espera_evidencia", "entrada_invalida")
         consumido = ceil(max(0.0, self.reloj() - inicio) * 1000)
         medido = reservado.model_copy(update={"activo_ms": estado.activo_ms + consumido})
+        if tokens is not None:
+            traza = operacion.traza
+            if traza is not None:
+                medido = medido.model_copy(update={"ultima_inferencia": traza})
+                if (traza.entrada_real is not None and traza.salida_real is not None
+                        and traza.entrada_real <= tokens[0] and traza.salida_real <= tokens[1]):
+                    medido = medido.model_copy(update={"tokens_entrada": estado.tokens_entrada + traza.entrada_real,
+                                                       "tokens_salida": estado.tokens_salida + traza.salida_real})
+            elif nodo == "revisar" and operacion.capa == "determinista":
+                medido = medido.model_copy(update={"tokens_entrada": estado.tokens_entrada,
+                                                   "tokens_salida": estado.tokens_salida})
         return funcion(preparado, medido, operacion)
+
+    @staticmethod
+    def _cuota(estado, nodo):
+        inferencia = estado.limites.inferencia
+        if inferencia is not None and nodo == "diagnostico":
+            ms = inferencia.correccion_ms if estado.correccion else inferencia.diagnostico_ms
+            return ms, (inferencia.entrada_por_llamada, inferencia.salida_diagnostico)
+        if inferencia is not None and nodo == "revisar":
+            return inferencia.revisor_ms, (inferencia.entrada_por_llamada, inferencia.salida_revisor)
+        return estado.limites.cuota_paso_ms, None
 
     def _caso(self, correlation_id):
         total, entradas = self.inbox.leer_incidente(correlation_id, limite=MAX_EVIDENCIAS)
@@ -231,24 +266,26 @@ class WorkflowOrdenes:
         return self._guardar(previo, estado.model_copy(update={"contexto": contexto}), "diagnostico")
 
     def _despues_diagnostico(self, previo, estado, diagnostico):
-        datos = documento(diagnostico)
-        propuesta = datos["propuesta"]
-        if propuesta is not None:
-            datos["propuesta"] = {k: propuesta[k] for k in ("equipo", "tareas", "materiales")}
-        datos["referencias"] = sorted(datos["referencias"], key=lambda r: (r["evento_id"], r["revision"]))
-        firma = huella(datos | {"motivo": None})
+        firma = huella_diagnostico(diagnostico)
         if firma == estado.primera_huella:
             return self._cerrar(previo, estado, "espera_evidencia", "diagnostico_repetido")
         estado = estado.model_copy(update={"diagnostico": diagnostico, "primera_huella": estado.primera_huella or firma})
-        nodo, motivo = clasificar_diagnostico(estado.caso.observado, estado.contexto, diagnostico)
+        nodo, motivo = enrutar_diagnostico(estado.caso.observado, estado.contexto, diagnostico)
         return self._cerrar(previo, estado, nodo, motivo) if motivo else self._guardar(previo, estado, nodo)
 
     def _despues_revisor(self, previo, estado, revision):
+        if revision.capa is not None:
+            estado = estado.model_copy(update={"revision_agente": revision})
         if revision.favorable:
+            if estado.diagnostico.analisis is not None and estado.diagnostico.ruta == "f10":
+                nodo, motivo = clasificar_diagnostico(estado.caso.observado, estado.contexto, estado.diagnostico)
+                return self._cerrar(previo, estado, nodo, motivo)
             return self._guardar(previo, estado, "acreditar")
         if estado.correccion is not None:
             return self._cerrar(previo, estado, "espera_evidencia", "revision_correctiva_agotada")
-        return self._guardar(previo, estado.model_copy(update={"correccion": revision.motivo}), "diagnostico")
+        return self._guardar(previo, estado.model_copy(update={
+            "correccion": revision.motivo, "revision_agente_inicial": estado.revision_agente,
+        }), "diagnostico")
 
     def _despues_acreditar(self, previo, estado, resultado):
         identidad, datos = resultado
@@ -314,7 +351,14 @@ class WorkflowOrdenes:
     def _acotar(checkpoint, estado):
         if len(json_canonico(documento(checkpoint)).encode()) <= estado.limites.checkpoint_bytes:
             return checkpoint
-        compacto = EstadoWorkflow(caso=estado.caso.model_copy(update={"referencias": ()}), limites=estado.limites,
+        compacto = EstadoWorkflow(caso=estado.caso, limites=estado.limites,
                                   pasos=estado.pasos, activo_ms=estado.activo_ms, orden_id=estado.orden_id,
+                                  tokens_entrada=estado.tokens_entrada, tokens_salida=estado.tokens_salida,
+                                  ultima_inferencia=estado.ultima_inferencia,
                                   motivo="checkpoint_excede_limite")
-        return checkpoint.model_copy(update={"nodo": "bloqueado", "estado": documento(compacto), "espera": None})
+        bloqueado = checkpoint.model_copy(update={"nodo": "bloqueado", "estado": documento(compacto), "espera": None})
+        if len(json_canonico(documento(bloqueado)).encode()) <= estado.limites.checkpoint_bytes:
+            return bloqueado
+        # El inbox conserva las revisiones completas, indexadas por el incidente de este cursor.
+        compacto = compacto.model_copy(update={"caso": estado.caso.model_copy(update={"referencias": ()})})
+        return bloqueado.model_copy(update={"estado": documento(compacto)})

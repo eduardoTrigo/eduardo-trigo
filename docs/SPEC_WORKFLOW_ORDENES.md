@@ -2,6 +2,10 @@
 
 Un evento `Escalado` inicia un proceso durable de diagnóstico, borrador, decisión y, si se ejecuta el trabajo, cierre. El workflow coordina pasos fijos y delega el análisis abierto y la revisión semántica a componentes agénticos con lectura acotada. El servicio de dominio valida y escribe las transiciones. El circuito local de seguridad tiene prioridad y completa sus publicaciones sin esperar contexto, fotos, modelo, aprobación ni PostgreSQL. Este documento especifica el diseño de E2-02 a E2-11. La implementación, migración, infraestructura y evaluación real quedan en el [roadmap](PLAN_ENTREGA2.md).
 
+## Diagnóstico y revisión E2-06
+
+El modo de laboratorio incorpora diagnóstico y reviewer estructurados. El checkpoint conserva el análisis, su traza, la revisión inicial cuando hay corrección y el último veredicto. Los campos nuevos son opcionales en cursores previos. Cada llamada tiene cuotas reservadas antes de ejecutar y la evidencia tardía conserva su consumo. La evaluación de grounding usa solo las fuentes del contexto persistido. Una intención favorable de reparar o inspeccionar pasa por el nodo de acreditación, que sigue bloqueado para el contexto real. El cierre F10 también requiere revisión semántica cuando usa el contrato estructurado. [Especificación E2-06](SPEC_DIAGNOSTICO_LLM.md)
+
 ## Integración de E2-05 en laboratorio
 
 `ContextoCaso.diagnostico` almacena el contexto tipado en el checkpoint existente. El workflow comprueba identidad y alcance antes de avanzar. El inbox entrega las revisiones de referencia exactas. Un nuevo proceso lee el contexto ya persistido y la evidencia tardía sigue las reglas de reactivación de E2-04. El contexto conserva citas y extractos acotados, referencias de foto e identificadores de origen.

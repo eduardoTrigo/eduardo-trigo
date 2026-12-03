@@ -74,15 +74,7 @@ class ExtraccionOllama:
         async with asyncio.timeout(timeout), httpx.AsyncClient(
             base_url=self._url, transport=self._transporte, timeout=timeout, trust_env=False,
         ) as cliente:
-            version = await _json(cliente, "GET", "/api/version")
-            if version.get("version") != VERSION:
-                raise CorteEjecucion("modelo_incompatible")
-            etiquetas = (await _json(cliente, "GET", "/api/tags")).get("models")
-            if not isinstance(etiquetas, list):
-                raise CorteEjecucion("modelo_incompatible")
-            coincidencias = [m.get("digest") for m in etiquetas if isinstance(m, dict) and m.get("name") == MODELO]
-            if coincidencias not in ([DIGEST], [self.revision]):
-                raise CorteEjecucion("modelo_incompatible")
+            await verificar_modelo(cliente)
 
             respuesta = await _json(cliente, "POST", "/api/chat", json={
                 "model": MODELO, "runner": "llamacpp",
@@ -112,6 +104,18 @@ class ExtraccionOllama:
         except (ValueError, RecursionError):
             raise PropuestaRechazada("salida_invalida", tokens) from None
         return propuesta.model_dump() | dict(zip(("tokens_entrada", "tokens_salida"), tokens))
+
+
+async def verificar_modelo(cliente):
+    version = await _json(cliente, "GET", "/api/version")
+    if version.get("version") != VERSION:
+        raise CorteEjecucion("modelo_incompatible")
+    etiquetas = (await _json(cliente, "GET", "/api/tags")).get("models")
+    if not isinstance(etiquetas, list):
+        raise CorteEjecucion("modelo_incompatible")
+    coincidencias = [m.get("digest") for m in etiquetas if isinstance(m, dict) and m.get("name") == MODELO]
+    if coincidencias not in ([DIGEST], [f"sha256:{DIGEST}"]):
+        raise CorteEjecucion("modelo_incompatible")
 
 
 async def _json(cliente, metodo, ruta, **opciones):

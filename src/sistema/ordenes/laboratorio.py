@@ -9,12 +9,16 @@ import httpx
 from pydantic import Field, model_validator
 
 from sistema.contexto_diagnostico_lecturas import LecturasDiagnostico
+from sistema.ordenes.diagnostico import AdaptadorDiagnostico
+from sistema.ordenes.diagnostico_modelos import PresupuestoInferencia
+from sistema.ordenes.diagnostico_ollama import DiagnosticoOllama
 from sistema.ordenes.inbox import TraspasoB1
 from sistema.ordenes.modelos import ContratoOrden, Identificador
 from sistema.ordenes.persistencia import RepositorioOrdenes
 from sistema.ordenes.workflow import WorkflowOrdenes
 from sistema.ordenes.workflow_modelos import ContextoCaso, Diagnostico, LimitesWorkflow, Preparacion, RevisionCandidato
 from sistema.postgres import ConfiguracionPostgres, ErrorConexionPostgres
+from sistema.rag_embeddings import ErrorEmbedding
 
 
 class CasoGuion(ContratoOrden):
@@ -70,12 +74,17 @@ class AdaptadorGuion:
 
 
 def ejecutar_laboratorio(ruta: Path, guion: GuionLaboratorio, config: ConfiguracionPostgres, *, limite: int,
-                         fixture_planta: Path | None = None) -> None:
-    prefijo = "pia3_i53_" if fixture_planta else "pia3_i51_"
+                         fixture_planta: Path | None = None, ollama_experimental: str | None = None,
+                         inspeccion_breve: bool = False) -> None:
+    prefijo = "pia3_i55_" if ollama_experimental else "pia3_i53_" if fixture_planta else "pia3_i51_"
     if config.host not in ("127.0.0.1", "::1") or not config.base.startswith(prefijo):
         raise ValueError(f"El laboratorio requiere PostgreSQL en loopback y una base {prefijo}")
     if not ruta.is_file() or not 1 <= limite <= 100:
         raise ValueError("Se requiere un SQLite de ensayo existente y un límite entre 1 y 100")
+    if ollama_experimental and (not fixture_planta or guion.casos):
+        raise ValueError("La inferencia experimental requiere un fixture HTTP y un guion sin casos")
+    if inspeccion_breve and not ollama_experimental:
+        raise ValueError("La inspección breve requiere Ollama experimental")
     repo = RepositorioOrdenes(config)
     with repo.transaccion() as db:
         permitido, = db.execute("SELECT NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole FROM pg_roles "
@@ -83,7 +92,12 @@ def ejecutar_laboratorio(ruta: Path, guion: GuionLaboratorio, config: Configurac
     if not permitido:
         raise ValueError("El laboratorio requiere un rol operativo PostgreSQL")
     lecturas = LecturasDiagnostico(config, transporte_fixture(fixture_planta)) if fixture_planta else None
-    flujo = WorkflowOrdenes(repo, AdaptadorGuion(guion, lecturas), limites=guion.limites)
+    if ollama_experimental:
+        adaptador = AdaptadorDiagnostico(lecturas, DiagnosticoOllama(ollama_experimental), inspeccion_breve=inspeccion_breve)
+        limites = LimitesWorkflow(tiempo_activo_ms=180_000, inferencia=PresupuestoInferencia())
+    else:
+        adaptador, limites = AdaptadorGuion(guion, lecturas), guion.limites
+    flujo = WorkflowOrdenes(repo, adaptador, limites=limites)
     relay = TraspasoB1(ruta, flujo.inbox.recibir)
     for _ in range(limite):
         if not relay.transferir_siguiente():
@@ -114,19 +128,26 @@ def transporte_fixture(ruta: Path) -> httpx.MockTransport:
 def cli(argumentos: list[str]) -> None:
     parser = argparse.ArgumentParser(prog="sistema.security_integrated --laboratorio-ordenes")
     parser.add_argument("--sqlite", type=Path, required=True)
-    parser.add_argument("--guion", type=Path, required=True)
+    parser.add_argument("--guion", type=Path)
     parser.add_argument("--limite", type=int, default=20)
     parser.add_argument("--planta-fixture", type=Path, help="Activa el contexto real con respuestas HTTP locales de ensayo")
+    parser.add_argument("--ollama-experimental", metavar="URL", help="Activa E2-06 con Ollama en loopback")
+    parser.add_argument("--inspeccion-breve", action="store_true", help="Habilita el perfil de inspección de un solo equipo")
     opciones = parser.parse_args(argumentos)
     try:
-        with opciones.guion.open("rb") as archivo:
-            contenido = archivo.read(256 * 1024 + 1)
-        if len(contenido) > 256 * 1024:
-            raise ValueError("Guion demasiado grande")
-        guion = GuionLaboratorio.model_validate_json(contenido)
+        guion = GuionLaboratorio(casos=())
+        if opciones.guion:
+            with opciones.guion.open("rb") as archivo:
+                contenido = archivo.read(256 * 1024 + 1)
+            if len(contenido) > 256 * 1024:
+                raise ValueError("Guion demasiado grande")
+            guion = GuionLaboratorio.model_validate_json(contenido)
+        elif not opciones.ollama_experimental:
+            raise ValueError("Se requiere un guion para el laboratorio con dobles")
         ejecutar_laboratorio(opciones.sqlite, guion, ConfiguracionPostgres.desde_entorno(), limite=opciones.limite,
-                             fixture_planta=opciones.planta_fixture)
+                             fixture_planta=opciones.planta_fixture, ollama_experimental=opciones.ollama_experimental,
+                             inspeccion_breve=opciones.inspeccion_breve)
     except ErrorConexionPostgres:
         parser.exit(1, "PostgreSQL de laboratorio no disponible. Se puede reanudar la misma ejecución.\n")
-    except (OSError, ValueError):
+    except (OSError, ValueError, ErrorEmbedding):
         parser.error("Configuración, guion o SQLite de laboratorio inválido")

@@ -136,3 +136,8 @@ Este registro conserva el motivo y el estado de cada decisión. El seguimiento d
 - **Decisión** · E2-05 ensambla B1 y lecturas acotadas en el Context Builder existente y conserva el resultado en el checkpoint Psycopg. El corte se deriva de los eventos originales y la duración de las consultas usa un reloj monotónico compartido.
 - **Documento** · FTS usa el corpus fijado. La resolución comprueba texto y metadatos persistidos. Una cita de aplicabilidad indeterminada mantiene su incertidumbre. Los antecedentes y la topología aportan insumos para hipótesis.
 - **Evidencia** · El laboratorio usa PostgreSQL con el corpus oficial y fixtures HTTP reproducibles. FTS queda predeterminado. BGE-M3 continúa experimental y la inferencia y el reviewer semántico corresponden a E2-06. [Contexto](SPEC_CONTEXT_BUILDER.md#contexto-de-diagnóstico-e2-05) · [Evaluación](EVALUACION_RAG.md#evaluación-diagnóstica-e2-05)
+
+## DT-22 · Validar propuestas antes de la revisión semántica
+
+- **Decisión** · Reutilizar el cursor Psycopg de DT-19 y DT-20 y el contexto FTS de DT-21. Verificar identidad, grounding y catálogo por código. Ejecutar un segundo prompt con el artefacto experimental de E1 para revisar el sentido de la propuesta. Reservar tiempo y tokens en el checkpoint antes de cada inferencia.
+- **Consecuencia** · Las capas comparten el contexto, y los dos prompts pueden incurrir en errores correlacionados del mismo modelo. La corroboración y la autoridad permanecen en sus fronteras deterministas. [Contrato](SPEC_DIAGNOSTICO_LLM.md) · [Evaluación](VALIDACION_LLM_LOCAL.md#evaluación-experimental-de-diagnóstico-e2-06)

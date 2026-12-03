@@ -301,6 +301,23 @@ Los comandos `ingestar`, `stats` y `verificar` se ejecutan con el rol de aplicac
 
 `construir_contexto` recibe la nota y lecturas ya obtenidas. Ordena reglas, documentos, memoria y resultados de tools, conserva la autoridad y procedencia de los datos y aplica un presupuesto configurable. El componente es independiente del arranque del agente. [Contrato y ejemplo Docker de solo lectura](docs/SPEC_CONTEXT_BUILDER.md)
 
+## Diagnóstico de mantenimiento
+
+E2-06 integra el contexto documental y las mediciones B1 con diagnóstico estructurado en un laboratorio aislado. El reviewer verifica la procedencia y el catálogo por código antes de revisar el significado. Una revisión favorable permite avanzar al control de acreditación. Con el contexto de laboratorio ese control mantiene el caso en espera. [Contratos y ejecución](docs/SPEC_DIAGNOSTICO_LLM.md) · [Validación experimental](docs/VALIDACION_LLM_LOCAL.md#evaluación-experimental-de-diagnóstico-e2-06)
+
+```mermaid
+flowchart LR
+    B1[Escalado B1] --> F[Workflow durable y contexto]
+    F --> D[Analista LLM]
+    D --> V[Verificación por código]
+    V -->|Propuesta válida| R[Reviewer LLM]
+    V -->|Observaciones| F
+    R --> F
+    F --> A[Acreditación]
+    A -->|Hechos acreditados| S[ServicioOrdenes]
+    A -->|Laboratorio| E[Espera de evidencia]
+```
+
 ## Runtime del parte
 
 El reconocimiento de recorridas usa vocabulario técnico general en faster-whisper. Small multilingüe en CPU e INT8 es el candidato operativo de Entrega 1. En el ensayo de `fuga-sin-enlace`, entregó alerta y aviso S1 en 8,106 s. La autorización académica del modelo sigue pendiente. [Resultados de STT y configuración evaluada](docs/VALIDACION_STT_SEGURIDAD.md)
