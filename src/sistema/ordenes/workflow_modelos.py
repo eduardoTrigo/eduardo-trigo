@@ -7,23 +7,20 @@ from typing import TYPE_CHECKING, Annotated, Literal, Protocol
 from pydantic import AwareDatetime, Field, model_validator
 
 from sistema.context_builder_models import EntradaCasoDiagnostico, ResultadoContexto
+from sistema.ordenes.diagnostico_modelos import (
+    AnalisisMantenimiento, Motivo, PresupuestoInferencia, ReferenciaEvidencia, RutaDiagnostico, TrazaInferencia,
+)
 from sistema.ordenes.estados import Autoridad
 from sistema.ordenes.modelos import ContratoOrden, IdentidadOrden, Identificador, PropuestaOrden, Revision
 from sistema.ordenes.reglas_aprobacion import EvaluacionAprobacion
 from sistema.ordenes.servicio import SolicitudComando
-from sistema.plant_tool_models import Codigo
+from sistema.plant_tool_models import Codigo, Sha256
 
 
 MAX_EVIDENCIAS = 100
-Motivo = Annotated[str, Field(pattern=r"\S", max_length=512)]
 
 if TYPE_CHECKING:
     from sistema.ordenes.inbox import CapturaEscalado
-
-
-class ReferenciaEvidencia(ContratoOrden):
-    evento_id: Identificador
-    revision: Revision
 
 
 class CasoOrdenes(ContratoOrden):
@@ -42,10 +39,20 @@ class Hallazgo(ContratoOrden):
     referencia: ReferenciaEvidencia
 
 
+class CorroboracionDiagnostico(ContratoOrden):
+    correlation_id: Identificador
+    hallazgo: Hallazgo
+    huella_evidencia: Sha256
+    fuente: Literal["fixture_laboratorio", "medicion_b1"]
+
+
 class ContextoCaso(ContratoOrden):
     referencias: Annotated[tuple[ReferenciaEvidencia, ...], Field(max_length=MAX_EVIDENCIAS)]
     hallazgos: Annotated[tuple[Hallazgo, ...], Field(max_length=30)] = ()
     diagnostico: ResultadoContexto | None = Field(default=None, exclude_if=lambda valor: valor is None)
+    corroboraciones: Annotated[tuple[CorroboracionDiagnostico, ...], Field(max_length=30)] = Field(
+        default=(), exclude_if=lambda valor: not valor,
+    )
 
     @model_validator(mode="after")
     def hallazgos_con_referencia(self):
@@ -60,21 +67,34 @@ class ContextoCaso(ContratoOrden):
                          for e in entrada.caso.evidencias for r in e.revisiones}
             if referencias != presentes:
                 raise ValueError("Las referencias de diagnóstico deben coincidir con la evidencia del contexto")
+            firmas = {(e.evento_id, e.revision): (e.huella, e.equipo) for e in entrada.caso.evidencias}
+            for prueba in self.corroboraciones:
+                ref = prueba.hallazgo.referencia
+                if (prueba.correlation_id != entrada.caso.correlation_id
+                        or firmas.get((ref.evento_id, ref.revision)) != (prueba.huella_evidencia, prueba.hallazgo.equipo)
+                        or prueba.fuente == "medicion_b1" and prueba.hallazgo.tipo != "inspeccion"):
+                    raise ValueError("Corroboración ajena al incidente o a la revisión seleccionada")
+        elif self.corroboraciones:
+            raise ValueError("Una corroboración requiere el contexto de diagnóstico")
         return self
 
 
 class Diagnostico(ContratoOrden):
-    ruta: Literal["candidato", "f09", "f10", "inspeccion", "insuficiente"]
+    ruta: RutaDiagnostico
     observado: Codigo
     raiz: Codigo | None = None
     propuesta: PropuestaOrden | None = None
     motivo: Motivo
     referencias: Annotated[tuple[ReferenciaEvidencia, ...], Field(max_length=30)] = ()
+    analisis: AnalisisMantenimiento | None = Field(default=None, exclude_if=lambda valor: valor is None)
+    traza: TrazaInferencia | None = Field(default=None, exclude_if=lambda valor: valor is None)
 
 
 class RevisionCandidato(ContratoOrden):
     favorable: bool
     motivo: Motivo
+    capa: Literal["determinista", "semantica"] | None = Field(default=None, exclude_if=lambda valor: valor is None)
+    traza: TrazaInferencia | None = Field(default=None, exclude_if=lambda valor: valor is None)
 
 
 class Preparacion(ContratoOrden):
@@ -89,6 +109,7 @@ class LimitesWorkflow(ContratoOrden):
     intentos_nodo: Annotated[int, Field(ge=1, le=5)] = 3
     plazo_s: Annotated[int, Field(ge=1, le=604_800)] = 86_400
     checkpoint_bytes: Annotated[int, Field(ge=4096, le=128 * 1024)] = 120 * 1024
+    inferencia: PresupuestoInferencia | None = Field(default=None, exclude_if=lambda valor: valor is None)
 
 
 class EstadoWorkflow(ContratoOrden):
@@ -105,6 +126,11 @@ class EstadoWorkflow(ContratoOrden):
     orden_id: Identificador | None = None
     motivo: Motivo | None = None
     motivos_dominio: Annotated[tuple[Identificador, ...], Field(max_length=100)] = ()
+    revision_agente: RevisionCandidato | None = Field(default=None, exclude_if=lambda valor: valor is None)
+    revision_agente_inicial: RevisionCandidato | None = Field(default=None, exclude_if=lambda valor: valor is None)
+    tokens_entrada: Revision = Field(default=0, exclude_if=lambda valor: not valor)
+    tokens_salida: Revision = Field(default=0, exclude_if=lambda valor: not valor)
+    ultima_inferencia: TrazaInferencia | None = Field(default=None, exclude_if=lambda valor: valor is None)
 
 
 class AdaptadoresWorkflow(Protocol):
@@ -126,11 +152,21 @@ def clasificar_diagnostico(observado: str, contexto: ContextoCaso, diagnostico: 
     ruta, propuesta = diagnostico.ruta, diagnostico.propuesta
     if ruta == "insuficiente":
         return "espera_evidencia", "evidencia_insuficiente"
-    respaldados = {(h.tipo, h.equipo) for h in contexto.hallazgos if h.referencia in diagnostico.referencias}
+    hallazgos = (*contexto.hallazgos, *(p.hallazgo for p in contexto.corroboraciones))
+    respaldados = {(h.tipo, h.equipo) for h in hallazgos if h.referencia in diagnostico.referencias}
     if ruta == "f10":
-        if propuesta is None and ("f10", observado) in respaldados and all(
-            h.tipo == "f10" and h.equipo == observado for h in contexto.hallazgos
-        ):
+        sensores = {h.referencia for h in hallazgos if h.tipo == "f10" and h.equipo == observado
+                    and h.referencia in diagnostico.referencias}
+        if contexto.diagnostico:
+            # Una opción de inspección sobre la misma medición no constituye otra anomalía.
+            otros = [p.hallazgo for p in contexto.corroboraciones if p.fuente != "medicion_b1"]
+            evidencias = contexto.diagnostico.contexto.entrada_actual.caso.evidencias
+            aislada = all(e.origen == "sensor" and e.variable and
+                          ReferenciaEvidencia(evento_id=e.evento_id, revision=e.revision) in sensores
+                          for e in evidencias)
+        else:
+            otros, aislada = hallazgos, True
+        if propuesta is None and sensores and aislada and all(h.tipo == "f10" and h.equipo == observado for h in otros):
             return "sin_orden", "f10_corroborada"
         return "espera_evidencia", "f10_no_aislada_o_no_corroborada"
     if propuesta is None or not propuesta.tareas or not diagnostico.referencias:

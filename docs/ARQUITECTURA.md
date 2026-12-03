@@ -2,6 +2,8 @@
 
 ## Contexto de diagnóstico en laboratorio
 
+E2-06 suma dos llamadas aisladas a Ollama local. El analista recibe el contexto acotado y el reviewer recibe además su propuesta. Una verificación por código controla identidad, citas, catálogo y materiales antes de la llamada semántica. El workflow fijo gestiona cuotas, routing y checkpoints. La autorización y los efectos corresponden al dominio, y los casos con contexto real de diagnóstico conservan el bloqueo de acreditación. [Especificación E2-06](SPEC_DIAGNOSTICO_LLM.md)
+
 Las referencias del inbox de órdenes apuntan a B1. El adaptador E2-05 obtiene lecturas de planta por los contratos de tools y recupera documentos con FTS. Un ensamblador puro selecciona evidencia, antecedentes y citas verificadas y registra la cobertura y los recortes. El workflow persiste el contexto en su checkpoint y reserva las decisiones al servicio de dominio. Este modo usa fixtures HTTP y dobles en laboratorio, con la acreditación bloqueada. [Context Builder](SPEC_CONTEXT_BUILDER.md#contexto-de-diagnóstico-e2-05) · [Workflow](SPEC_WORKFLOW_ORDENES.md#integración-de-e2-05-en-laboratorio)
 
 ## Circuito persistente de seguridad

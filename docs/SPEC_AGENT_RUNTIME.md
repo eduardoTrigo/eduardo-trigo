@@ -89,6 +89,10 @@ La comprobación Docker reutilizó la imagen habitual con `src/` montado en solo
 
 La suite habitual con el corpus oficial dio 577 aprobados y 19 omitidos, incluidas 18 pruebas nuevas. PostgreSQL y memoria dieron 6 aprobados en la instancia aislada. Catálogo y MCP dieron 6 aprobados con el simulador y la imagen existentes. También pasaron `docker compose config --quiet` y `git diff --check`.
 
+## Diagnóstico de mantenimiento E2-06
+
+El workflow de órdenes usa un adaptador que comparte con el parte la verificación de identidad del motor y la lectura HTTP acotada. Gestiona sus propias cuotas, contratos y prompts de diagnóstico y revisión. Se invoca por el modo de laboratorio explícito. Las llamadas de mantenimiento quedan fuera del circuito de seguridad y del plazo por nota del parte. [Especificación E2-06](SPEC_DIAGNOSTICO_LLM.md) · [Mediciones](VALIDACION_LLM_LOCAL.md#evaluación-experimental-de-diagnóstico-e2-06)
+
 ## Experimento Ollama del Issue #37
 
 El entrypoint `sistema.security_integrated` inyecta un proveedor experimental en `WorkerPartes` solo con `PIA3_LLM_EXPERIMENTAL=1`. El proveedor usa Ollama 0.40.19, imagen oficial fijada por digest, y únicamente `qwen3.5:2b`, manifiesto `sha256:0689d44085e06d165161a8a9a1731344278cfb5aade63a3c3dbdb48ab54b130a`. La autorización académica del modelo está pendiente. La preparación de los artefactos requiere una autorización de infraestructura separada.
