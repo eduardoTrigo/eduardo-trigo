@@ -18,7 +18,7 @@ from pydantic import Field, FiniteFloat, StringConstraints, field_validator
 
 from sistema.plant_tool_models import Codigo, ErrorTool, Estricto, Sha256
 from sistema.postgres import ConfiguracionPostgres, ErrorConexionPostgres, conectar_postgres
-from sistema.rag_corpus import Aplicabilidad
+from sistema.rag_corpus import ALCANCE_MBP, CITA_ALCANCE_MBP, CORPUS_PIA3, Aplicabilidad, alcance_diagnostico_mbp
 from sistema.rag_embeddings import (
     ErrorEmbedding, ModeloEmbedding, PresupuestoEmbeddings, ProveedorEmbedding, TiempoEmbeddingAgotado,
     generar_vectores,
@@ -116,6 +116,14 @@ class ResolucionCita(Estricto):
     ]
     sha_texto: Sha256 | None = None
     huella_contenido: Sha256 | None = None
+    alcance_heredado: Aplicabilidad | None = Field(default=None, exclude_if=lambda valor: valor is None)
+
+    def aplica_a(self, item: ResultadoManual) -> bool:
+        return self.estado == "verificada" and (
+            item.aplicabilidad.estado == "confirmada"
+            or self.corpus == CORPUS_PIA3 and self.alcance_heredado is not None
+            and self.alcance_heredado == alcance_diagnostico_mbp(item, self.equipo)
+        )
 
 
 class BuscadorDocumental(Protocol):
@@ -352,22 +360,32 @@ class RecuperadorPostgres:
         """Comprueba integridad y elegibilidad documental. El puntaje no acredita una conclusión."""
         if lote.corpus != self.corpus:
             raise ErrorTool("corpus_incorrecto", "Las citas pertenecen a otro corpus")
+        citas = [r.cita for r in lote.resultados]
+        if self.corpus == CORPUS_PIA3 and any(r.documento == "MBP-4" for r in lote.resultados):
+            citas.append(CITA_ALCANCE_MBP)
         try:
             with self._lectura() as db:
                 self._comprobar_corpus(db)
                 self._acotar_sql(db)
                 filas = db.execute(_CITAS_PERSISTIDAS, {
                     "corpus": self.corpus, "equipo": equipo, "max_texto": MAX_TEXTO,
-                    "citas": [r.cita for r in lote.resultados],
+                    "citas": citas,
                 }).fetchall()
         except (psycopg.Error, ErrorConexionPostgres) as error:
             raise _error_postgres(error) from None
         self._restante()
         por_cita = {fila[5]: fila for fila in filas}
-        return tuple(self._resolver(r, por_cita.get(r.cita), equipo) for r in lote.resultados)
+        ancla = por_cita.get(CITA_ALCANCE_MBP)
+        alcance = False
+        if self.corpus == CORPUS_PIA3 and ancla is not None:
+            seccion = _resultado(ancla[:13], 1)
+            alcance = (seccion.revision == "4" and ALCANCE_MBP in seccion.texto
+                       and self._resolver(seccion, ancla, equipo).estado == "verificada")
+        return tuple(self._resolver(r, por_cita.get(r.cita), equipo, alcance=alcance) for r in lote.resultados)
 
-    def _resolver(self, resultado, fila, equipo):
+    def _resolver(self, resultado, fila, equipo, *, alcance=False):
         estado, sha, huella = "inexistente", None, None
+        heredado = None
         if fila is not None:
             *datos, sha_persistido, integra, vigente, desde, coincide = fila
             original = _resultado(datos, resultado.posicion)
@@ -381,13 +399,13 @@ class RecuperadorPostgres:
                     estado = "no_aplicable"
                 elif self._fecha_corte is not None and desde is not None and desde > self._fecha_corte:
                     estado = "fuera_del_corte"
-                elif (original.vigente is not True or original.aplicabilidad.estado != "confirmada"
-                      or self._fecha_corte is not None and desde is None):
+                elif original.vigente is not True or self._fecha_corte is not None and desde is None:
                     estado = "indeterminada"
                 else:
-                    estado = "verificada"
+                    heredado = alcance_diagnostico_mbp(original, equipo) if alcance else None
+                    estado = "verificada" if original.aplicabilidad.estado == "confirmada" or heredado else "indeterminada"
         return ResolucionCita(cita=resultado.cita, corpus=self.corpus, equipo=equipo, estado=estado,
-                              sha_texto=sha, huella_contenido=huella)
+                              sha_texto=sha, huella_contenido=huella, alcance_heredado=heredado)
 
     def buscar(self, consulta: ConsultaManuales) -> ResultadoManuales:
         if consulta.modo == "textual":

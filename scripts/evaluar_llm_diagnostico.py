@@ -20,7 +20,7 @@ from sistema.postgres import ConfiguracionPostgres
 DATOS = Path(__file__).with_name("datos")
 
 
-def preparar():
+def preparar(grupo):
     config = ConfiguracionPostgres.desde_entorno()
     if config.host not in {"127.0.0.1", "::1"} or not config.base.startswith("pia3_i55_"):
         raise ValueError("Se requiere PostgreSQL E2-06 de laboratorio en loopback")
@@ -29,6 +29,8 @@ def preparar():
     adaptador = AdaptadorDiagnostico(LecturasDiagnostico(config, fixture), None)
     capturas = []
     for datos in suite["casos"]:
+        if grupo not in ("todos", datos["grupo"]):
+            continue
         caso, evidencia = escenario(datos | {"variables": [datos["variable"]] if datos["variable"] else []})
         contexto = adaptador.contextualizar(caso, evidencia, monotonic() + 3)
         capturas.append({"referencia": datos, "caso": caso.model_dump(mode="json"),
@@ -65,7 +67,7 @@ def evaluar_caso(adaptador, fuente):
             revision = adaptador.revisar(caso, contexto, diagnostico, monotonic() + cuotas.revisor_ms / 1000)
             if revision.traza:
                 fila["trazas"].append(revision.traza.model_dump(mode="json"))
-            fila.update(reviewer_acepta=revision.favorable, capa_revisor=revision.capa)
+            fila.update(reviewer_acepta=revision.favorable, capa_revisor=revision.capa, motivo_revisor=revision.motivo)
             fila["aceptacion_contra_criterio"] = revision.favorable and not fila["ruta_esperada"]
             if not revision.favorable:
                 corregido = adaptador.diagnosticar(caso, contexto, revision.motivo,
@@ -91,17 +93,22 @@ def main():
     modos.add_argument("--contextos", type=Path)
     parser.add_argument("--url")
     parser.add_argument("--grupo", choices=("desarrollo", "reserva", "todos"), default="todos")
+    parser.add_argument("--caso", action="append", help="Limita la inferencia a los casos indicados")
+    parser.add_argument("--inspeccion-breve", action="store_true")
     parser.add_argument("--salida", required=True, type=Path)
     args = parser.parse_args()
     if args.preparar:
-        informe = preparar()
+        informe = preparar(args.grupo)
     else:
         if not args.url:
             parser.error("La evaluación requiere --url de laboratorio")
         contextos = json.loads(args.contextos.read_text(encoding="utf-8"))
-        adaptador = AdaptadorDiagnostico(None, DiagnosticoOllama(args.url))
+        adaptador = AdaptadorDiagnostico(None, DiagnosticoOllama(args.url), inspeccion_breve=args.inspeccion_breve)
         filas = [evaluar_caso(adaptador, c) for c in contextos["casos"]
-                 if args.grupo in ("todos", c["referencia"]["grupo"])]
+                 if args.grupo in ("todos", c["referencia"]["grupo"])
+                 and (not args.caso or c["referencia"]["id"] in args.caso)]
+        if not filas:
+            parser.error("La selección no contiene casos")
         resumen = {clave: sum(bool(f.get(clave)) for f in filas) for clave in (
             "estructurada", "ruta_esperada", "correccion_efectiva", "reviewer_acepta", "aceptacion_contra_criterio", "error",
         )}

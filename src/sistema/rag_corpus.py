@@ -37,6 +37,15 @@ EVIDENCIA_SECCION = {
     ("MBP-4", "5.3"): ("no_aplicable", "No aplican a PIA-3."),
     ("CT-SVP-2025", "1.1"): ("confirmada", "PIA-1, PIA-2 y PIA-3."),
 }
+CORPUS_PIA3 = "83cfec46e9d62b88fcf0ee2767f794fa0fd64ce7277ad41e1d0ccfd20991d1a2"
+CITA_ALCANCE_MBP = "MBP-4 §1.1"
+ALCANCE_MBP = "PIA-3 | 3 triplex TX-350"
+_EQUIPOS_MBP = {
+    "Bombas": frozenset({"B-101", "B-102", "B-103"}),
+    "Bombas B-101, B-102, B-103": frozenset({"B-101", "B-102", "B-103"}),
+    "Filtros": frozenset({"F-201A", "F-201B"}),
+    "Filtros F-201A, F-201B": frozenset({"F-201A", "F-201B"}),
+}
 
 NoVacio = Annotated[str, Field(pattern=r"\S")]
 Positivo = Annotated[int, Field(gt=0)]
@@ -152,6 +161,24 @@ class Aplicabilidad(Contrato):
     referencias: tuple[str, ...] = ()
     cita: str | None = None
     evidencia: str | None = None
+
+
+def alcance_diagnostico_mbp(item, equipo):
+    """El alcance de planta se hereda; la tabla del apartado restringe el equipo."""
+    contenido = f"{item.titulo}\n{item.texto}"
+    if (item.documento != "MBP-4" or item.revision != "4" or item.tipo_documento != "manual_operadora"
+            or item.vigente is not True or item.texto_truncado or item.aplicabilidad.estado != "indeterminada"
+            or item.seccion is None or not re.fullmatch(r"6\.(?:[3-9]|1[01])", item.seccion)
+            or item.cita != f"MBP-4 §{item.seccion}" or item.aplicabilidad.referencias
+            or REFERENCIAS.search(contenido) or re.search(r"\bno aplica(?:n|ble)?\b", contenido, re.IGNORECASE)):
+        return None
+    filas = re.findall(r"^Equipos \| ([^|\n]+)$", item.texto, flags=re.MULTILINE)
+    if len(filas) != 1 or equipo not in _EQUIPOS_MBP.get(filas[0], ()):
+        return None
+    return Aplicabilidad(
+        estado="confirmada", cita=CITA_ALCANCE_MBP,
+        evidencia=f"{ALCANCE_MBP}; {item.cita}: Equipos | {filas[0]}",
+    )
 
 
 class CodigoFalla(Contrato):

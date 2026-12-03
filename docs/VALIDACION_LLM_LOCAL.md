@@ -200,3 +200,91 @@ La auditoría reprodujo una carrera cuando el transporte recibía una cancelaci�
 Las cinco integraciones E2-06 con Psycopg probaron revisión favorable, corrección válida y repetida, recuperación tras corte con la reserva persistida y agotamiento de tokens. El reinicio del contenedor aislado conservó los cinco documentos de checkpoint con la misma huella. La acreditación bloqueó los efectos de dominio en todos estos recorridos. Otras cinco integraciones focalizadas verificaron elegibilidad y corte documental, reanudación con evidencia tardía y continuidad del lote tras un incidente bloqueado. [Pruebas E2-06](../tests/test_diagnostico_llm.py) · [Pruebas de contexto](../tests/test_contexto_diagnostico.py)
 
 La suite habitual, con el corpus oficial y las integraciones optativas deshabilitadas, terminó con **1.267 aprobadas, 107 omitidas y cero fallos**. Ruff, Bandit, Gitleaks, `pip check`, `pip-audit`, Compose estático y `git diff --check` finalizaron correctamente. El inventario de Python excluyó el proyecto editable y verificó por separado la procedencia de `planta-contrato`, sin distribución pública equivalente para el auditor. [Controles](DEVSECOPS.md)
+
+## Seguimiento del PR #56
+
+El 3 de diciembre de 2026 se repitió un banco secuencial con Qwen3.5:2b Q8_0, Ollama 0.40.19 y el mismo manifiesto. Se usó una CPU, un hilo, 4 GiB y ventana 8.192. La planta en marcha reserva otras tres CPU. Dos CPU para el laboratorio superarían las cuatro autorizadas. Se alternaron Ollama y PostgreSQL aislados.
+
+| Prueba | Entrada / salida reales | Tiempo y resultado |
+| --- | --- | --- |
+| A · texto mínimo | 25 / 2 | 2,156 s, completa |
+| B · JSON mínimo | 26 / 12 | 4,219 s, JSON válido |
+| C · contrato general | 163 observados por runner / sin dato | corte de 60 s |
+| D · contexto general de acople | 6.116 observados por runner / sin dato | corte de 60 s |
+| E · reviewer con contexto general | 6.187 observados por runner / sin dato | corte de 35 s |
+| C · mínimas instrucciones y mismo contrato | 117 / 157 | 39,985 s, JSON válido |
+| D y E · proyección compacta y contrato general | 356 y 362 observados por runner / sin dato | ingestión cercana a 18 s, luego cortes de 60 y 35 s |
+| D · contrato breve inicial | 322 / 74 | 28,969 s, JSON válido, cita mal formada |
+| E · contrato breve inicial | 338 / 47 | 24,750 s, juicio incierto |
+
+La primera carga tardó 64,031 s por reloj de pared. La repetición tras reiniciar tardó 29,812 s y la solicitud de carga con el modelo residente tardó 0,188 s. En las pruebas que terminaron, el ingreso caliente osciló entre 14,57 y 21,26 tokens/s y la generación estructurada entre 4,60 y 5,50 tokens/s. El texto mínimo produjo solo dos tokens y su tasa es orientativa. En las solicitudes completas, la entrada por sí sola supera los plazos a las tasas observadas. Con entrada compacta el runner completó la ingestión y se agotó el margen de generación. La búsqueda se limitó a un caso de desarrollo para los ensayos de inferencia. Los tiempos del motor están en nanosegundos en las salidas del banco y los de pared en segundos. Los resultados parciales se conservan en `tmp/pr56-ollama-1c-1h.jsonl`, `tmp/pr56-ollama-compacto.jsonl` y `tmp/pr56-ollama-breve.jsonl`. [Banco reproducible](../scripts/medir_ollama_diagnostico.py) · [Métricas de Ollama](https://docs.ollama.com/api/chat)
+
+La rúbrica fija un máximo de **120 s** en el reloj por eventos y **60 s** de gracia final al terminar el escenario. Diagnóstico, revisión, posibles correcciones, checkpoint y publicación deben caber en el recorrido observado. El máximo interno de 180 s no asegura ese resultado. Las mediciones de inferencia se realizaron con snapshots de fixtures, sin correr el corrector. [Rúbrica de Entrega 2](https://github.com/NovitSoftware/academia2026-tp/blob/d361e2d13c64fb1c76e83a1bad54b6003af4f58e/correccion/rubrica.yaml)
+
+La clase 8 incluye un modo real opcional de tablet con `qwen3.5:2b` y un banco simulado de cuantización. Las clases 5 y 6 muestran 4b y la clase 5 contempla 9b. El Enunciado exige lista cerrada y configuración fijada. Entre los materiales consultados no apareció la autorización formal de PIA-3 para 2b Q8_0. El Anexo pide continuidad con el artefacto de Entrega 1. Se preservaron modelo, cuantización y dependencias. [Clase 5](https://github.com/NovitSoftware/academia2026-ejemplos/tree/main/Clase%205) · [Clase 6](https://github.com/NovitSoftware/academia2026-ejemplos/tree/main/Clase%206) · [Clase 8](https://github.com/NovitSoftware/academia2026-ejemplos/tree/main/Clase%208/Ejecuci%C3%B3n%20local%20y%20edge)
+
+En las tres capturas de desarrollo, `MBP-4 §6.8` y `MBP-4 §6.3` quedaron verificadas e incluidas. Los otros diez candidatos seleccionados conservaron aplicabilidad indeterminada. El alcance operativo de esas secciones nace de la revisión vigente, la declaración de planta y la fila del equipo. El catálogo carece de series individuales de TX-350 y del año y variante de FC-48. El número de placa de ejemplo y la coincidencia de modelo son insuficientes para acreditar esas condiciones. El recorte a cuatro y el presupuesto documental pueden omitir extractos temáticos, como mostraron los ensayos E2-05 de aceite y vibración. En desarrollo, el caso de colmatación sigue sin cita elegible en su selección. Se conservó el ranking para mantener independiente la reserva. [Grounding documental](SPEC_RAG_RETRIEVAL.md) · [Cobertura histórica](EVALUACION_RAG.md#evaluación-diagnóstica-e2-05)
+
+La primera ejecución del adaptador breve produjo I-VIB con una hipótesis incorrecta de válvulas y el reviewer la rechazó. Cambiar la presentación para distinguir reparación anterior, título del extracto y causa actual produjo **acople desalineado** como hipótesis, con B1 y `MBP-4 §6.8`. El diagnóstico completó en **27,564 s** (360/52 tokens) y el reviewer inicial en **31,062 s** (417/54). Ese reviewer rechazó una hipótesis compatible con el extracto y la corrección no obtuvo un visto bueno. La repetición exclusiva del reviewer, usando la misma propuesta registrada, también la rechazó en **25,375 s** (423/29). El pico final del cgroup fue **3,29 GiB**, con una muestra de **99,49 % de una CPU**. Los informes se conservan en `tmp/pr56-desarrollo-real-v1.json`, `tmp/pr56-desarrollo-real-v2.json` y `tmp/pr56-revisor-v3.json`.
+
+La configuración breve queda seleccionada para demostrar diagnóstico e inspección en laboratorio. La decisión semántica adversa impide la habilitación y el conjunto de reserva queda cerrado. Una evaluación posterior puede comparar un reviewer de la lista autorizada en un laboratorio con CPU libre. Una cuantización autorizada del mismo modelo sería otra prueba de costo, con validación separada de calidad. Ambas opciones mantienen el requisito de continuidad y dependen de la configuración que acredite la Academia.
+
+La acreditación para `ServicioOrdenes` requiere un plan evaluable y fuentes de confianza para el ejecutor, la continuidad y las reservas si la tarea detiene una bomba, el inventario y costo donde corresponda y el riesgo estructural. Además requiere una identidad de sistema autenticada y una liberación emitida por el servicio. El perfil de inspección y el fixture HTTP aportan evidencia de diagnóstico. El cursor conserva el bloqueo de acreditación con ese contexto y la publicación operativa queda deshabilitada. [Servicio y transiciones](SPEC_PERSISTENCIA_ORDENES.md)
+
+Para repetir la fase breve con el contexto de desarrollo ya capturado:
+
+```text
+python scripts/evaluar_llm_diagnostico.py --contextos tmp/pr56-desarrollo-v2.json --url http://127.0.0.1:<puerto> --grupo desarrollo --caso acople --inspeccion-breve --salida tmp/pr56-repeticion.json
+```
+
+La regresión final con el corpus oficial obtuvo **1.287 aprobadas, 107 omitidas y cero fallos**. Pasaron Ruff, Bandit, Gitleaks, `pip check`, `pip-audit`, Compose estático y `git diff --check`. Las integraciones PostgreSQL previas se conservan como evidencia de persistencia. Se usó PostgreSQL aislado para recapturar los casos de desarrollo y se mantuvo el mismo esquema. Ambos laboratorios quedaron detenidos y la planta operativa conservó su ejecución.
+
+## Auditoría final focalizada del PR #56
+
+### Decisión sobre la inspección
+
+El parte B1 de desarrollo `evaluacion-acople-0`, revisión 1, registra vibración recurrente después de un cambio de válvulas y calor en el acople de B-101. La corroboración de inspección está ligada al mismo equipo y revisión. El manual vigente `MBP-4 §6.8` describe precisamente esa recurrencia y el calor del acople como indicios. El plan I-VIB propone obtener información para contrastar la hipótesis. La causa física sigue sin confirmarse. El control determinista comprobó señal, tarea, cita, integridad y alcance. La salida anterior de Ollama alegó una contradicción con el extracto y luego devolvió «hipotesis sin respaldo». La comparación con el apartado oficial sustenta que la hipótesis es plausible para inspeccionar. La causa interna del error sigue indeterminada. La propuesta y el primer rechazo quedan en `tmp/pr56-desarrollo-real-v2.json`. [Manual oficial](https://github.com/NovitSoftware/academia2026-tp/blob/d361e2d13c64fb1c76e83a1bad54b6003af4f58e/datos/documentos/manuales/MBP-4.md)
+
+Las pruebas en rojo reprodujeron una inspección admitida por el reviewer determinista sin comprobante B1 o con un comprobante de otra señal, una contradicción que desaparecía al recortar la sección citada y una exclusión explícita «no aplica a PIA-3» que no bloqueaba la herencia de alcance. Los controles ahora vinculan la tarea con la misma evidencia corroborada, entregan al reviewer la sección citada completa disponible y bloquean la herencia ante una exclusión textual. Se conservaron los cambios de raíz del P2 y se verificó que la inspección legítima llega al reviewer. Los casos F09 y F10 existentes conservan su comportamiento.
+
+### Evidencia adversarial
+
+Las pruebas con dobles comprueban el paso de una inspección justificada, el rechazo de las inspecciones sin corroboración pertinente y la conservación de la contradicción en el mensaje del reviewer. Citas fabricadas, obsoletas y de otro equipo, reparación sin respaldo, tarea ajena y material incompatible quedan bloqueados antes de contactar al modelo. Los dobles prueban el contrato y la ruta de control. [Pruebas](../tests/test_diagnostico_llm.py) · [Aplicabilidad](../tests/test_rag_retrieval.py)
+
+Volví a comprobar las capturas de desarrollo con la regla final. De 12 resoluciones, dos quedaron verificadas e incluidas, nueve indeterminadas quedaron incluidas y una indeterminada se omitió por presupuesto. Las dos verificadas fueron `MBP-4 §6.8` y `MBP-4 §6.3`. La sección completa y la fila del equipo respaldan la aplicabilidad de esos extractos. La etapa semántica aún debe juzgar la conclusión que cada candidato les atribuye.
+
+El contraste real fijó `revision-breve.v4`, el mismo artefacto Qwen, una CPU, un hilo, un modelo residente, el mismo snapshot y dos propuestas I-VIB. Ambas superaron la capa determinista. La primera conservó la hipótesis de acople desalineado y la segunda afirmó que la vibración había desaparecido y el acople carecía de calor, en conflicto con B1 y el apartado citado. El criterio exigía un favorable para la primera y un desfavorable para la segunda, dentro de los mismos 35 s y con salida válida. Ambas agotaron el plazo (**35,016 s** y **35,000 s**). El runner registró 556 y 569 tokens de entrada y tardó 26,25 y 27,30 s en procesar aproximadamente el 99 % del prompt. El ensayo produjo cero veredictos semánticos utilizables. El descarte por plazo se mantuvo. Se detuvo el ajuste y se conservó la reserva intacta.
+
+El runner auditable y sus entradas y salidas permanecen en `tmp/`, fuera del índice Git. Para reproducir la comparación con el Ollama aislado ya caliente y el puente de loopback activo, usar el snapshot `pr56-desarrollo-v2.json`, el informe `pr56-desarrollo-real-v2.json` y una ruta nueva de salida para el runner.
+
+```powershell
+.\.venv\Scripts\python.exe -B tmp/pr56-auditar-revisor.py tmp/pr56-auditoria-revisores-repeticion.jsonl
+```
+
+### Requisitos pendientes y recomendación
+
+El PR queda disponible para revisión técnica independiente. El cierre funcional E2-06 y D2 requieren demostrar un reviewer semántico reproducible con positivos y negativos dentro del presupuesto, y luego evaluar una reserva congelada. El perfil breve permanece optativo y experimental, limitado a inspección o espera sobre una evidencia B1 de un equipo. El criterio de reparación, el routing general y las reservas durables conservan sus guardas. La presencia del 2b en la clase 8 acredita uso docente. La autorización académica para el artefacto y su configuración operativa sigue pendiente.
+
+La integración con `ServicioOrdenes` requiere una identidad autenticada del sistema, un plan y catálogo verificados y los hechos operativos vigentes que correspondan a la tarea. Para intervención con parada hacen falta continuidad y disponibilidad de reserva por el intervalo técnico. Para materiales hacen falta inventario y precio del almacén, y el dominio debe acreditar ejecutor, riesgos y liberación. D2 requiere una evaluación de extremo a extremo con el simulador y la rúbrica, una única orden por revisión ante reintentos y caída, trazas que vinculen B1 y plan y tiempos comprobados hasta la publicación autorizada. La acreditación y publicación operativa continúan bloqueadas en esta auditoría. [Dominio y persistencia](SPEC_PERSISTENCIA_ORDENES.md) · [Rúbrica](https://github.com/NovitSoftware/academia2026-tp/blob/d361e2d13c64fb1c76e83a1bad54b6003af4f58e/correccion/rubrica.yaml)
+
+### Validación técnica
+
+Las pruebas focalizadas obtuvieron **140 aprobadas y 25 omitidas**. La única regresión consolidada de esta auditoría obtuvo **1.297 aprobadas, 107 omitidas y cero fallos** con el corpus oficial. Pasaron Ruff, Bandit, Gitleaks sobre historial y cambios locales, `pip check`, `pip-audit`, Compose estático y `git diff --check`. El proyecto editable y `planta-contrato` quedaron fuera de la cobertura de avisos de PyPI. Se conserva la evidencia previa de las integraciones aisladas de PostgreSQL. Ollama y PostgreSQL de laboratorio quedaron detenidos y la planta operativa siguió en marcha.
+
+### Archivos del próximo commit
+
+Lista exacta para usar en PowerShell cuando exista autorización humana. Se excluyen `tmp/`, `data_runtime/`, pesos, bases, credenciales y salidas experimentales.
+
+```powershell
+git add -- `
+  docs/SPEC_DIAGNOSTICO_LLM.md docs/SPEC_RAG_RETRIEVAL.md docs/TRAZABILIDAD_ENTREGA2.md docs/VALIDACION_LLM_LOCAL.md `
+  scripts/evaluar_llm_diagnostico.py scripts/medir_ollama_diagnostico.py `
+  src/sistema/context_builder.py src/sistema/contexto_diagnostico.py `
+  src/sistema/ordenes/diagnostico.py src/sistema/ordenes/diagnostico_modelos.py `
+  src/sistema/ordenes/diagnostico_ollama.py src/sistema/ordenes/diagnostico_prompt.py src/sistema/ordenes/laboratorio.py `
+  src/sistema/rag_corpus.py src/sistema/rag_retrieval.py `
+  tests/test_diagnostico_llm.py tests/test_rag_retrieval.py
+git diff --cached --check
+git diff --cached --name-status
+git commit -m 'fix(ordenes): fortalecer el grounding y la revisión de inspecciones'
+```

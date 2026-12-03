@@ -47,6 +47,21 @@ class JuicioSemantico(ContratoOrden):
     motivo: Motivo
 
 
+TextoBreve = Annotated[str, Field(min_length=1, max_length=96)]
+
+
+class HipotesisBreve(ContratoOrden):
+    """Contrato acotado para un caso de una sola evidencia con inspección corroborada."""
+
+    causa: TextoBreve | None
+    usar_extracto: bool
+    motivo: TextoBreve
+
+
+class JuicioBreve(JuicioSemantico):
+    motivo: TextoBreve
+
+
 class TrazaInferencia(ContratoOrden):
     etapa: Literal["diagnostico", "correccion", "revisor"]
     modelo: Identificador

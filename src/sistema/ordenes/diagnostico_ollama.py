@@ -12,7 +12,7 @@ import httpx
 
 from sistema.context_builder import _SENSIBLE, _estimar_tokens
 from sistema.execution_budget import CorteEjecucion
-from sistema.ordenes.diagnostico_modelos import ErrorInferencia, PresupuestoInferencia, TrazaInferencia
+from sistema.ordenes.diagnostico_modelos import ErrorInferencia, HipotesisBreve, JuicioBreve, PresupuestoInferencia, TrazaInferencia
 from sistema.part_ollama import DIGEST, MODELO, VERSION, _conteo, _json, _objeto_sin_duplicados, verificar_modelo
 from sistema.rag_ollama import _url_local
 
@@ -32,6 +32,7 @@ class DiagnosticoOllama:
         inicio = monotonic()
         limite = PresupuestoInferencia()
         salida = limite.salida_revisor if etapa == "revisor" else limite.salida_diagnostico
+        salida = {HipotesisBreve: 112, JuicioBreve: 64}.get(contrato, salida)
         esquema = contrato.model_json_schema()
         mensajes = [{"role": "system", "content": instrucciones}, {"role": "user", "content": datos}]
         forma = json.dumps({"system": instrucciones, "format": esquema}, ensure_ascii=False, sort_keys=True)

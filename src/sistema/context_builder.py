@@ -422,7 +422,7 @@ class _Seleccion:
                         not verificacion.sha_texto or verificacion.huella_contenido != huella
                     )
                     or estado == "verificada" and (
-                        item.vigente is not True or item.aplicabilidad.estado != "confirmada"
+                        item.vigente is not True or not verificacion.aplica_a(item)
                     )):
                 self.marcar("buscar_manuales", "invalida")
                 continue

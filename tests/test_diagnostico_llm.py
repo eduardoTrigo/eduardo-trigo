@@ -22,7 +22,8 @@ from sistema.ordenes.modelos import MaterialNecesario, PropuestaOrden
 from sistema.ordenes.persistencia import RepositorioOrdenes, desde_jsonb
 from sistema.ordenes.workflow import WorkflowOrdenes, id_orden
 from sistema.ordenes.workflow_modelos import (
-    CasoOrdenes, ContextoCaso, CorroboracionDiagnostico, EstadoWorkflow, Hallazgo, LimitesWorkflow, clasificar_diagnostico,
+    CasoOrdenes, ContextoCaso, CorroboracionDiagnostico, Diagnostico, EstadoWorkflow, Hallazgo, LimitesWorkflow,
+    clasificar_diagnostico,
 )
 from sistema.part_ollama import DIGEST, MODELO, VERSION
 from sistema.postgres import ConfiguracionPostgres
@@ -133,11 +134,12 @@ def _caso(*capturas):
                        ))
 
 
-def _documento(equipo, *, estado="verificada", aplicable="confirmada", vigente=True, integra=True):
+def _documento(equipo, *, estado="verificada", aplicable="confirmada", vigente=True, integra=True,
+               texto="El desgaste de válvulas puede reducir el caudal."):
     documento = ResultadoManual(
         documento="TX350-D", titulo_documento="Manual", tipo_documento="manual_fabricante",
         seccion="8.4", titulo="Válvulas", cita="TX350-D §8.4", pagina=8, revision="D",
-        texto="El desgaste de válvulas puede reducir el caudal.", texto_truncado=False, vigente=vigente,
+        texto=texto, texto_truncado=False, vigente=vigente,
         aplicabilidad=Aplicabilidad(estado=aplicable), puntaje=1.0, posicion=1,
     )
     cita = ResolucionCita(cita=documento.cita, corpus=CORPUS_DIAGNOSTICO, equipo=equipo, estado=estado,
@@ -204,6 +206,40 @@ def test_guardas_deterministas(config, cambio, omitir, esperado):
     assert validar_diagnostico(caso, contexto, _propuesta(caso, **cambio), cargar_catalogo_ordenes()) == esperado
 
 
+@pytest.mark.parametrize(("escenario", "motivo"), [
+    ("cita_inventada", "cita_no_elegible"),
+    ("cita_obsoleta", "cita_no_elegible"),
+    ("cita_otro_equipo", "cita_no_elegible"),
+    ("reparacion_sin_respaldo", "causa_sin_cita_elegible"),
+    ("tarea_ajena", "tarea_no_aplicable"),
+    ("material_ajeno", "materiales_incompatibles"),
+])
+def test_reviewer_frena_propuestas_invalidas_antes_de_inferir(escenario, motivo):
+    evento = captura("medicion", variable="caudal")
+    caso = _caso(evento)
+    otro_equipo = "B-102" if escenario == "cita_otro_equipo" else None
+    documento = _documento(otro_equipo or caso.observado, vigente=escenario != "cita_obsoleta")
+    cambios = {
+        "cita_inventada": {"cita": "TX350-D §99"},
+        "tarea_ajena": {"codigo": "T-F-CAR"},
+        "material_ajeno": {"material": "FC-CART-10"},
+    }
+    analisis = _propuesta(caso, **cambios.get(escenario, {}))
+    if escenario == "reparacion_sin_respaldo":
+        analisis = analisis.model_copy(update={"causas": (analisis.causas[0].model_copy(update={
+            "respaldo": "hipotesis", "citas": (),
+        }),)})
+    candidato = Diagnostico(ruta=analisis.ruta, observado=analisis.observado, raiz=analisis.raiz,
+                            motivo=analisis.motivo, referencias=caso.referencias, propuesta=analisis.propuesta,
+                            analisis=analisis)
+    peticiones = []
+    adaptador = AdaptadorDiagnostico(ContextoEnsayo((documento,), raiz=otro_equipo), mock_ollama([], peticiones))
+    contexto = adaptador.contextualizar(caso, (evento,), monotonic() + 2)
+    revision = adaptador.revisar(caso, contexto, candidato, monotonic() + 2)
+    assert (revision.favorable, revision.motivo, revision.capa) == (False, motivo, "determinista")
+    assert not peticiones
+
+
 def test_reviewer_semantico_separado_rechaza_cita_irrelevante_y_no_recibe_auditoria():
     evento = captura("medicion", variable="caudal")
     caso = _caso(evento)
@@ -236,6 +272,140 @@ def test_inspeccion_requiere_b1_y_se_deriva_ante_abstencion():
     assert adaptador.preparar(caso, propuesta, None, 0) is None
 
 
+@pytest.mark.parametrize(("raiz", "variable", "tarea"), [
+    ("F-201B", "vibracion", "I-VIB"),
+    (None, "caudal", "I-VAL"),
+    ("B-101", "presion_descarga", "I-VAL"),
+])
+def test_inspeccion_derivada_llega_al_reviewer_y_conserva_hipotesis(raiz, variable, tarea):
+    bomba = captura("bomba", variable=variable)
+    filtro = captura("filtro", equipo="F-201B", variable="presion_diferencial")
+    caso = _caso(bomba, filtro)
+    ref_bomba, ref_filtro = caso.referencias
+    analisis = AnalisisMantenimiento(
+        ruta="insuficiente", observado=caso.observado, raiz=raiz, motivo="Faltan mediciones",
+        causas=({"equipo": "F-201B", "descripcion": "Restricción aguas arriba",
+                 "respaldo": "hipotesis", "evidencias": (ref_filtro,)},),
+        referencias=(ref_bomba,), contradicciones=(ref_filtro,), faltantes=("Comprobar caudal",),
+    )
+    peticiones = []
+    modelo = mock_ollama([analisis.model_dump_json(), '{"veredicto":"favorable","motivo":"Inspección fundada"}'],
+                         peticiones)
+    adaptador = AdaptadorDiagnostico(ContextoEnsayo(raiz="F-201B"), modelo)
+    contexto = adaptador.contextualizar(caso, (bomba, filtro), monotonic() + 2)
+    resultado = adaptador.diagnosticar(caso, contexto, None, monotonic() + 2)
+    assert resultado.propuesta.tareas == (tarea,)
+    assert clasificar_diagnostico(caso.observado, contexto, resultado) == ("revisar", None)
+    assert resultado.analisis.causas == analisis.causas
+    assert resultado.analisis.contradicciones == analisis.contradicciones
+    assert resultado.analisis.faltantes == analisis.faltantes
+    assert resultado.referencias == caso.referencias
+    assert adaptador.revisar(caso, contexto, resultado, monotonic() + 2).favorable
+    assert len(peticiones) == 2
+
+
+@pytest.mark.parametrize("situacion", ["sin_corroboracion", "sin_cupo", "equipo_no_aplicable"])
+def test_abstencion_conservada_si_no_hay_inspeccion_valida(situacion):
+    equipo = "F-201B" if situacion == "equipo_no_aplicable" else "B-101"
+    sensor = captura("senal", equipo=equipo, variable="caudal")
+    eventos = (sensor, *(captura(f"otra-{i}") for i in range(12))) if situacion == "sin_cupo" else (sensor,)
+    caso = _caso(*eventos)
+    referencias = caso.referencias[1:] if situacion == "sin_cupo" else ()
+    analisis = AnalisisMantenimiento(ruta="insuficiente", observado=equipo, motivo="Evidencia insuficiente",
+                                     referencias=referencias)
+    adaptador = AdaptadorDiagnostico(ContextoEnsayo(), mock_ollama([analisis.model_dump_json()], []))
+    contexto = adaptador.contextualizar(caso, eventos, monotonic() + 2)
+    if situacion == "sin_corroboracion":
+        contexto = contexto.model_copy(update={"corroboraciones": ()})
+    resultado = adaptador.diagnosticar(caso, contexto, None, monotonic() + 2)
+    assert resultado.analisis == analisis
+    assert clasificar_diagnostico(equipo, contexto, resultado)[0] == "espera_evidencia"
+
+
+def test_candidato_sin_respaldo_conserva_hipotesis_al_derivar_inspeccion():
+    evento = captura("bomba", variable="caudal")
+    caso = _caso(evento)
+    causa = {"equipo": "B-101", "descripcion": "Válvulas gastadas", "respaldo": "respaldada",
+             "evidencias": caso.referencias}
+    analisis = AnalisisMantenimiento(
+        ruta="candidato", observado="B-101", motivo="Posible desgaste", causas=(causa,),
+        referencias=caso.referencias, faltantes=("Medición local",),
+        propuesta=PropuestaOrden(equipo="B-101", tareas=("T-B-VAL",)),
+    )
+    adaptador = AdaptadorDiagnostico(ContextoEnsayo(), mock_ollama([analisis.model_dump_json()], []))
+    contexto = adaptador.contextualizar(caso, (evento,), monotonic() + 2)
+    resultado = adaptador.diagnosticar(caso, contexto, None, monotonic() + 2)
+    assert resultado.ruta == "inspeccion" and resultado.propuesta.tareas == ("I-VAL",)
+    assert resultado.analisis.causas[0].respaldo == "hipotesis"
+    assert resultado.analisis.causas[0].descripcion == causa["descripcion"]
+    assert resultado.analisis.faltantes == ("Medición local", "Cita elegible para la causa")
+
+
+@pytest.mark.parametrize("usar_extracto", [False, True])
+def test_inspeccion_breve_enlaza_solo_el_extracto_visible_y_pasa_el_reviewer(usar_extracto):
+    evento = captura("medicion", variable="vibracion")
+    caso = _caso(evento)
+    propuesta = {"causa": "Desgaste de válvulas", "usar_extracto": usar_extracto, "motivo": "Requiere inspección"}
+    peticiones = []
+    adaptador = AdaptadorDiagnostico(ContextoEnsayo((_documento("B-101"),)), mock_ollama([
+        json.dumps(propuesta),
+        '{"veredicto":"favorable","motivo":"La anomalía justifica inspección"}',
+    ], peticiones), inspeccion_breve=True)
+    contexto = adaptador.contextualizar(caso, (evento,), monotonic() + 2)
+    resultado = adaptador.diagnosticar(caso, contexto, None, monotonic() + 2)
+    assert resultado.propuesta.tareas == ("I-VIB",)
+    causa, = resultado.analisis.causas
+    assert causa.evidencias == caso.referencias and causa.respaldo == "hipotesis"
+    assert causa.citas == (("TX350-D §8.4",) if usar_extracto else ())
+    revision = adaptador.revisar(caso, contexto, resultado, monotonic() + 2)
+    assert revision.favorable and revision.capa == "semantica"
+    assert [p["options"]["num_predict"] for p in peticiones] == [112, 64]
+    assert "TX350-D §8.4" in json.loads(peticiones[0]["messages"][1]["content"])["extractos"]
+    assert adaptador.preparar(caso, resultado, None, 0) is None
+
+
+@pytest.mark.parametrize("otra_evidencia", [False, True])
+def test_reviewer_determinista_exige_corroboracion_de_la_senal_que_justifica_la_tarea(otra_evidencia):
+    vibracion = captura("vibracion", variable="vibracion")
+    caudal = captura("caudal", variable="caudal")
+    eventos = (vibracion, caudal) if otra_evidencia else (vibracion,)
+    caso = _caso(*eventos)
+    tarea = PropuestaOrden(equipo="B-101", tareas=("I-VIB",))
+    analisis = AnalisisMantenimiento(ruta="inspeccion", observado="B-101", motivo="Ensayo",
+                                     referencias=caso.referencias, propuesta=tarea)
+    candidato = Diagnostico(ruta=analisis.ruta, observado=analisis.observado, motivo=analisis.motivo,
+                            referencias=analisis.referencias, propuesta=tarea, analisis=analisis)
+    peticiones = []
+    adaptador = AdaptadorDiagnostico(ContextoEnsayo(), mock_ollama([
+        '{"veredicto":"favorable","motivo":"Ensayo"}',
+    ], peticiones))
+    contexto = adaptador.contextualizar(caso, eventos, monotonic() + 2)
+    contexto = contexto.model_copy(update={
+        "corroboraciones": tuple(p for p in contexto.corroboraciones
+                                 if p.hallazgo.referencia.evento_id == "caudal"),
+    })
+    revision = adaptador.revisar(caso, contexto, candidato, monotonic() + 2)
+    assert not revision.favorable and revision.capa == "determinista"
+    assert not peticiones
+
+
+def test_reviewer_breve_recibe_tambien_la_contradiccion_de_la_cita():
+    evento = captura("medicion", variable="vibracion")
+    caso = _caso(evento)
+    texto = "La vibración puede indicar holgura de transmisión.\nEl desgaste de válvulas queda descartado."
+    peticiones = []
+    adaptador = AdaptadorDiagnostico(ContextoEnsayo((_documento("B-101", texto=texto),)), mock_ollama([
+        '{"causa":"Desgaste de válvulas","usar_extracto":true,"motivo":"Ensayo de vibración"}',
+        '{"veredicto":"desfavorable","motivo":"El texto descarta la hipótesis"}',
+    ], peticiones), inspeccion_breve=True)
+    contexto = adaptador.contextualizar(caso, (evento,), monotonic() + 2)
+    candidato = adaptador.diagnosticar(caso, contexto, None, monotonic() + 2)
+    revision = adaptador.revisar(caso, contexto, candidato, monotonic() + 2)
+    datos = json.loads(peticiones[1]["messages"][1]["content"])
+    assert texto in datos["extractos"]["TX350-D §8.4"]
+    assert revision.capa == "semantica" and not revision.favorable
+
+
 @pytest.mark.parametrize("tipo", ["f09", "f10"])
 @pytest.mark.parametrize("corroborada", [False, True])
 def test_f09_y_f10_exigen_corroboracion_independiente(tipo, corroborada):
@@ -256,7 +426,8 @@ def test_f09_y_f10_exigen_corroboracion_independiente(tipo, corroborada):
                          material="FC-CART-10", cantidad=48, unidad="unidad") if tipo == "f09" else (
         AnalisisMantenimiento(ruta="f10", observado="B-101", motivo="Lectura inconsistente", referencias=(ref,))
     )
-    adaptador = AdaptadorDiagnostico(base, mock_ollama([analisis.model_dump_json()], []), corroboraciones=pruebas)
+    adaptador = AdaptadorDiagnostico(base, mock_ollama([analisis.model_dump_json()], []),
+                                     corroboraciones=pruebas, inspeccion_breve=True)
     contexto = adaptador.contextualizar(caso, eventos, monotonic() + 2)
     resultado = adaptador.diagnosticar(caso, contexto, None, monotonic() + 2)
     esperado = ("revisar" if tipo == "f09" else "sin_orden") if corroborada else "espera_evidencia"

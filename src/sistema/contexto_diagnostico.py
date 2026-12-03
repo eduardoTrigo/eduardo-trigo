@@ -13,10 +13,11 @@ from sistema.b1_evidence import _resumir_tendencia
 from sistema.b1_events import ruta_foto_valida
 from sistema.context_builder import _SENSIBLE
 from sistema.context_builder_models import CasoDiagnostico, EvidenciaDiagnostico, FotoDiagnostico
+from sistema.rag_corpus import CORPUS_PIA3
 from sistema.rag_retrieval import ConsultaManuales, FiltrosManuales
 
 
-CORPUS_DIAGNOSTICO = "83cfec46e9d62b88fcf0ee2767f794fa0fd64ce7277ad41e1d0ccfd20991d1a2"
+CORPUS_DIAGNOSTICO = CORPUS_PIA3
 CANTIDAD_CHUNKS = 701
 _VARIABLE = re.compile(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*", re.ASCII)
 _IDENTIDADES_FABRICANTE = {

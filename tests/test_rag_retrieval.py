@@ -1,5 +1,7 @@
 import os
 from contextlib import contextmanager
+from datetime import date
+from hashlib import sha256
 
 import psycopg
 import pytest
@@ -10,12 +12,58 @@ from scripts.evaluar_rag_retrieval import _adaptar, evaluar_variante
 from sistema.plant_tool_models import ErrorTool
 from sistema.plant_tools import CatalogoToolsPlanta
 from sistema.postgres import ConfiguracionPostgres, ErrorConexionPostgres
+from sistema.rag_corpus import CORPUS_PIA3
 from sistema.rag_embeddings import ModeloEmbedding
-from sistema.rag_retrieval import ConsultaManuales, RecuperadorPostgres, ResultadoManuales, _fusion_rrf, _parametros
+from sistema.rag_retrieval import (
+    ConsultaManuales, RecuperadorPostgres, ResultadoManuales, _fusion_rrf, _parametros, _resultado,
+)
 
 
 CORPUS = "1" * 64
 CONFIG = ConfiguracionPostgres("localhost", 5432, "pia3", "pia3_app", "clave-de-prueba")
+
+
+@pytest.mark.parametrize(("caso", "esperado"), [
+    ("equipo_y_alcance", "verificada"),
+    ("otro_equipo", "indeterminada"),
+    ("sin_alcance_acreditado", "indeterminada"),
+    ("otra_planta", "indeterminada"),
+    ("exclusion_explicita", "indeterminada"),
+    ("extracto_truncado", "indeterminada"),
+    ("opcional", "indeterminada"),
+    ("serie_desconocida", "indeterminada"),
+    ("serie_incompatible", "no_aplicable"),
+    ("revision_c", "obsoleta"),
+    ("metadatos_contradictorios", "inconsistente"),
+    ("texto_adulterado", "inconsistente"),
+])
+def test_resolucion_documental_hereda_solo_alcance_acreditado(caso, esperado):
+    doc, revision, tipo, seccion = "MBP-4", "4", "manual_operadora", "6.8"
+    aplicabilidad = "no_aplicable" if caso == "serie_incompatible" else "indeterminada"
+    vigente = caso != "revision_c"
+    if caso in {"serie_desconocida", "serie_incompatible", "revision_c", "opcional"}:
+        doc, revision, tipo = ("TX350-D", "D", "manual_fabricante") if vigente else ("TX350-C", "C", "manual_fabricante")
+        seccion = "12.1" if caso == "opcional" else "8.8"
+    texto = "Equipos | Bombas\nFirma en sensores | Vibración moderada."
+    if caso == "otra_planta":
+        texto += "\nEste apartado corresponde a PIA-2."
+    if caso == "exclusion_explicita":
+        texto += "\nEste apartado no aplica a PIA-3."
+    equipo = "F-201B" if caso == "otro_equipo" else "B-101"
+    datos = (doc, "Manual", tipo, seccion, "Vibración", f"{doc} §{seccion}", 5, texto, caso == "extracto_truncado",
+             vigente, revision, {"estado": aplicabilidad}, 0.0)
+    candidato = _resultado(datos, 1)
+    if caso == "texto_adulterado":
+        candidato = candidato.model_copy(update={"texto": texto + " Adulteración."})
+    if caso == "metadatos_contradictorios":
+        candidato = candidato.model_copy(update={"revision": "3"})
+    fila = (*datos, sha256(texto.encode()).hexdigest(), True, vigente, date(2024, 1, 1), True)
+    recuperador = RecuperadorPostgres(CONFIG, CORPUS_PIA3, fecha_corte=date(2025, 8, 10))
+    resuelta = recuperador._resolver(candidato, fila, equipo, alcance=caso != "sin_alcance_acreditado")
+    assert resuelta.estado == esperado
+    assert resuelta.aplica_a(candidato) is (esperado == "verificada")
+    if resuelta.alcance_heredado:
+        assert resuelta.alcance_heredado.cita == "MBP-4 §1.1"
 
 
 @pytest.mark.parametrize("datos", [
