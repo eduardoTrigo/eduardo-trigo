@@ -22,6 +22,7 @@ from sistema.ordenes.servicio import ServicioOrdenes, SolicitudComando
 from sistema.ordenes.workflow_modelos import (
     MAX_EVIDENCIAS, AdaptadoresWorkflow, CasoOrdenes, ContextoCaso, Diagnostico, EstadoWorkflow,
     LimitesWorkflow, Preparacion, ReferenciaEvidencia, RevisionCandidato, clasificar_diagnostico,
+    enrutar_diagnostico, huella_diagnostico,
 )
 from sistema.postgres import conectar_postgres
 
@@ -265,22 +266,11 @@ class WorkflowOrdenes:
         return self._guardar(previo, estado.model_copy(update={"contexto": contexto}), "diagnostico")
 
     def _despues_diagnostico(self, previo, estado, diagnostico):
-        datos = documento(diagnostico)
-        datos.pop("traza", None)
-        if datos.get("analisis") is not None:
-            datos["analisis"].pop("motivo")
-            datos["analisis"].pop("propuesta")
-        propuesta = datos["propuesta"]
-        if propuesta is not None:
-            datos["propuesta"] = {k: propuesta[k] for k in ("equipo", "tareas", "materiales")}
-        datos["referencias"] = sorted(datos["referencias"], key=lambda r: (r["evento_id"], r["revision"]))
-        firma = huella(datos | {"motivo": None})
+        firma = huella_diagnostico(diagnostico)
         if firma == estado.primera_huella:
             return self._cerrar(previo, estado, "espera_evidencia", "diagnostico_repetido")
         estado = estado.model_copy(update={"diagnostico": diagnostico, "primera_huella": estado.primera_huella or firma})
-        nodo, motivo = clasificar_diagnostico(estado.caso.observado, estado.contexto, diagnostico)
-        if nodo == "sin_orden" and diagnostico.analisis is not None:
-            return self._guardar(previo, estado, "revisar")
+        nodo, motivo = enrutar_diagnostico(estado.caso.observado, estado.contexto, diagnostico)
         return self._cerrar(previo, estado, nodo, motivo) if motivo else self._guardar(previo, estado, nodo)
 
     def _despues_revisor(self, previo, estado, revision):

@@ -12,6 +12,7 @@ from sistema.ordenes.diagnostico_modelos import (
 )
 from sistema.ordenes.estados import Autoridad
 from sistema.ordenes.modelos import ContratoOrden, IdentidadOrden, Identificador, PropuestaOrden, Revision
+from sistema.ordenes.persistencia import documento, huella
 from sistema.ordenes.reglas_aprobacion import EvaluacionAprobacion
 from sistema.ordenes.servicio import SolicitudComando
 from sistema.plant_tool_models import Codigo, Sha256
@@ -144,6 +145,27 @@ class AdaptadoresWorkflow(Protocol):
 
     def preparar(self, caso: CasoOrdenes, diagnostico: Diagnostico, identidad: IdentidadOrden,
                  plazo: float) -> Preparacion | None: ...
+
+
+def huella_diagnostico(diagnostico: Diagnostico) -> str:
+    """Identidad técnica compatible con primera_huella de los checkpoints existentes."""
+    datos = documento(diagnostico)
+    datos.pop("traza", None)
+    if datos.get("analisis") is not None:
+        datos["analisis"].pop("motivo")
+        datos["analisis"].pop("propuesta")
+    propuesta = datos["propuesta"]
+    if propuesta is not None:
+        datos["propuesta"] = {k: propuesta[k] for k in ("equipo", "tareas", "materiales")}
+    datos["referencias"] = sorted(datos["referencias"], key=lambda r: (r["evento_id"], r["revision"]))
+    return huella(datos | {"motivo": None})
+
+
+def enrutar_diagnostico(observado: str, contexto: ContextoCaso, diagnostico: Diagnostico) -> tuple[str, str | None]:
+    nodo, motivo = clasificar_diagnostico(observado, contexto, diagnostico)
+    if nodo == "sin_orden" and diagnostico.analisis is not None:
+        return "revisar", None
+    return nodo, motivo
 
 
 def clasificar_diagnostico(observado: str, contexto: ContextoCaso, diagnostico: Diagnostico) -> tuple[str, str | None]:

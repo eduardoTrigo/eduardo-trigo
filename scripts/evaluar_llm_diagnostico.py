@@ -7,13 +7,18 @@ from statistics import median
 from time import monotonic
 
 from evaluar_contexto_diagnostico import escenario
+from pydantic import ValidationError
 
 from sistema.contexto_diagnostico_lecturas import LecturasDiagnostico
+from sistema.execution_budget import CorteEjecucion
 from sistema.ordenes.diagnostico import AdaptadorDiagnostico, validar_diagnostico
 from sistema.ordenes.diagnostico_modelos import ErrorInferencia, PresupuestoInferencia
 from sistema.ordenes.diagnostico_ollama import DiagnosticoOllama
 from sistema.ordenes.laboratorio import transporte_fixture
-from sistema.ordenes.workflow_modelos import CasoOrdenes, ContextoCaso, clasificar_diagnostico
+from sistema.ordenes.workflow_modelos import (
+    CasoOrdenes, ContextoCaso, Diagnostico, RevisionCandidato, clasificar_diagnostico,
+    enrutar_diagnostico, huella_diagnostico,
+)
 from sistema.postgres import ConfiguracionPostgres
 
 
@@ -38,51 +43,80 @@ def preparar(grupo):
     return {"revision": suite["revision"], "casos": capturas}
 
 
+def _llamar(fila, nodo, cuota_ms, operacion, contrato, *argumentos):
+    fila.update(nodo_final=nodo, motivo_final=None)
+    plazo = monotonic() + cuota_ms / 1000
+    respuesta = contrato.model_validate(operacion(*argumentos, plazo))
+    if monotonic() >= plazo:
+        raise TimeoutError
+    if respuesta.traza is not None:
+        fila["trazas"].append(respuesta.traza.model_dump(mode="json"))
+    return respuesta
+
+
+def _registrar_inicial(fila, diagnostico, fallo, ruta_esperada):
+    causas = diagnostico.analisis.causas if diagnostico.analisis else ()
+    fila.update(estructurada=diagnostico.traza is not None, ruta=diagnostico.ruta, fallo_determinista=fallo,
+                ruta_esperada=ruta_esperada, causas=[c.model_dump(mode="json") for c in causas],
+                citas_reportadas=sum(len(c.citas) for c in causas),
+                causas_declaradas_respaldadas=sum(c.respaldo == "respaldada" for c in causas))
+    if diagnostico.propuesta and diagnostico.ruta in {"candidato", "f09"}:
+        fila["plan_compatible"] = fallo is None
+
+
 def evaluar_caso(adaptador, fuente):
     referencia = fuente["referencia"]
-    caso = CasoOrdenes.model_validate_json(json.dumps(fuente["caso"]))
-    contexto = ContextoCaso.model_validate_json(json.dumps(fuente["contexto"]))
     cuotas = PresupuestoInferencia()
     fila = {"id": referencia["id"], "grupo": referencia["grupo"], "esperada": referencia["esperada"],
             "causa_referencia": referencia["causa_referencia"], "trazas": [], "estructurada": False,
-            "correccion_efectiva": False, "reviewer_acepta": False, "error": None}
+            "correccion_efectiva": False, "reviewer_acepta": False, "aceptacion_contra_criterio": False, "error": None}
+    correccion = primera_huella = None
     try:
-        diagnostico = adaptador.diagnosticar(caso, contexto, None, monotonic() + cuotas.diagnostico_ms / 1000)
-        if diagnostico.traza is None:
-            fila["error"] = "contexto_fuera_del_caso"
-            return fila
-        fila.update(estructurada=True, ruta=diagnostico.ruta)
-        fila["trazas"].append(diagnostico.traza.model_dump(mode="json"))
-        fila["causas"] = [c.model_dump(mode="json") for c in diagnostico.analisis.causas] if diagnostico.analisis else []
-        fila["fallo_determinista"] = validar_diagnostico(
-            caso, contexto, diagnostico.analisis, adaptador.catalogo,
-        ) if diagnostico.analisis else "analisis_ausente"
-        nodo, _ = clasificar_diagnostico(caso.observado, contexto, diagnostico)
-        fila["ruta_esperada"] = fila["ruta"] == fila["esperada"] and fila["fallo_determinista"] is None
-        fila["citas_reportadas"] = sum(len(c["citas"]) for c in fila["causas"])
-        fila["causas_declaradas_respaldadas"] = sum(c["respaldo"] == "respaldada" for c in fila["causas"])
-        if diagnostico.propuesta and diagnostico.ruta in {"candidato", "f09"}:
-            fila["plan_compatible"] = fila["fallo_determinista"] is None
-        if nodo in {"revisar", "sin_orden"}:
-            revision = adaptador.revisar(caso, contexto, diagnostico, monotonic() + cuotas.revisor_ms / 1000)
-            if revision.traza:
-                fila["trazas"].append(revision.traza.model_dump(mode="json"))
+        caso = CasoOrdenes.model_validate_json(json.dumps(fuente["caso"]))
+        contexto = ContextoCaso.model_validate_json(json.dumps(fuente["contexto"]))
+        for cuota in (cuotas.diagnostico_ms, cuotas.correccion_ms):
+            diagnostico = _llamar(fila, "diagnostico", cuota, adaptador.diagnosticar, Diagnostico,
+                                  caso, contexto, correccion)
+            firma = huella_diagnostico(diagnostico)
+            if firma == primera_huella:
+                fila.update(nodo_final="espera_evidencia", motivo_final="diagnostico_repetido")
+                break
+            nodo, motivo = enrutar_diagnostico(caso.observado, contexto, diagnostico)
+            fila.update(ruta_final=diagnostico.ruta, nodo_final=nodo, motivo_final=motivo)
+            fallo = validar_diagnostico(
+                caso, contexto, diagnostico.analisis, adaptador.catalogo,
+            ) if diagnostico.analisis else "analisis_ausente"
+            nodo_esperado = "espera_evidencia" if fila["esperada"] == "insuficiente" else "revisar"
+            ruta_esperada = diagnostico.ruta == fila["esperada"] and fallo is None and nodo == nodo_esperado
+            if primera_huella is None:
+                primera_huella = firma
+                _registrar_inicial(fila, diagnostico, fallo, ruta_esperada)
+            if nodo != "revisar":
+                break
+            revision = _llamar(fila, nodo, cuotas.revisor_ms, adaptador.revisar, RevisionCandidato,
+                               caso, contexto, diagnostico)
             fila.update(reviewer_acepta=revision.favorable, capa_revisor=revision.capa, motivo_revisor=revision.motivo)
-            fila["aceptacion_contra_criterio"] = revision.favorable and not fila["ruta_esperada"]
-            if not revision.favorable:
-                corregido = adaptador.diagnosticar(caso, contexto, revision.motivo,
-                                                   monotonic() + cuotas.correccion_ms / 1000)
-                fila["trazas"].append(corregido.traza.model_dump(mode="json"))
-                if corregido.analisis != diagnostico.analisis:
-                    destino, _ = clasificar_diagnostico(caso.observado, contexto, corregido)
-                    if destino in {"revisar", "sin_orden"}:
-                        segunda = adaptador.revisar(caso, contexto, corregido, monotonic() + cuotas.revisor_ms / 1000)
-                        if segunda.traza:
-                            fila["trazas"].append(segunda.traza.model_dump(mode="json"))
-                        fila["correccion_efectiva"] = segunda.favorable
+            if revision.favorable:
+                nodo, motivo = clasificar_diagnostico(caso.observado, contexto, diagnostico) if diagnostico.ruta == "f10" else (
+                    "acreditar", None,
+                )
+                fila.update(nodo_final=nodo, motivo_final=motivo, correccion_efectiva=correccion is not None,
+                            aceptacion_contra_criterio=not ruta_esperada)
+                break
+            if correccion is not None:
+                fila.update(nodo_final="espera_evidencia", motivo_final="revision_correctiva_agotada")
+                break
+            correccion = revision.motivo
     except ErrorInferencia as error:
-        fila["error"] = error.motivo
-        fila["trazas"].append(error.traza.model_dump(mode="json"))
+        fila.update(error=error.motivo, motivo_final=error.motivo)
+        if error.traza is not None:
+            fila["trazas"].append(error.traza.model_dump(mode="json"))
+        if error.motivo not in {"inferencia_timeout", "inferencia_no_disponible"}:
+            fila["nodo_final"] = "espera_evidencia"
+    except (TimeoutError, CorteEjecucion):
+        fila.update(error="lectura_transitoria_agotada", motivo_final="lectura_transitoria_agotada")
+    except ValidationError:
+        fila.update(error="entrada_invalida", nodo_final="espera_evidencia", motivo_final="entrada_invalida")
     return fila
 
 
