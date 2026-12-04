@@ -232,6 +232,9 @@ def _evaluar_transicion(orden, cmd, evaluacion, destino) -> DecisionAutomatica:
         raise TransicionInvalida("La decisión evaluada no autoriza este plan y transición")
     if destino == EstadoOrden.aprobada and decision.costo_repuestos_usd is None:
         raise TransicionInvalida("La aprobación requiere el costo vigente acreditado")
+    if (cmd.accion == "aprobar_automaticamente" and orden.evaluacion
+            and any(m.codigo == "danio_estructural_grave" for m in orden.evaluacion.motivos)):
+        raise TransicionInvalida("El antecedente de daño estructural grave requiere revisión humana")
     if cmd.accion == "aprobar" and any(m.codigo == "riesgo_estructural_no_verificado" for m in decision.motivos):
         raise TransicionInvalida("La aprobación requiere una evaluación vigente del riesgo estructural")
     return decision

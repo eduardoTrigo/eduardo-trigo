@@ -145,13 +145,13 @@ class RepositorioOrdenes:
         return desde_jsonb(EvaluacionAprobacion, fila[0])
 
     @staticmethod
-    def _antecedente_grave(db, orden_id: str, revision: int) -> EvaluacionAprobacion | None:
-        fila = db.execute("""
+    def _antecedentes_graves(db, orden_id: str, revision: int) -> tuple[EvaluacionAprobacion, ...]:
+        filas = db.execute("""
             SELECT snapshot FROM ordenes.revision WHERE orden_id = %s AND revision <= %s
             AND documento #> '{evaluacion,motivos}' @> '[{"codigo":"danio_estructural_grave"}]'::jsonb
-            ORDER BY revision DESC LIMIT 1
-        """, (orden_id, revision)).fetchone()
-        return desde_jsonb(EvaluacionAprobacion, fila[0]) if fila else None
+            ORDER BY revision DESC
+        """, (orden_id, revision)).fetchall()
+        return tuple(desde_jsonb(EvaluacionAprobacion, snapshot) for (snapshot,) in filas)
 
     @staticmethod
     def _insertar_revision(db, orden: OrdenTrabajo, snapshot: dict | None) -> None:

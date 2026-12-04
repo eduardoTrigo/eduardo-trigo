@@ -1,7 +1,7 @@
 """Vincula fotos y resultados visuales con evidencia B1 y el dominio."""
 
 import json
-from datetime import timedelta
+from datetime import timedelta, timezone
 from hashlib import sha256
 from itertools import combinations
 from typing import TYPE_CHECKING
@@ -9,7 +9,9 @@ from typing import TYPE_CHECKING
 from pydantic import ValidationError
 
 from sistema.ordenes.modelos import Fuente, Hecho
-from sistema.ordenes.reglas_aprobacion import EvaluacionAprobacion, RiesgoEstructural
+from sistema.ordenes.reglas_aprobacion import (
+    EvaluacionAprobacion, RiesgoEstructural, inspeccion_descarta_riesgo, riesgo_acreditado,
+)
 from sistema.part_context import MAX_BYTES_FOTO_B1
 from sistema.part_photos import FotoParte, identidad_foto
 from sistema.vision_modelos import ConfiguracionVision, PresupuestoVision, TrabajoVision
@@ -36,7 +38,9 @@ def preparar_trabajo_visual(
         raise ErrorFotoVision("foto_b1_no_acreditada")
     parte = partes.obtener(foto.nota_id)
     if (parte is None or parte.estado != "confirmado" or parte.version != foto.revision_parte
-            or parte.nota.id != foto.nota_id or ruta not in parte.nota.fotos or parte.nota.ts > caso.corte):
+            or parte.nota.id != foto.nota_id or ruta not in parte.nota.fotos
+            or parte.nota.ts.utcoffset() is None
+            or parte.nota.ts.astimezone(timezone.utc) > caso.corte.astimezone(timezone.utc)):
         raise ErrorFotoVision("revision_parte_incompatible")
 
     foto_id = identidad_foto(foto.nota_id, ruta)
@@ -45,7 +49,9 @@ def preparar_trabajo_visual(
         asociada = FotoParte.model_validate_json(json.dumps(candidatas[0])) if len(candidatas) == 1 else None
     except (TypeError, ValidationError):
         raise ErrorFotoVision("asociacion_indeterminada") from None
-    if (asociada is None or (asociada.id, asociada.nota_id, asociada.ts) != (foto_id, foto.nota_id, parte.nota.ts)
+    if (asociada is None or (asociada.id, asociada.nota_id) != (foto_id, foto.nota_id)
+            or asociada.ts.utcoffset() is None
+            or asociada.ts.astimezone(timezone.utc) != parte.nota.ts.astimezone(timezone.utc)
             or asociada.estado_asociacion != "fila" or asociada.tag != evidencia.equipo
             or (asociada.tag, asociada.variable) not in {(f.tag, f.variable) for f in parte.filas}
             or asociada.sha256 not in (None, foto.sha256)):
@@ -73,14 +79,16 @@ def preparar_trabajo_visual(
 
 
 def coincide_vision(caso, trabajo):
-    if (trabajo.correlation_id != caso.correlation_id or trabajo.corte > caso.corte
+    captura = trabajo.capturada_en.astimezone(timezone.utc)
+    corte = trabajo.corte.astimezone(timezone.utc)
+    if (trabajo.correlation_id != caso.correlation_id or corte > caso.corte.astimezone(timezone.utc)
             or trabajo.foto_id != identidad_foto(trabajo.nota_id, trabajo.ruta)
             or trabajo.asociacion != "verificada"):
         return False
     return any(
         (e.evento_id, e.revision, e.huella, e.equipo) == (
             trabajo.evento_id, trabajo.revision, trabajo.huella_b1, trabajo.equipo,
-        ) and trabajo.capturada_en <= e.ts and any(
+        ) and captura <= e.ts.astimezone(timezone.utc) <= corte and any(
             (f.ruta, f.nota_id, f.sha256, f.revision_parte, f.estado) == (
                 trabajo.ruta, trabajo.nota_id, trabajo.sha256, trabajo.revision_parte, "recuperada",
             ) for f in e.fotos
@@ -126,25 +134,28 @@ def aplicar_riesgo_visual(entrada: EvaluacionAprobacion, contexto: "ResultadoCon
         entrada.identidad.correlation_id, entrada.identidad.equipo_observado,
     ):
         return entrada
-    trabajos_graves = [
-        t for t in trabajos_graves_visuales(contexto) if t.evento_id in entrada.identidad.evento_ids
-        and t.equipo in (entrada.plan.equipo, entrada.identidad.equipo_observado)
-        and t.capturada_en <= entrada.instante
-    ]
-    if not trabajos_graves:
+    instante = entrada.instante.astimezone(timezone.utc)
+    equipos = (entrada.plan.equipo, entrada.identidad.equipo_observado)
+    vigente = riesgo_acreditado(entrada)
+    grave = vigente if vigente and vigente.resultado == "grave" and vigente.equipo in equipos else None
+    candidatos = []
+    for trabajo in trabajos_graves_visuales(contexto):
+        observada = trabajo.capturada_en.astimezone(timezone.utc)
+        if (trabajo.evento_id not in entrada.identidad.evento_ids or trabajo.equipo not in equipos
+                or not observada <= trabajo.corte.astimezone(timezone.utc) <= instante < observada + VIGENCIA_VISUAL
+                or inspeccion_descarta_riesgo(entrada, trabajo.equipo, observada)):
+            continue
+        # Mantener el antecedente vigente si el único hecho disponible pertenece a otro equipo.
+        if grave and (trabajo.equipo != grave.equipo
+                      or observada <= entrada.riesgo.fuente.observada_en.astimezone(timezone.utc)):
+            continue
+        candidatos.append((observada, trabajo))
+    if not candidatos:
         return entrada
-    trabajo = max(trabajos_graves, key=lambda t: (t.capturada_en, t.id))
-    vence = trabajo.capturada_en + VIGENCIA_VISUAL
-    existente = entrada.riesgo.leer(entrada.instante, "inspeccion", "vision_validada")
-    if existente and existente.resultado == "grave" and existente.equipo in (
-        entrada.plan.equipo, entrada.identidad.equipo_observado,
-    ):
-        return entrada
-    riesgo = Hecho[RiesgoEstructural]()
-    if entrada.instante < vence:
-        riesgo = Hecho[RiesgoEstructural](
-            valor=RiesgoEstructural(equipo=trabajo.equipo, resultado="grave"),
-            fuente=Fuente(origen="vision_validada", referencia=trabajo.id, revision=str(trabajo.revision),
-                          observada_en=trabajo.capturada_en, vence_en=vence),
-        )
+    observada, trabajo = max(candidatos, key=lambda candidato: (candidato[0], candidato[1].id))
+    riesgo = Hecho[RiesgoEstructural](
+        valor=RiesgoEstructural(equipo=trabajo.equipo, resultado="grave"),
+        fuente=Fuente(origen="vision_validada", referencia=trabajo.id, revision=str(trabajo.revision),
+                      observada_en=observada, vence_en=observada + VIGENCIA_VISUAL),
+    )
     return entrada.model_copy(update={"riesgo": riesgo})

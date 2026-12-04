@@ -140,10 +140,10 @@ class ServicioOrdenes:
                 return ResultadoComando(orden=actual, evaluacion=decision, bloqueo="evaluacion_pendiente")
             if decision.costo_repuestos_usd is None:
                 return ResultadoComando(orden=actual, evaluacion=decision, bloqueo="precio_no_acreditado")
-            antecedente = self.repositorio._antecedente_grave(db, cmd.orden_id, cmd.revision_esperada)
-            if not riesgo_resuelto(antecedente, entrada, decision):
+            antecedentes = self.repositorio._antecedentes_graves(db, cmd.orden_id, cmd.revision_esperada)
+            if not riesgo_resuelto(antecedentes, entrada, decision, automatico=cmd.accion == "aprobar_automaticamente"):
                 return ResultadoComando(orden=actual, evaluacion=decision, bloqueo="riesgo_estructural_no_resuelto")
-            if cmd.accion == "aprobar" and antecedente is not None and cmd.motivo is None:
+            if antecedentes and cmd.motivo is None:
                 raise TransicionInvalida("La decisión requiere un motivo explícito por el antecedente estructural")
             fuentes = [entrada.continuidad.fuente, entrada.ejecutor.fuente, solicitud.autoridad.acreditacion,
                        *(saldo.fuente for saldo in recursos.materiales), *(f for f in decision.fuentes if f.vigente(cmd.ts))]

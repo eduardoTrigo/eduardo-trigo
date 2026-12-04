@@ -27,14 +27,21 @@ from sistema.vision_modelos import ConsumoVision, FalloVision, ObservacionVisual
 
 def caso_visual(*trabajos):
     t = trabajos[0]
-    fotos = tuple(FotoDiagnostico(ruta=j.ruta, nota_id=j.nota_id, asociacion="nota", estado="recuperada",
-                                  sha256=j.sha256, revision_parte=j.revision_parte) for j in trabajos)
-    evidencia = EvidenciaDiagnostico(evento_id=t.evento_id, revision=t.revision, revisiones=(t.revision,),
-                                     origen="sensor", variable="presion_succion", equipo=t.equipo,
-                                     ts=t.corte, nota_ids=(t.nota_id,), estado="registrado", huella=t.huella_b1,
-                                     fotos=fotos)
+    por_evento = {}
+    for j in trabajos:
+        por_evento.setdefault(j.evento_id, []).append(j)
+    evidencias = []
+    for j, *resto in por_evento.values():
+        fotos = (j, *resto)
+        evidencias.append(EvidenciaDiagnostico(
+            evento_id=j.evento_id, revision=j.revision, revisiones=(j.revision,), origen="sensor",
+            variable="presion_succion", equipo=j.equipo, ts=max(k.corte for k in fotos),
+            nota_ids=tuple(dict.fromkeys(k.nota_id for k in fotos)), estado="registrado", huella=j.huella_b1,
+            fotos=tuple(FotoDiagnostico(ruta=k.ruta, nota_id=k.nota_id, asociacion="nota", estado="recuperada",
+                                        sha256=k.sha256, revision_parte=k.revision_parte) for k in fotos),
+        ))
     return CasoDiagnostico(correlation_id=t.correlation_id, evento_id=t.evento_id, equipo_observado=t.equipo,
-                           corte=t.corte, evidencias=(evidencia,))
+                           corte=max(e.ts for e in evidencias), evidencias=tuple(evidencias))
 
 
 def contexto_visual(caso, *resultados, presupuesto=Presupuesto()):
@@ -84,7 +91,7 @@ def test_foto_reusa_sqlite_b1_y_la_asociacion_de_e1(origen_visual):
     ("revision", "revision_parte_incompatible"), ("duplicada", "asociacion_indeterminada"),
     ("ambigua", "asociacion_indeterminada"), ("otro_equipo", "asociacion_indeterminada"),
     ("otro_incidente", "foto_b1_no_acreditada"), ("sha", "archivo_inconsistente"),
-    ("tardia", "revision_parte_incompatible"),
+    ("tardia", "revision_parte_incompatible"), ("sin_zona", "asociacion_indeterminada"),
 ])
 def test_origen_rechaza_asociaciones_o_archivos_incompatibles(origen_visual, cambio, error):
     t, parte, partes, eventos = origen_visual
@@ -98,6 +105,8 @@ def test_origen_rechaza_asociaciones_o_archivos_incompatibles(origen_visual, cam
         fotos[0].update(estado_asociacion="nota", tag=None, variable=None, procedencia="nota", motivo="mencion_ambigua")
     elif cambio == "otro_equipo":
         fotos[0]["tag"] = "B-102"
+    elif cambio == "sin_zona":
+        fotos[0]["ts"] = t.capturada_en.replace(tzinfo=None).isoformat()
     elif cambio == "otro_incidente":
         caso = caso.model_copy(update={"evidencias": ()})
     elif cambio == "sha":
@@ -143,10 +152,13 @@ def test_contexto_preserva_veto_y_deduplica_por_identidad():
 
 
 def test_checkpoint_y_f10_con_antecedente_visual_grave():
-    t = trabajo()
-    caso = caso_visual(t)
+    t = trabajo(capturada_en=AHORA - timedelta(minutes=1))
+    posterior = trabajo(ruta="/media/fotos/sin-danio-visible.png", imagen=png(texto=b"otra foto"))
+    caso = caso_visual(t, posterior)
     resultado = ejecutar(t, lambda _: respuesta(t))
-    contexto = contexto_visual(caso, resultado)
+    normal = ResultadoVision(trabajo=posterior, observacion=ObservacionVisual.model_validate_json(
+        json.dumps(salida(posterior, hallazgos=[]))), consumo=ConsumoVision(latencia_ms=0))
+    contexto = contexto_visual(caso, resultado, normal)
     ref = ReferenciaEvidencia(evento_id=t.evento_id, revision=t.revision)
     corroboracion = CorroboracionDiagnostico(correlation_id=t.correlation_id, huella_evidencia=t.huella_b1,
                                              fuente="fixture_laboratorio",
@@ -156,13 +168,28 @@ def test_checkpoint_y_f10_con_antecedente_visual_grave():
                                               observado=t.equipo, origen="sensor", instante_evento=t.corte,
                                               recibidas=1, referencias=(ref,)), contexto=contexto_caso, limites=LimitesWorkflow())
     recuperado = desde_jsonb(EstadoWorkflow, documento(estado))
-    assert recuperado == estado and recuperado.contexto.diagnostico.contexto.evidencia_visual == (resultado,)
+    assert recuperado == estado and recuperado.contexto.diagnostico.contexto.evidencia_visual == (resultado, normal)
     diagnostico = Diagnostico(ruta="f10", observado=t.equipo, motivo="Señal aislada", referencias=(ref,))
     assert clasificar_diagnostico(t.equipo, recuperado.contexto, diagnostico) == (
         "espera_evidencia", "danio_estructural_grave",
     )
-    control = contexto_caso.model_copy(update={"diagnostico": contexto_visual(caso)})
+    control = contexto_caso.model_copy(update={"diagnostico": contexto_visual(caso, normal)})
     assert clasificar_diagnostico(t.equipo, control, diagnostico) == ("sin_orden", "f10_corroborada")
+    anomalia = corroboracion.model_copy(update={"hallazgo": Hallazgo(tipo="anomalia", equipo=t.equipo, referencia=ref)})
+    coexistente = control.model_copy(update={"corroboraciones": (corroboracion, anomalia)})
+    assert clasificar_diagnostico(t.equipo, coexistente, diagnostico) == (
+        "espera_evidencia", "f10_no_aislada_o_no_corroborada",
+    )
+
+
+def test_corte_del_trabajo_excluye_evento_posterior():
+    t = trabajo(capturada_en=AHORA - timedelta(minutes=2), corte=AHORA - timedelta(minutes=1))
+    caso = caso_visual(t)
+    e = caso.evidencias[0].model_copy(update={"ts": AHORA})
+    resultado = ejecutar(t, lambda _: respuesta(t))
+    caso = caso.model_copy(update={"evidencias": (e,), "corte": AHORA})
+    assert not coincide_vision(caso, resultado.trabajo)
+    assert not contexto_visual(caso, resultado).contexto.evidencia_visual
 
 
 def test_contexto_conserva_fallo_y_vigila_foto_de_otro_incidente():

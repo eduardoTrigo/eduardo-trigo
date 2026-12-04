@@ -1,5 +1,7 @@
 from datetime import datetime, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
+from unittest.mock import Mock
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -18,8 +20,11 @@ from sistema.ordenes.estados import (
     crear_borrador,
 )
 from sistema.ordenes.modelos import AplicabilidadTareas, Ejecutor, Hecho, PlanOrden
+from sistema.ordenes.outbox import _motivo_aprobacion
+from sistema.ordenes.persistencia import RepositorioOrdenes, documento
 from sistema.ordenes.proyeccion import proyectar_orden
 from sistema.ordenes.reglas_aprobacion import RiesgoEstructural, evaluar_aprobacion
+from sistema.ordenes.servicio import ServicioOrdenes, SolicitudComando
 
 
 @pytest.fixture
@@ -61,6 +66,63 @@ def habilita(orden, fuente, **cambios):
         "monto_usd": Decimal("320.00"), "fuente": fuente("certificacion"),
     }
     return HabilitaVerificada(**(datos | cambios))
+
+
+@pytest.mark.parametrize("accion", ["aprobar", "aprobar_automaticamente"])
+def test_servicio_conserva_el_alcance_de_antecedentes_graves(entrada, instante, fuente, autoridad, monkeypatch, accion):
+    identidad = entrada.identidad.model_copy(update={"equipo_observado": "B-103"})
+    entrada = entrada.model_copy(update={"identidad": identidad})
+    graves = tuple(entrada.model_copy(update={"riesgo": Hecho[RiesgoEstructural](
+        valor=RiesgoEstructural(equipo=equipo, resultado="grave"),
+        fuente=fuente("vision_validada", observada_en=instante - timedelta(minutes=2)),
+    )}) for equipo in (entrada.plan.equipo, identidad.equipo_observado))
+    orden = crear_borrador(graves[0])
+    historicas = graves[:1]
+    if accion == "aprobar":
+        # El último snapshot grave apoya el descarte de B-102, pero existe un antecedente previo de B-103.
+        historicas = graves
+        orden = aplicar_transicion(orden, comando(orden, "enviar_revision"), autoridad("sistema"), evaluacion=graves[0])
+
+    evaluacion = entrada.model_copy(update={"identidad": orden.identidad})
+    solicitud = SolicitudComando(comando=comando(orden, accion, motivo="Revisión de evidencia"), evaluacion=evaluacion,
+                                 autoridad=autoridad("planificador" if accion == "aprobar" else "sistema"))
+    recursos = SimpleNamespace(entrada=evaluacion, decision=evaluar_aprobacion(evaluacion), faltantes=(),
+                               materiales=(), comprometer=Mock())
+    monkeypatch.setattr("sistema.ordenes.servicio.capturar_recursos", lambda *_: recursos)
+    repo = RepositorioOrdenes(None)
+    monkeypatch.setattr(repo, "_snapshot", lambda *_: graves[0])
+    monkeypatch.setattr(repo, "_avanzar", Mock())
+    monkeypatch.setattr(repo, "_encolar", Mock())
+    db = Mock()
+    db.execute.return_value.fetchone.return_value = (documento(historicas[0]),)
+    db.execute.return_value.fetchall.return_value = [(documento(h),) for h in historicas]
+
+    resultado = ServicioOrdenes(repo)._ejecutar(db, orden, solicitud)
+    assert resultado.orden == orden and resultado.bloqueo == "riesgo_estructural_no_resuelto"
+    recursos.comprometer.assert_not_called()
+    repo._encolar.assert_not_called()
+
+    # Una aprobación almacenada con la política anterior también se revalida antes del despacho.
+    orden_legacy = crear_borrador(evaluacion) if accion == "aprobar_automaticamente" else orden
+    previa = aplicar_transicion(orden_legacy, solicitud.comando, solicitud.autoridad, evaluacion=evaluacion,
+                                liberacion=liberacion(orden_legacy, fuente))
+    monkeypatch.setattr(RepositorioOrdenes, "_snapshot", staticmethod(lambda *_: graves[0]))
+    reclamo = SimpleNamespace(orden_id=previa.identidad.id, revision=previa.identidad.revision)
+    bloqueo = _motivo_aprobacion(db, reclamo, documento(proyectar_orden(previa)), instante, instante + timedelta(minutes=5),
+                                 documento(previa), documento(evaluacion), previa.costo_repuestos_usd, instante)
+    assert bloqueo == "riesgo_estructural_no_resuelto"
+
+
+def test_transicion_exige_revision_si_el_borrador_registro_danio_grave(entrada, instante, fuente, autoridad):
+    grave = entrada.model_copy(update={"riesgo": Hecho[RiesgoEstructural](
+        valor=RiesgoEstructural(equipo=entrada.plan.equipo, resultado="grave"),
+        fuente=fuente("vision_validada", observada_en=instante - timedelta(minutes=2)),
+    )})
+    borrador = crear_borrador(grave)
+    assert evaluar_aprobacion(entrada).estado_propuesto == EstadoOrden.aprobada
+    with pytest.raises(TransicionInvalida, match="daño estructural grave"):
+        aplicar_transicion(borrador, comando(borrador, "aprobar_automaticamente"), autoridad("sistema"),
+                           evaluacion=entrada, liberacion=liberacion(borrador, fuente))
 
 
 def test_borrador_solo_admite_transiciones_y_automatismo_exige_liberacion(borrador, entrada, autoridad, fuente):
