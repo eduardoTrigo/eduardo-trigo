@@ -137,8 +137,15 @@ def _contenido(captura, datos, corte, notas_del_caso):
         notas.add(parte["nota_id"])
     for datos_foto in _objetos(datos, "fotos"):
         try:
-            foto = FotoDiagnostico.model_validate({k: v for k, v in datos_foto.items()
-                                                 if k in FotoDiagnostico.model_fields})
+            nota_foto = datos_foto.get("nota_id")
+            version = None
+            if evento.origen == "parte" and nota_foto in (evento.nota_ids or ()):
+                version = detalle.get("version")
+            elif "parte_asociado" in detalle and nota_foto == parte["nota_id"]:
+                version = parte.get("version")
+            foto = FotoDiagnostico.model_validate({
+                k: v for k, v in datos_foto.items() if k in FotoDiagnostico.model_fields
+            } | {"revision_parte": version if type(version) is int and version > 0 else None})
             if foto.nota_id not in notas or not ruta_foto_valida(foto.ruta):
                 raise ValueError
         except (ValidationError, ValueError):

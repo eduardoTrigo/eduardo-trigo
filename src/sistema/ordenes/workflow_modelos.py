@@ -16,6 +16,7 @@ from sistema.ordenes.persistencia import documento, huella
 from sistema.ordenes.reglas_aprobacion import EvaluacionAprobacion
 from sistema.ordenes.servicio import SolicitudComando
 from sistema.plant_tool_models import Codigo, Sha256
+from sistema.vision_evidencia import coincide_vision, trabajos_graves_visuales
 
 
 MAX_EVIDENCIAS = 100
@@ -68,6 +69,8 @@ class ContextoCaso(ContratoOrden):
                          for e in entrada.caso.evidencias for r in e.revisiones}
             if referencias != presentes:
                 raise ValueError("Las referencias de diagnóstico deben coincidir con la evidencia del contexto")
+            if any(not coincide_vision(entrada.caso, r.trabajo) for r in self.diagnostico.contexto.evidencia_visual):
+                raise ValueError("Evidencia visual ajena al incidente o a la revisión seleccionada")
             firmas = {(e.evento_id, e.revision): (e.huella, e.equipo) for e in entrada.caso.evidencias}
             for prueba in self.corroboraciones:
                 ref = prueba.hallazgo.referencia
@@ -177,6 +180,8 @@ def clasificar_diagnostico(observado: str, contexto: ContextoCaso, diagnostico: 
     hallazgos = (*contexto.hallazgos, *(p.hallazgo for p in contexto.corroboraciones))
     respaldados = {(h.tipo, h.equipo) for h in hallazgos if h.referencia in diagnostico.referencias}
     if ruta == "f10":
+        if contexto.diagnostico and any(t.equipo == observado for t in trabajos_graves_visuales(contexto.diagnostico)):
+            return "espera_evidencia", "danio_estructural_grave"
         sensores = {h.referencia for h in hallazgos if h.tipo == "f10" and h.equipo == observado
                     and h.referencia in diagnostico.referencias}
         if contexto.diagnostico:

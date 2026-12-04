@@ -1,6 +1,6 @@
 """Evaluación determinista de órdenes sobre un snapshot acreditado por el llamador."""
 
-from datetime import timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Context, Decimal, localcontext
 from types import MappingProxyType
 from typing import Annotated, Literal
@@ -353,21 +353,42 @@ def evaluar_aprobacion(entrada: EvaluacionAprobacion) -> DecisionAutomatica:
         return _evaluar(EvaluacionAprobacion.model_validate(entrada))
 
 
+def riesgo_acreditado(entrada: EvaluacionAprobacion) -> RiesgoEstructural | None:
+    riesgo = entrada.riesgo.leer(entrada.instante, "inspeccion", "vision_validada")
+    if riesgo and (riesgo.resultado == "grave" or entrada.riesgo.fuente.origen == "inspeccion"):
+        return riesgo
+    return None
+
+
+def inspeccion_descarta_riesgo(entrada: EvaluacionAprobacion, equipo: str, observado_en: datetime) -> bool:
+    riesgo = riesgo_acreditado(entrada)
+    return (
+        riesgo is not None and riesgo.resultado == "descartado" and riesgo.equipo == equipo
+        and entrada.riesgo.fuente.observada_en.astimezone(timezone.utc) > observado_en.astimezone(timezone.utc)
+    )
+
+
 def riesgo_resuelto(
-    antecedente: EvaluacionAprobacion | None, entrada: EvaluacionAprobacion, decision: DecisionAutomatica,
+    antecedente: EvaluacionAprobacion | tuple[EvaluacionAprobacion, ...] | None,
+    entrada: EvaluacionAprobacion, decision: DecisionAutomatica, *, automatico: bool = False,
 ) -> bool:
     if any(m.codigo == "riesgo_estructural_no_verificado" for m in decision.motivos):
         return False
-    if antecedente is None:
+    antecedentes = (antecedente,) if isinstance(antecedente, EvaluacionAprobacion) else antecedente
+    if not antecedentes:
         return True
-    previo = antecedente.riesgo.leer(antecedente.instante, "inspeccion", "vision_validada")
-    vigente = entrada.riesgo.leer(entrada.instante, "inspeccion", "vision_validada")
-    if previo is None or vigente is None or vigente.equipo != previo.equipo:
+    vigente = riesgo_acreditado(entrada)
+    if automatico or vigente is None:
         return False
-    return vigente.resultado == "grave" or (
-        entrada.riesgo.fuente.observada_en.astimezone(timezone.utc)
-        > antecedente.riesgo.fuente.observada_en.astimezone(timezone.utc)
-    )
+    for anterior in antecedentes:
+        previo = riesgo_acreditado(anterior)
+        if previo is None or previo.resultado != "grave" or vigente.equipo != previo.equipo:
+            return False
+        if vigente.resultado == "descartado" and not inspeccion_descarta_riesgo(
+            entrada, previo.equipo, anterior.riesgo.fuente.observada_en,
+        ):
+            return False
+    return True
 
 
 def _evaluar(entrada: EvaluacionAprobacion) -> DecisionAutomatica:
@@ -386,7 +407,7 @@ def _evaluar(entrada: EvaluacionAprobacion) -> DecisionAutomatica:
     elif costo >= _UMBRAL:
         motivos_costo.append(MotivoAprobacion(codigo="costo_en_umbral_o_superior"))
     ejecutor, motivos_ejecutor = _verificar_ejecutor(entrada, tareas, completas)
-    riesgo = entrada.riesgo.leer(entrada.instante, "inspeccion", "vision_validada")
+    riesgo = riesgo_acreditado(entrada)
     motivos_riesgo = []
     if riesgo and riesgo.resultado == "grave" and riesgo.equipo in (entrada.plan.equipo, entrada.identidad.equipo_observado):
         motivos_riesgo.append(MotivoAprobacion(codigo="danio_estructural_grave"))

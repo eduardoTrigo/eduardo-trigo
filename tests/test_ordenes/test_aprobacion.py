@@ -1,10 +1,12 @@
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from itertools import product
 from zoneinfo import ZoneInfo
 
 import pytest
 from planta_contrato import EstadoOrden
+from test_vision import ejecutar, respuesta, trabajo
+from test_vision_evidencia import caso_visual, contexto_visual
 
 from sistema.ordenes.modelos import (
     AplicabilidadTareas,
@@ -18,11 +20,15 @@ from sistema.ordenes.modelos import (
     SaldoMaterial,
     TareaManual,
 )
+from sistema.ordenes.persistencia import desde_jsonb, documento
 from sistema.ordenes.reglas_aprobacion import (
     InventarioMaterial,
     RiesgoEstructural,
     evaluar_aprobacion,
+    riesgo_resuelto,
 )
+from sistema.ordenes.workflow_modelos import CasoOrdenes, ContextoCaso, EstadoWorkflow, LimitesWorkflow, ReferenciaEvidencia
+from sistema.vision_evidencia import aplicar_riesgo_visual
 
 
 def con_precio(entrada, valor):
@@ -162,6 +168,7 @@ def test_tareas_no_estandar_y_stock_central(entrada, fuente, requisito_materiale
 
 @pytest.mark.parametrize(("valor", "motivo"), [
     ("grave", "danio_estructural_grave"), (None, "riesgo_estructural_no_verificado"),
+    ("descartado", "riesgo_estructural_no_verificado"),
 ])
 def test_riesgo_estructural_prevalece(entrada, fuente, valor, motivo):
     riesgo = RiesgoEstructural(equipo="B-102", resultado=valor) if valor else None
@@ -172,6 +179,166 @@ def test_riesgo_estructural_prevalece(entrada, fuente, valor, motivo):
     assert d.publicable and d.estado_propuesto == EstadoOrden.pendiente
     assert motivos(d) == (motivo,)
     assert d.motivo
+
+
+def test_danio_visual_vigente_impide_aprobar_y_no_traslada_acreditacion(entrada, instante, fuente):
+    t = trabajo(correlation_id=entrada.identidad.correlation_id, evento_id=entrada.identidad.evento_ids[0],
+                equipo=entrada.identidad.equipo_observado, capturada_en=instante - timedelta(minutes=2), corte=instante)
+    res = ejecutar(t, lambda _: respuesta(t))
+    contexto = contexto_visual(caso_visual(t), res)
+    sin_inspeccion = entrada.model_copy(update={"riesgo": Hecho[RiesgoEstructural]()})
+    con_grave = aplicar_riesgo_visual(sin_inspeccion, contexto)
+    decision = evaluar_aprobacion(con_grave)
+    assert estados(decision) == ("cumple",) * 5
+    assert decision.estado_propuesto == EstadoOrden.pendiente and motivos(decision) == ("danio_estructural_grave",)
+    assert con_grave.riesgo.fuente.referencia == t.id
+
+    descarte_visual = actualizar_hecho(entrada.riesgo, resultado="descartado").model_copy(
+        update={"fuente": fuente("vision_validada")},
+    )
+    reevaluada = entrada.model_copy(update={"riesgo": descarte_visual})
+    assert not riesgo_resuelto(con_grave, reevaluada, evaluar_aprobacion(reevaluada))
+    assert riesgo_resuelto(con_grave, entrada, evaluar_aprobacion(entrada))
+    vencida = entrada.model_copy(update={"instante": t.capturada_en + timedelta(hours=3)})
+    assert aplicar_riesgo_visual(vencida, contexto) == vencida
+
+    otra_identidad = entrada.identidad.model_copy(update={"equipo_observado": "B-103"})
+    otra_orden = entrada.model_copy(update={"identidad": otra_identidad, "riesgo": Hecho[RiesgoEstructural]()})
+    assert aplicar_riesgo_visual(otra_orden, contexto) == otra_orden
+    assert motivos(evaluar_aprobacion(otra_orden)) == ("riesgo_estructural_no_verificado",)
+
+
+def _trabajo_riesgo(entrada, capturada_en, *, evento=0, equipo=None, corte=None, ruta="/media/fotos/danio.png"):
+    return trabajo(correlation_id=entrada.identidad.correlation_id, evento_id=entrada.identidad.evento_ids[evento],
+                   equipo=equipo or entrada.identidad.equipo_observado, capturada_en=capturada_en,
+                   corte=corte or max(entrada.instante, capturada_en), ruta=ruta)
+
+
+def _contexto_riesgo(*trabajos):
+    resultados = [ejecutar(t, lambda _: respuesta(t)) for t in trabajos]
+    return contexto_visual(caso_visual(*trabajos), *resultados)
+
+
+@pytest.mark.parametrize(("condicion", "motivo"), [
+    ("sin_inspeccion", "danio_estructural_grave"), ("posterior", None), ("anterior", "danio_estructural_grave"),
+    ("simultanea", "danio_estructural_grave"), ("vencida", "danio_estructural_grave"),
+    ("futura", "danio_estructural_grave"), ("otro_equipo", "danio_estructural_grave"),
+    ("vision", "danio_estructural_grave"), ("otro_origen", "danio_estructural_grave"),
+    ("posterior_otro_offset", None), ("simultanea_otro_offset", "danio_estructural_grave"),
+])
+def test_precedencia_inspeccion_y_foto(entrada, instante, fuente, condicion, motivo):
+    foto = instante - timedelta(minutes=2)
+    hora = {
+        "futura": instante + timedelta(seconds=1), "anterior": foto - timedelta(seconds=1),
+        "simultanea": foto, "simultanea_otro_offset": foto, "vencida": foto + timedelta(seconds=1),
+    }.get(condicion, instante - timedelta(minutes=1))
+    if condicion.endswith("otro_offset"):
+        hora = hora.astimezone(timezone(timedelta(hours=-3)))
+    origen = {"vision": "vision_validada", "otro_origen": "planta"}.get(condicion, "inspeccion")
+    vence = instante if condicion == "vencida" else instante + timedelta(minutes=5)
+    equipo = "B-103" if condicion == "otro_equipo" else entrada.plan.equipo
+    inspeccion = Hecho[RiesgoEstructural](valor=RiesgoEstructural(equipo=equipo, resultado="descartado"),
+                                        fuente=fuente(origen, observada_en=hora, vence_en=vence))
+    if condicion == "sin_inspeccion":
+        inspeccion = Hecho[RiesgoEstructural]()
+    captura = entrada.model_copy(update={"riesgo": inspeccion})
+    t = _trabajo_riesgo(entrada, foto)
+    contexto = _contexto_riesgo(t)
+    actual = aplicar_riesgo_visual(captura, contexto)
+    decision = evaluar_aprobacion(actual)
+    assert estados(decision) == ("cumple",) * 5
+    if motivo is None:
+        assert actual == captura and decision.estado_propuesto == EstadoOrden.aprobada
+        grave = aplicar_riesgo_visual(entrada.model_copy(update={"riesgo": Hecho[RiesgoEstructural]()}), contexto)
+        assert riesgo_resuelto(grave, actual, decision)
+        sin_stock = evaluar_aprobacion(actual.model_copy(update={"inventario": ()}))
+        assert sin_stock.estado_propuesto == EstadoOrden.pendiente and motivos(sin_stock) == ("stock_no_verificado",)
+    else:
+        assert actual.riesgo.fuente.referencia == t.id
+        assert decision.estado_propuesto == EstadoOrden.pendiente and motivos(decision) == (motivo,)
+    assert aplicar_riesgo_visual(actual, contexto) == actual
+
+
+@pytest.mark.parametrize("dato", ["inspeccion_vigente", "sin_hecho", "antecedente_vencido"])
+@pytest.mark.parametrize("segundos", [0, 1])
+def test_foto_vencida_no_sustituye_el_hecho(entrada, instante, fuente, dato, segundos):
+    hora = instante - timedelta(hours=3, seconds=segundos)
+    if dato == "sin_hecho":
+        entrada = entrada.model_copy(update={"riesgo": Hecho[RiesgoEstructural]()})
+    elif dato == "antecedente_vencido":
+        entrada = entrada.model_copy(update={"riesgo": Hecho[RiesgoEstructural](
+            valor=RiesgoEstructural(equipo=entrada.plan.equipo, resultado="grave"),
+            fuente=fuente("vision_validada", observada_en=hora, vence_en=hora + timedelta(hours=3)),
+        )})
+    aplicado = aplicar_riesgo_visual(entrada, _contexto_riesgo(_trabajo_riesgo(entrada, hora)))
+    assert aplicado == entrada
+    decision = evaluar_aprobacion(aplicado)
+    assert motivos(decision) == (() if dato == "inspeccion_vigente" else ("riesgo_estructural_no_verificado",))
+    assert (decision.estado_propuesto == EstadoOrden.aprobada) is (dato == "inspeccion_vigente")
+
+
+@pytest.mark.parametrize(("cambio", "veta"), [
+    ("ultimo_segundo", True), ("futura", False), ("corte_futuro", False),
+    ("otro_incidente", False), ("otra_revision", False),
+])
+def test_frontera_temporal_y_vinculo_del_resultado(entrada, instante, cambio, veta):
+    delta = timedelta(hours=3) - timedelta(seconds=1) if veta else -timedelta(seconds=1)
+    t = _trabajo_riesgo(entrada, instante - delta)
+    if cambio == "otro_incidente":
+        t = t.model_copy(update={"correlation_id": "INC-OTRO"})
+    elif cambio == "corte_futuro":
+        t = _trabajo_riesgo(entrada, instante - timedelta(minutes=1), corte=instante + timedelta(seconds=1))
+    caso = caso_visual(t)
+    if cambio == "otra_revision":
+        e = caso.evidencias[0]
+        caso = caso.model_copy(update={"evidencias": (e.model_copy(update={"revision": e.revision + 1}),)})
+    entrada = entrada.model_copy(update={"riesgo": Hecho[RiesgoEstructural]()})
+    contexto = contexto_visual(caso, ejecutar(t, lambda _: respuesta(t)))
+    aplicado = aplicar_riesgo_visual(entrada, contexto)
+    assert (aplicado != entrada) is veta
+    assert motivos(evaluar_aprobacion(aplicado)) == (
+        "danio_estructural_grave" if veta else "riesgo_estructural_no_verificado",
+    )
+
+
+def test_descarte_del_equipo_de_la_ultima_foto_no_oculta_el_otro(entrada, instante):
+    identidad = entrada.identidad.model_copy(update={"equipo_observado": "B-103"})
+    entrada = entrada.model_copy(update={"identidad": identidad})
+    observada = _trabajo_riesgo(entrada, instante - timedelta(minutes=10))
+    intervenida = _trabajo_riesgo(entrada, instante - timedelta(minutes=3), evento=1, equipo=entrada.plan.equipo)
+    contexto = _contexto_riesgo(observada, intervenida)
+    aplicado = aplicar_riesgo_visual(entrada, contexto)
+    assert aplicado.riesgo.valor.equipo == identidad.equipo_observado
+    assert aplicado.riesgo.fuente.referencia == observada.id
+    assert motivos(evaluar_aprobacion(aplicado)) == ("danio_estructural_grave",)
+
+
+def test_checkpoint_reaplica_fotos_ordenadas_y_conserva_la_mas_reciente(entrada, instante):
+    primera = _trabajo_riesgo(entrada, instante - timedelta(minutes=5))
+    ultima = _trabajo_riesgo(entrada, instante - timedelta(seconds=30), ruta="/media/fotos/otra.png")
+    contexto = _contexto_riesgo(primera, ultima)
+    ref = ReferenciaEvidencia(evento_id=primera.evento_id, revision=primera.revision)
+    caso = CasoOrdenes(correlation_id=primera.correlation_id, evento_id=primera.evento_id, observado=primera.equipo,
+                      origen="sensor", instante_evento=primera.corte, recibidas=1, referencias=(ref,))
+    estado = EstadoWorkflow(caso=caso, limites=LimitesWorkflow(),
+                            contexto=ContextoCaso(referencias=(ref,), diagnostico=contexto))
+    vieja = aplicar_riesgo_visual(entrada.model_copy(update={"riesgo": Hecho[RiesgoEstructural]()}),
+                                  _contexto_riesgo(primera))
+    recuperado = desde_jsonb(EstadoWorkflow, documento(estado)).contexto.diagnostico
+    nueva = aplicar_riesgo_visual(vieja, recuperado)
+    assert nueva.riesgo.fuente.referencia == ultima.id
+    assert aplicar_riesgo_visual(entrada, recuperado) == nueva
+    assert aplicar_riesgo_visual(nueva, recuperado) == nueva
+    assert not riesgo_resuelto(nueva, entrada, evaluar_aprobacion(entrada))
+
+
+def test_vigencia_visual_mide_tres_horas_reales_en_cambio_de_hora(entrada):
+    zona = ZoneInfo("America/New_York")
+    foto = datetime(2026, 11, 1, 0, 45, tzinfo=zona)
+    instante = datetime(2026, 11, 1, 2, 45, tzinfo=zona)
+    entrada = entrada.model_copy(update={"instante": instante, "riesgo": Hecho[RiesgoEstructural]()})
+    contexto = _contexto_riesgo(_trabajo_riesgo(entrada, foto))
+    assert aplicar_riesgo_visual(entrada, contexto) == entrada
 
 
 @pytest.mark.parametrize("problema", ["referencial", "contradictorio", "duplicado", "vencido"])

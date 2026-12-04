@@ -162,6 +162,14 @@ class AlmacenEventosB1:
                 ORDER BY proximo_contexto, rowid LIMIT 1
             """, (self.reloj(),)).fetchone()
 
+    def obtener_foto(self, evento_id: str, ruta: str, max_bytes: int) -> tuple[str, bytes] | None:
+        with self._db() as db:
+            fila = db.execute("""
+                SELECT mime, substr(contenido, 1, ?) AS contenido FROM fotos_evento_b1
+                WHERE evento_id = ? AND ruta = ?
+            """, (max_bytes + 1, evento_id, ruta)).fetchone()
+        return (fila["mime"], fila["contenido"]) if fila else None
+
     def contexto_sensor(self, equipo: str, hasta: datetime) -> dict | None:
         desde = hasta - timedelta(hours=3)
         with self._db() as db:

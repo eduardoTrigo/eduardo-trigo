@@ -21,7 +21,7 @@ from sistema.ordenes.modelos import Ejecutor, Hecho, Intervalo, MaterialNecesari
 from sistema.ordenes.outbox import ConciliacionEnvio, OutboxOrdenes
 from sistema.ordenes.persistencia import ConflictoOrden, RepositorioOrdenes, desde_jsonb, documento
 from sistema.ordenes.recursos import InventarioOrdenes, SaldoApertura
-from sistema.ordenes.reglas_aprobacion import EvaluacionAprobacion, RiesgoEstructural
+from sistema.ordenes.reglas_aprobacion import EvaluacionAprobacion, RiesgoEstructural, evaluar_aprobacion, riesgo_resuelto
 from sistema.ordenes.servicio import ServicioOrdenes, SolicitudComando
 from sistema.postgres import ConfiguracionPostgres
 
@@ -213,6 +213,29 @@ def test_revision_intermedia_no_borra_antecedente_grave(repositorio_costos, entr
     vigente = captura.model_copy(update={"identidad": pendiente.identidad})
     resultado = servicio.ejecutar(solicitud(vigente, fuente, "aprobar", rol="planificador"))
     assert resultado.orden == pendiente and resultado.bloqueo == "riesgo_estructural_no_resuelto"
+
+
+def test_historial_grave_de_dos_equipos_en_postgres(repositorio, entrada, instante, fuente, monkeypatch):
+    # La prueba usa las tablas reales y revierte únicamente sus propias escrituras.
+    with repositorio.transaccion() as db:
+        @contextmanager
+        def misma_transaccion():
+            yield db
+
+        monkeypatch.setattr(repositorio, "transaccion", misma_transaccion)
+        try:
+            captura = nueva_orden(repositorio, entrada, observado="B-103")
+            for revision, equipo in enumerate((captura.identidad.equipo_observado, captura.plan.equipo)):
+                repositorio.guardar_borrador(captura.model_copy(update={
+                    "identidad": captura.identidad.model_copy(update={"revision": revision}),
+                    "riesgo": Hecho[RiesgoEstructural](valor=RiesgoEstructural(equipo=equipo, resultado="grave"),
+                        fuente=fuente("vision_validada", observada_en=instante - timedelta(minutes=2))),
+                }))
+            historicas = repositorio._antecedentes_graves(db, captura.identidad.id, 1)
+            assert tuple(h.riesgo.valor.equipo for h in historicas) == ("B-102", "B-103")
+            assert not riesgo_resuelto(historicas, captura, evaluar_aprobacion(captura))
+        finally:
+            db.rollback()
 
 
 @pytest.mark.parametrize("cambio", ["cantidad", "ejecutor", "continuidad"])

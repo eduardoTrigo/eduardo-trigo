@@ -45,8 +45,9 @@ def _motivo_aprobacion(db, reclamo, payload, desde, hasta, documento_orden, snap
     anterior = RepositorioOrdenes._snapshot(db, reclamo.orden_id, decision.identidad.revision)
     if not entrada.catalogo.compatible_con(anterior.catalogo):
         return "catalogo_incompatible"
-    antecedente = RepositorioOrdenes._antecedente_grave(db, reclamo.orden_id, decision.identidad.revision)
-    if not riesgo_resuelto(antecedente, entrada, decision):
+    antecedentes = RepositorioOrdenes._antecedentes_graves(db, reclamo.orden_id, decision.identidad.revision)
+    automatico = orden.ultima_transicion.comando.accion == "aprobar_automaticamente"
+    if not riesgo_resuelto(antecedentes, entrada, decision, automatico=automatico):
         return "riesgo_estructural_no_resuelto"
     reservados = db.execute("""
         SELECT codigo, cantidad FROM ordenes.reserva_material

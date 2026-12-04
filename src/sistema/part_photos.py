@@ -141,6 +141,10 @@ def reconsiderar_fotos(fotos: list[dict], filas: list[FilaParte]) -> list[dict]:
     return [_vincular(foto, claves) for foto in fotos]
 
 
+def identidad_foto(nota_id: str, ruta: str) -> str:
+    return sha256(json.dumps([nota_id, ruta], ensure_ascii=False).encode()).hexdigest()
+
+
 def capturar_fotos(nota: NotaRecorrida, texto, catalogo, filas, descargar, control, aislador):
     rutas = list(dict.fromkeys(nota.fotos))
     asociacion = {}
@@ -170,7 +174,7 @@ def capturar_fotos(nota: NotaRecorrida, texto, catalogo, filas, descargar, contr
                     metadatos.update(estado_descarga="descargada", sha256=huella, mime=mime, bytes=len(contenido))
         else:
             metadatos["estado_descarga"] = "invalida"
-        identidad = sha256(json.dumps([nota.id, ruta], ensure_ascii=False).encode()).hexdigest()
+        identidad = identidad_foto(nota.id, ruta)
         foto = FotoParte(id=identidad, nota_id=nota.id, ts=nota.ts, ruta=ruta, **metadatos)
         fotos.append(foto.model_dump(mode="json"))
     return fotos, archivos
