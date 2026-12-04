@@ -11,6 +11,7 @@ from sistema.plant_tool_models import (
     Sha256, ShaGit, Stock, Tarea, Unidad, Variable,
 )
 from sistema.rag_retrieval import ModoRecuperacion, ResolucionCita, ResultadoManual, ResultadoManuales
+from sistema.vision_modelos import ResultadoVision
 
 
 class ContratoContexto(BaseModel):
@@ -25,7 +26,7 @@ Tool = Literal[
     "consultar_equipos", "consultar_historial_sensores", "consultar_historial_ordenes", "consultar_inventario",
     "consultar_stock", "consultar_lista_materiales", "consultar_catalogo_tareas", "buscar_manuales",
 ]
-Fuente = Tool | Literal["memoria_sqlite", "memoria_postgres", "evidencia_b1"]
+Fuente = Tool | Literal["memoria_sqlite", "memoria_postgres", "evidencia_b1", "vision"]
 ToolPaginada = Literal[
     "consultar_equipos", "consultar_historial_sensores", "consultar_historial_ordenes",
     "consultar_inventario", "consultar_lista_materiales", "consultar_catalogo_tareas",
@@ -114,6 +115,7 @@ class FotoDiagnostico(ContratoContexto):
     asociacion: Literal["nota"]
     estado: Literal["pendiente", "invalida", "inaccesible", "omitida_limite", "ausente", "recuperada"]
     sha256: Sha256 | None = None
+    revision_parte: Conteo | None = Field(default=None, exclude_if=lambda valor: valor is None)
 
 
 class EvidenciaDiagnostico(ContratoContexto):
@@ -166,6 +168,9 @@ class DatosDiagnostico(DatosContexto):
     citas: Annotated[tuple[ResolucionCita, ...], Field(max_length=20)] = ()
     referencias_aplicables: bool = False
     historian_cubierto_por_b1: bool = False
+    evidencia_visual: Annotated[tuple[ResultadoVision, ...], Field(max_length=6)] = Field(
+        default=(), exclude_if=lambda valor: not valor,
+    )
 
 
 class VersionMemoria(ContratoContexto):
@@ -338,6 +343,9 @@ class ContextoModelo(ContratoContexto):
     estado_fuentes: tuple[DecisionContexto, ...]
     entrada_actual: EntradaActual | EntradaCasoDiagnostico
     citas_resueltas: tuple[ResolucionCita, ...] = Field(default=(), validate_default=True, exclude_if=lambda valor: not valor)
+    evidencia_visual: Annotated[tuple[ResultadoVision, ...], Field(max_length=6)] = Field(
+        default=(), exclude_if=lambda valor: not valor,
+    )
 
     @field_validator("citas_resueltas", mode="before")
     @classmethod

@@ -353,6 +353,13 @@ def evaluar_aprobacion(entrada: EvaluacionAprobacion) -> DecisionAutomatica:
         return _evaluar(EvaluacionAprobacion.model_validate(entrada))
 
 
+def _riesgo_acreditado(entrada: EvaluacionAprobacion) -> RiesgoEstructural | None:
+    riesgo = entrada.riesgo.leer(entrada.instante, "inspeccion", "vision_validada")
+    if riesgo and (riesgo.resultado == "grave" or entrada.riesgo.fuente.origen == "inspeccion"):
+        return riesgo
+    return None
+
+
 def riesgo_resuelto(
     antecedente: EvaluacionAprobacion | None, entrada: EvaluacionAprobacion, decision: DecisionAutomatica,
 ) -> bool:
@@ -360,8 +367,8 @@ def riesgo_resuelto(
         return False
     if antecedente is None:
         return True
-    previo = antecedente.riesgo.leer(antecedente.instante, "inspeccion", "vision_validada")
-    vigente = entrada.riesgo.leer(entrada.instante, "inspeccion", "vision_validada")
+    previo = _riesgo_acreditado(antecedente)
+    vigente = _riesgo_acreditado(entrada)
     if previo is None or vigente is None or vigente.equipo != previo.equipo:
         return False
     return vigente.resultado == "grave" or (
@@ -386,7 +393,7 @@ def _evaluar(entrada: EvaluacionAprobacion) -> DecisionAutomatica:
     elif costo >= _UMBRAL:
         motivos_costo.append(MotivoAprobacion(codigo="costo_en_umbral_o_superior"))
     ejecutor, motivos_ejecutor = _verificar_ejecutor(entrada, tareas, completas)
-    riesgo = entrada.riesgo.leer(entrada.instante, "inspeccion", "vision_validada")
+    riesgo = _riesgo_acreditado(entrada)
     motivos_riesgo = []
     if riesgo and riesgo.resultado == "grave" and riesgo.equipo in (entrada.plan.equipo, entrada.identidad.equipo_observado):
         motivos_riesgo.append(MotivoAprobacion(codigo="danio_estructural_grave"))

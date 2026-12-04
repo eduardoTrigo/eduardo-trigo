@@ -56,8 +56,9 @@ def _estado(error):
 
 
 class LecturasDiagnostico:
-    def __init__(self, config, transport, *, presupuesto=Presupuesto()):
+    def __init__(self, config, transport, *, presupuesto=Presupuesto(), evidencia_visual=()):
         self.config, self.transport, self.presupuesto = config, transport, presupuesto
+        self.evidencia_visual = tuple(evidencia_visual)
 
     def contextualizar(self, caso, evidencia, plazo) -> ContextoCaso:
         entrada = seleccionar_evidencia(caso, evidencia)
@@ -153,6 +154,7 @@ class LecturasDiagnostico:
             historiales_ordenes=ordenes, historian=historian, documentos=documentos, citas=citas, fallos=tuple(fallos),
             materiales=(materiales,) if materiales else (), tareas=tareas, stock=(stock,) if stock else (),
             referencias_aplicables=referencias, historian_cubierto_por_b1=bool(pares and not pendientes),
+            evidencia_visual=self.evidencia_visual,
         )
         return SolicitudContextoDiagnostico(
             caso=entrada, alcance=Alcance(equipos=equipos, variables=tuple(dict.fromkeys(v for _, v in pares)),

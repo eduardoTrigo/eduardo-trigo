@@ -5,6 +5,8 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from planta_contrato import EstadoOrden
+from test_vision import ejecutar, respuesta, trabajo
+from test_vision_evidencia import caso_visual, contexto_visual
 
 from sistema.ordenes.modelos import (
     AplicabilidadTareas,
@@ -22,7 +24,9 @@ from sistema.ordenes.reglas_aprobacion import (
     InventarioMaterial,
     RiesgoEstructural,
     evaluar_aprobacion,
+    riesgo_resuelto,
 )
+from sistema.vision_evidencia import aplicar_riesgo_visual
 
 
 def con_precio(entrada, valor):
@@ -162,6 +166,7 @@ def test_tareas_no_estandar_y_stock_central(entrada, fuente, requisito_materiale
 
 @pytest.mark.parametrize(("valor", "motivo"), [
     ("grave", "danio_estructural_grave"), (None, "riesgo_estructural_no_verificado"),
+    ("descartado", "riesgo_estructural_no_verificado"),
 ])
 def test_riesgo_estructural_prevalece(entrada, fuente, valor, motivo):
     riesgo = RiesgoEstructural(equipo="B-102", resultado=valor) if valor else None
@@ -172,6 +177,32 @@ def test_riesgo_estructural_prevalece(entrada, fuente, valor, motivo):
     assert d.publicable and d.estado_propuesto == EstadoOrden.pendiente
     assert motivos(d) == (motivo,)
     assert d.motivo
+
+
+def test_danio_visual_vigente_impide_aprobar_y_no_traslada_acreditacion(entrada, instante, fuente):
+    t = trabajo(correlation_id=entrada.identidad.correlation_id, evento_id=entrada.identidad.evento_ids[0],
+                equipo=entrada.identidad.equipo_observado, capturada_en=instante - timedelta(minutes=2), corte=instante)
+    res = ejecutar(t, lambda _: respuesta(t))
+    contexto = contexto_visual(caso_visual(t), res)
+    con_grave = aplicar_riesgo_visual(entrada, contexto)
+    decision = evaluar_aprobacion(con_grave)
+    assert estados(decision) == ("cumple",) * 5
+    assert decision.estado_propuesto == EstadoOrden.pendiente and motivos(decision) == ("danio_estructural_grave",)
+    assert con_grave.riesgo.fuente.referencia == t.id
+
+    descarte_visual = actualizar_hecho(entrada.riesgo, resultado="descartado").model_copy(
+        update={"fuente": fuente("vision_validada")},
+    )
+    reevaluada = entrada.model_copy(update={"riesgo": descarte_visual})
+    assert not riesgo_resuelto(con_grave, reevaluada, evaluar_aprobacion(reevaluada))
+    assert riesgo_resuelto(con_grave, entrada, evaluar_aprobacion(entrada))
+    vencida = entrada.model_copy(update={"instante": t.capturada_en + timedelta(hours=3)})
+    assert aplicar_riesgo_visual(vencida, contexto).riesgo.valor is None
+
+    otra_identidad = entrada.identidad.model_copy(update={"equipo_observado": "B-103"})
+    otra_orden = entrada.model_copy(update={"identidad": otra_identidad, "riesgo": Hecho[RiesgoEstructural]()})
+    assert aplicar_riesgo_visual(otra_orden, contexto) == otra_orden
+    assert motivos(evaluar_aprobacion(otra_orden)) == ("riesgo_estructural_no_verificado",)
 
 
 @pytest.mark.parametrize("problema", ["referencial", "contradictorio", "duplicado", "vencido"])

@@ -78,6 +78,11 @@ def presentar(contexto, elegible, *, correccion=None, propuesta=None):
     presentacion = _compactar({
         "observado": caso["equipo_observado"], "raiz_candidata": caso.get("raiz_candidata"),
         "B1": b1, "historian": historian, "antecedentes": antecedentes,
+        "evidencia_visual": [
+            {"evento_id": r.trabajo.evento_id, "revision": r.trabajo.revision, "equipo": r.trabajo.equipo,
+             "estado": r.estado_visual, "observacion": r.observacion.model_dump(mode="json") if r.observacion else None}
+            for r in contexto.diagnostico.contexto.evidencia_visual
+        ],
         "extractos": documentos, "documentos_omitidos": len(datos["documentos"]) - len(documentos),
         "contradicciones": [*datos["contradicciones"], *(c.model_dump(mode="json")
                             for c in contexto.diagnostico.contradicciones_omitidas)], "faltantes": faltantes,

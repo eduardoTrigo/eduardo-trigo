@@ -205,14 +205,25 @@ def test_procedencia_fotos_y_mediciones_contradictorias():
         _fila("B-101", "vibracion", "Evento ajeno", unidad="mm/s", valor=9.0),
     ], fotos=[
         {"ruta": "/media/fotos/lab.png", "nota_id": "nota-1", "asociacion": "nota", "estado": "recuperada",
-         "sha256": "c" * 64},
+         "sha256": "c" * 64, "revision_parte": 99},
         {"ruta": "/media/fotos/externa.png", "nota_id": "nota-ajena", "asociacion": "nota", "estado": "recuperada"},
     ])
     seleccion = seleccionar_evidencia(caso(evento), (evento,)).evidencias[0]
     assert [fila["unidad"] for fila in seleccion.detalle["filas"]] == ["kg/cm2", "bar"]
     assert [foto.sha256 for foto in seleccion.fotos] == ["c" * 64]
+    assert seleccion.fotos[0].revision_parte is None
     assert "foto_fuera_de_alcance_o_invalida" in seleccion.omisiones
     assert "unidades_incompatibles_sin_conversion" in seleccion.omisiones
+
+
+def test_revision_foto_difiere_de_la_revision_b1_y_proviene_del_parte():
+    foto = {"ruta": "/media/fotos/lab.png", "nota_id": "nota-1", "asociacion": "nota", "estado": "recuperada",
+            "sha256": "c" * 64, "revision_parte": 99}
+    parte = captura("parte", 8, origen="parte", version=3, fotos=[foto])
+    sensor = captura("sensor", 7, contexto_parte={"parte_id": "parte-1", "nota_id": "nota-1",
+                                                 "ts": CORTE.isoformat(), "version": 3}, fotos=[foto])
+    seleccion = seleccionar_evidencia(caso(parte, sensor), (parte, sensor)).evidencias
+    assert [(e.evento_id, e.revision, e.fotos[0].revision_parte) for e in seleccion] == [("parte", 8, 3), ("sensor", 7, 3)]
 
 
 def test_anomalia_coexistente_posterior_y_reconstruccion_historica():
