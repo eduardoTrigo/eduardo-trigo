@@ -1,5 +1,7 @@
 # Informe técnico · PIA-3 · Entrega 1
 
+**Estado de Entrega 2** · El informe siguiente conserva los resultados de Entrega 1. La auditoría E2 clasifica qué está integrado en código, qué se probó en laboratorio y qué queda por medir. La política de modelos locales y el protocolo fijan los insumos para el informe final E2 de acierto, tokens, latencia, memoria y costo por tarea. [Auditoría E2](docs/AUDITORIA_ENTREGA2.md) · [Protocolo local](docs/PROTOCOLO_MODELOS_LOCALES.md)
+
 ## 1. Resumen y objetivos
 
 PIA-3 asiste al operador de recorrida. Convierte notas habladas en partes revisables, detecta desvíos de proceso y emite alertas de seguridad en la planta aunque falle el enlace. La entrega reúne un sistema reproducible con Docker Compose, evaluación de aciertos y latencias, consultas tipadas, memoria, recuperación documental y un flujo de validación en GitHub Actions. [Matriz de requisitos y evidencias](docs/TRAZABILIDAD_ENTREGA1.md)

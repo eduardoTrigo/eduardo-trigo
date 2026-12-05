@@ -1,5 +1,7 @@
 # Validación del STT de seguridad · Issue #39
 
+Este documento conserva el ensayo histórico y su configuración. La evaluación actual de variantes locales se rige por EA-001. [Protocolo vigente](PROTOCOLO_MODELOS_LOCALES.md)
+
 Rama `fix/39-stt-safety-robustness` sobre `c560df8ed26a418f9272d4647c150b183d5c0984`. Se seleccionó faster-whisper `small` multilingüe con vocabulario técnico para el perfil preparado. Recuperó tres alertas históricas y conservó las cinco previas. En el grupo reservado detectó los siete positivos con cero falsas alarmas en 15 controles. La autorización académica de los modelos permanece pendiente. [Issue #39](https://github.com/eduardoTrigo/eduardo-trigo-Novit2026/issues/39)
 
 ## Diagnóstico de los fallos

@@ -1,5 +1,7 @@
 # Validación del LLM local · Issue #37
 
+Este documento conserva los ensayos históricos y las condiciones académicas al momento de ejecutarlos. La selección vigente se rige por EA-001 y el protocolo local. [Aclaración](ACLARACIONES_ACADEMICAS.md) · [Protocolo](PROTOCOLO_MODELOS_LOCALES.md)
+
 La Fase A integró el adaptador opcional en el worker de partes y comprobó contratos, recuperación y latencias con dobles. La Fase B fue autorizada como experimento de infraestructura y se ejecutó en un laboratorio con red, broker y SQLite propios. CT-1 sigue parcialmente implementado y la autorización académica de Qwen3.5:2b está pendiente. [Issue #37](https://github.com/eduardoTrigo/eduardo-trigo-Novit2026/issues/37) · [Mini spec](SPEC_AGENT_RUNTIME.md)
 
 ## Identidad y entorno

@@ -11,7 +11,7 @@ Este registro conserva el motivo y el estado de cada decisión. El seguimiento d
 
 ## DT-02 · Mantener provisionalmente `faster-whisper base`
 
-- **Estado** · Provisional, sujeto a la lista cerrada de Novit.
+- **Estado** · Decisión histórica de Entrega 1. EA-001 rige la selección actual. [Aclaración](ACLARACIONES_ACADEMICAS.md)
 - **Contexto y justificación** · El [adaptador actual](../src/sistema/whisper_adapter.py) usa CPU e INT8 y ya se observó la carga del modelo. Conservarlo mantiene una referencia para medir latencia y exactitud.
 - **Riesgo** · Quedan pendientes la autorización para la versión y configuración efectivas, la validación sin enlace y la medición bajo el límite de planta. El arranque observado consultó Hugging Face.
 - **Evidencia** · [Dependencia declarada](../pyproject.toml), logs de carga de la auditoría anterior y [Anexo oficial citado en el plan](PLAN.md#fuentes-y-línea-de-base).
@@ -36,7 +36,7 @@ Este registro conserva el motivo y el estado de cada decisión. El seguimiento d
 
 ## DT-05 · Aplazar la adopción de OpenSpec
 
-- **Estado** · Aplazamiento adoptado. Evaluación de OpenSpec pendiente.
+- **Estado** · Aplazamiento adoptado. El Issue #59 propone un piloto documental acotado en DT-25.
 - **Contexto y justificación** · La línea de base usa Markdown y GitHub Issues. Un Issue funcional permitirá evaluar si OpenSpec mejora la trazabilidad y la revisión de cambios frente al flujo actual. La mini spec del parte sigue siendo un requisito de Entrega 1 independiente de la herramienta elegida.
 - **Riesgo** · La evaluación puede sumar trabajo o duplicar documentos. Conviene juzgarla por la claridad del cambio y la facilidad de revisar la aceptación.
 - **Evidencia y referencia** · [Issue #7](https://github.com/eduardoTrigo/eduardo-trigo-Novit2026/issues/7) y requisito de mini spec en [PLAN.md](PLAN.md).
@@ -91,13 +91,13 @@ Este registro conserva el motivo y el estado de cada decisión. El seguimiento d
 
 ## DT-14 · Acotar las propuestas del LLM local al parte fundamentado
 
-- **Estado** · El perfil y la bandera están desactivados por defecto. El ensayo CPU obtuvo JSON estructurado en diagnóstico, y la generación caliente excedió el plazo del adaptador. Se conserva el modo operativo determinista. La autorización académica de Qwen3.5:2b permanece pendiente.
+- **Estado** · El perfil y la bandera están desactivados por defecto. El ensayo CPU obtuvo JSON estructurado en diagnóstico y la generación caliente excedió el plazo del adaptador. Se conserva el modo operativo determinista. La promoción de Qwen3.5:2b depende del benchmark local.
 - **Justificación** · Validar la compatibilidad con las filas fundamentadas mantiene el estado, las mediciones y el cierre en el flujo existente. El intento HTTP tiene presupuesto propio dentro del plazo activo y usa el reintento compartido. La falta de respuesta conserva las reservas como consumo desconocido.
 - **Alcance** · El servicio lee pesos preparados en un directorio aparte, por CPU y en la red interna de planta. La latencia integral se mide con identificadores correlacionables y los límites del Anexo. [Runtime](SPEC_AGENT_RUNTIME.md) · [Validación](VALIDACION_LLM_LOCAL.md)
 
 ## DT-15 · Seleccionar small con vocabulario de planta para Entrega 1
 
-- **Estado** · Small multilingüe es el candidato operativo y el predeterminado del Compose que lee el corrector. Ambos modelos se preparan antes del arranque y se montan en solo lectura. `PIA3_STT_MODELO=base` selecciona la alternativa explícita. La autorización académica está pendiente.
+- **Estado** · Small multilingüe es el candidato operativo y el predeterminado del Compose que lee el corrector. Ambos modelos se preparan antes del arranque y se montan en solo lectura. `PIA3_STT_MODELO=base` selecciona la alternativa explícita. La selección se reevalúa por tarea bajo EA-001.
 - **Justificación** · Small D detectó los siete casos inseguros reservados, obtuvo cero falsas alarmas en 15 controles y llegó a 8/10 con los WAV históricos. El mayor coste de STT mantuvo la entrega S1 por debajo de 30 s en fuga-sin-enlace.
 - **Alcance** · Se conserva un único motor residente. Las reglas de seguridad cubren dos variantes lingüísticas con términos de riesgo explícitos. El detector mantiene la validación de negaciones y la independencia del proveedor LLM. [Validación STT](VALIDACION_STT_SEGURIDAD.md)
 
@@ -141,3 +141,20 @@ Este registro conserva el motivo y el estado de cada decisión. El seguimiento d
 
 - **Decisión** · Reutilizar el cursor Psycopg de DT-19 y DT-20 y el contexto FTS de DT-21. Verificar identidad, grounding y catálogo por código. Ejecutar un segundo prompt con el artefacto experimental de E1 para revisar el sentido de la propuesta. Reservar tiempo y tokens en el checkpoint antes de cada inferencia.
 - **Consecuencia** · Las capas comparten el contexto, y los dos prompts pueden incurrir en errores correlacionados del mismo modelo. La corroboración y la autoridad permanecen en sus fronteras deterministas. [Contrato](SPEC_DIAGNOSTICO_LLM.md) · [Evaluación](VALIDACION_LLM_LOCAL.md#evaluación-experimental-de-diagnóstico-e2-06)
+
+## DT-23 · Seleccionar modelos locales y conservar el veto visual
+
+- **Decisión** · Aplicar EA-001. Mantener el límite conjunto de 4 CPU, 8 GB y cero GPU. Elegir artefacto por tarea con digest, configuración y medidas reproducibles. Conservar FTS, Whisper small y Qwen3.5 2B Q8_0 como controles. El alumno decide sobre una eventual sustitución a partir de resultados reproducibles, justificación técnica, impacto, compatibilidad y riesgo académico frente al requisito escrito de continuidad. El transporte NVIDIA queda como antecedente y las fotos permanecen en planta.
+- **Aceptación** · Comparar artefactos por tarea con el pipeline y sus validadores. Para visión, acreditar identidad, abstención y daño grave en reserva. Mantener trabajo durable local y sincronización de enlace con métricas propias. [Política de decisión](ACLARACIONES_ACADEMICAS.md#política-de-decisión-del-alumno) · [Protocolo](PROTOCOLO_MODELOS_LOCALES.md)
+
+## DT-24 · Componer el núcleo agéntico y conservar el cursor durable como referencia
+
+- **Estado** · Propuesta evaluable. LangChain ejecuta las cadenas del parte. El diagnóstico y el reviewer usan contratos Pydantic y HTTP. La composición propuesta usa runnables para ensamblado, inferencia, validación y revisión, también para el futuro cierre. El servicio de órdenes conserva efectos, roles y acreditación.
+- **Comparación** · Mantener el cursor Psycopg como control. En laboratorio, evaluar un StateGraph con el mismo guion de ramas, IDs, efectos y esquema de estado. Incluir interrupt HITL y reanudación después de caída antes/después de commit, evidencia tardía, comando duplicado, carrera de reserva y expiración de presupuesto. Medir latencia, memoria, volumen de persistencia, permisos, cambios de esquema y dificultad de recuperación. Un nodo interrumpido puede reejecutar su prefijo, por lo que el caso con efectos repetidos es obligatorio en la comparación.
+- **Puerta de adopción** · El Enunciado exige LangChain para el núcleo. LangGraph queda como decisión propia. Para migrar, demostrar mejora verificable y paridad con `ServicioOrdenes`, autoridad de dominio sobre órdenes. Definir un único checkpoint efectivo por ejecución, su compatibilidad y el traspaso desde el cursor vigente. Resolver el adaptador PostgreSQL y el pool con autorización. [Workflow](SPEC_WORKFLOW_ORDENES.md) · [Interrupts](https://docs.langchain.com/oss/python/langgraph/interrupts) · [Durabilidad](https://docs.langchain.com/oss/python/langgraph/durable-execution)
+
+## DT-25 · Pilotear el flujo de OpenSpec sobre las especificaciones existentes
+
+- **Estado** · Se mantiene DT-05. Probar en un futuro Issue acotado el flujo propuesta → diferencia de requisitos → tareas → verificación, con Markdown e Issue como soporte. El piloto puede hacerse sin instalación.
+- **Fuente de verdad** · Los requisitos vigentes quedan en `docs/SPEC_*.md`. La propuesta enlaza la sección existente y registra solo el cambio y su prueba. Al aceptar, actualizar la spec y la trazabilidad en el mismo PR y archivar la propuesta como historial.
+- **Puerta de adopción** · Comparar requisitos huérfanos, enlaces entre requisito y prueba, esfuerzo de revisión y duplicación frente al flujo vigente. Instalar una herramienta requiere evidencia de valor y autorización humana. [OpenSpec](https://github.com/Fission-AI/OpenSpec)

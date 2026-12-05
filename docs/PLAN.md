@@ -1,5 +1,7 @@
 # Plan de Entrega 1 · PIA-3
 
+**Navegación vigente** · El trabajo posterior al PR #58 se organiza en el [Plan de Entrega 2](PLAN_ENTREGA2.md) y la [auditoría del Issue #59](AUDITORIA_ENTREGA2.md). Las baselines, calendarios y próximos pasos de este documento registran el trabajo histórico de Entrega 1. El tag `v1.0.0-entrega1` identifica su cierre. [Evaluación final E1](EVALUACION_FINAL_ENTREGA1.md)
+
 ## Objetivo y alcance
 
 Entregar un sistema que conviva con el simulador oficial, procese y confirme partes de recorrida por voz, detecte anomalías en planta y emita alertas de seguridad aun con el enlace caído. La entrega incluye tools de solo lectura, MCP, PostgreSQL 16 con pgvector, evaluación de retrieval y documentación técnica.
