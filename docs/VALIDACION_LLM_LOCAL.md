@@ -4,6 +4,26 @@ Este documento conserva los ensayos históricos y las condiciones académicas al
 
 La Fase A integró el adaptador opcional en el worker de partes y comprobó contratos, recuperación y latencias con dobles. La Fase B fue autorizada como experimento de infraestructura y se ejecutó en un laboratorio con red, broker y SQLite propios. CT-1 sigue parcialmente implementado y la autorización académica de Qwen3.5:2b está pendiente. [Issue #37](https://github.com/eduardoTrigo/eduardo-trigo-Novit2026/issues/37) · [Mini spec](SPEC_AGENT_RUNTIME.md)
 
+## Preflight E2-06A sin inferencia
+
+`--modelo-config` acepta `historico` o la ruta de un JSON `modelo-local.v1`. El preflight imprime el perfil normalizado y su huella. Guardar la salida con `--salida` si se necesita congelar el JSON de una corrida. Para crear una variante, tomar el objeto `configuracion` del informe, declarar su identidad y seleccionar el mismo archivo en ambos recorridos. [Contrato y límites](SPEC_DIAGNOSTICO_LLM.md#configuración-compartida-y-fronteras-de-aceptación)
+
+```powershell
+python scripts/evaluar_llm_diagnostico.py --verificar-modelo --modelo-config historico --almacen-modelos data_runtime/modelos_llm
+python scripts/evaluar_llm_diagnostico.py --verificar-modelo --modelo-config historico --url http://127.0.0.1:11434
+```
+
+La primera orden solo lee archivos. El preflight del #63 verificó el manifiesto histórico y sus seis blobs, incluido el proyector. Ese almacén conserva el manifiesto bajo el alias y devuelve `manifiesto_por_digest: false`. Para el ensayo posterior, colocar los mismos bytes verificados del manifiesto en `blobs/sha256-<digest>` dentro del almacén aislado de la corrida y repetir el preflight allí. Mantener además la entrada del alias para el cotejo de `/api/tags`. Montar el almacén verificado como solo lectura en Ollama, con el servicio sin salida de red. El preflight HTTP usa versión, etiquetas y `show` por digest. Puede ejecutarse junto al de archivos y requiere que el servidor ya esté disponible por loopback. La respuesta distingue la resolución HTTP de la comprobación criptográfica de archivos.
+
+Comandos para una corrida autorizada de desarrollo. Usar snapshots y SQLite de ensayo, PostgreSQL `pia3_i55_*` y el mismo `--inspeccion-breve` en ambos comandos si corresponde.
+
+```powershell
+python scripts/evaluar_llm_diagnostico.py --contextos <snapshots.json> --grupo desarrollo --modelo-config historico --url http://127.0.0.1:11434 --salida <informe.json>
+python -m sistema.security_integrated --laboratorio-ordenes --sqlite <ensayo.sqlite> --planta-fixture scripts/datos/planta_contexto_diagnostico.json --ollama-experimental http://127.0.0.1:11434 --modelo-config historico
+```
+
+E2-06A verificó contrato, payload, presupuestos y rutas con dobles. Las cifras históricas de abajo corresponden a sus respectivas corridas. Calidad, latencia y recursos del proveedor seleccionado siguen sujetos al benchmark de E2-06B.
+
 ## Identidad y entorno
 
 | Artefacto | Identidad fijada |

@@ -14,7 +14,7 @@ Antes de escribir borrador o ejecutar un comando, el flujo contrasta otra vez el
 
 ## Diagnóstico y revisión E2-06
 
-El modo de laboratorio incorpora diagnóstico y reviewer estructurados. El checkpoint conserva el análisis, su traza, la revisión inicial cuando hay corrección y el último veredicto. Los campos nuevos son opcionales en cursores previos. Cada llamada tiene cuotas reservadas antes de ejecutar y la evidencia tardía conserva su consumo. La evaluación de grounding usa solo las fuentes del contexto persistido. Una intención favorable de reparar o inspeccionar pasa por el nodo de acreditación, que sigue bloqueado para el contexto real. El cierre F10 también requiere revisión semántica cuando usa el contrato estructurado. [Especificación E2-06](SPEC_DIAGNOSTICO_LLM.md)
+El modo de laboratorio incorpora diagnóstico y reviewer estructurados. El checkpoint conserva el análisis, su traza, la revisión inicial cuando hay corrección y el último veredicto. La huella del perfil de E2-06A fija artefacto, cuotas y modo de presentación para toda la vida del incidente, incluida la reapertura por evidencia nueva. Cada llamada reserva las cuotas del contrato elegido antes de ejecutar y la evidencia tardía conserva su consumo. La evaluación de grounding usa solo las fuentes del contexto persistido. Una intención favorable de reparar o inspeccionar pasa por el nodo de acreditación, que sigue bloqueado para el contexto real. El cierre F10 también requiere revisión semántica cuando usa el contrato estructurado. [Especificación E2-06](SPEC_DIAGNOSTICO_LLM.md)
 
 ## Integración de E2-05 en laboratorio
 

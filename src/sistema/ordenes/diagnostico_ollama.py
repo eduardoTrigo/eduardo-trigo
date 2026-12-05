@@ -1,10 +1,13 @@
-"""Inferencia estructurada de solo lectura para el laboratorio E2-06."""
+"""Inferencia estructurada de solo lectura para diagnóstico y reviewer local."""
 
 import asyncio
 import json
 import logging
-from hashlib import sha256
+import re
+from dataclasses import dataclass
+from hashlib import file_digest, sha256
 from math import ceil
+from pathlib import Path
 from time import monotonic
 from urllib.parse import urlsplit
 
@@ -12,52 +15,198 @@ import httpx
 
 from sistema.context_builder import _SENSIBLE, _estimar_tokens
 from sistema.execution_budget import CorteEjecucion
-from sistema.ordenes.diagnostico_modelos import ErrorInferencia, HipotesisBreve, JuicioBreve, PresupuestoInferencia, TrazaInferencia
-from sistema.part_ollama import DIGEST, MODELO, VERSION, _conteo, _json, _objeto_sin_duplicados, verificar_modelo
-from sistema.rag_ollama import _url_local
+from sistema.ordenes.configuracion_modelo import CONTROL_HISTORICO, ConfiguracionModeloLocal
+from sistema.ordenes.diagnostico_modelos import ErrorInferencia, HipotesisBreve, JuicioBreve, TrazaInferencia
+from sistema.ordenes.persistencia import huella
+from sistema.part_ollama import _conteo, _json, _objeto_sin_duplicados
 
 
 logger = logging.getLogger(__name__)
-VENTANA = 8192
+_LOOPBACK = re.compile(r"http://(?:127\.0\.0\.1|\[::1\])(?::[1-9][0-9]{0,4})?/?")
+_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
 
+@dataclass(frozen=True)
+class IntegridadAlmacen:
+    digest: str
+    blobs_verificados: int
+    manifiesto_por_digest: bool
+
+
+def _leer_manifiesto(ruta: Path, raiz: Path, digest: str):
+    if not ruta.resolve().is_relative_to(raiz) or not ruta.is_file():
+        raise ValueError("manifiesto_inconsistente")
+    with ruta.open("rb") as archivo:
+        datos = archivo.read(262_145)
+    if len(datos) > 262_144 or sha256(datos).hexdigest() != digest:
+        raise ValueError("manifiesto_inconsistente")
+    try:
+        objeto = json.loads(datos, object_pairs_hook=_objeto_sin_duplicados)
+    except (ValueError, RecursionError):
+        raise ValueError("manifiesto_inconsistente") from None
+    if (not isinstance(objeto, dict) or type(objeto.get("schemaVersion")) is not int or objeto["schemaVersion"] != 2
+            or not isinstance(objeto.get("config"), dict) or not isinstance(objeto.get("layers"), list)):
+        raise ValueError("manifiesto_inconsistente")
+    return objeto
+
+
+def verificar_almacen(configuracion: ConfiguracionModeloLocal, raiz: Path) -> IntegridadAlmacen:
+    """Comprobar bytes del almacén de Ollama sin cargar el modelo."""
+    raiz = raiz.resolve()
+    fijado = raiz / "blobs" / configuracion.referencia_ollama
+    partes = tuple(configuracion.modelo.split("/"))
+    sufijo = (*(("library",) if len(partes) == 1 else ()), *partes, configuracion.etiqueta.rpartition(":")[2])
+    etiquetas = (raiz / "manifests-v2" / "ollama.com" / Path(*sufijo),
+                 raiz / "manifests" / "registry.ollama.ai" / Path(*sufijo),
+                 raiz / "manifests" / "ollama.com" / Path(*sufijo))
+    etiqueta = next((ruta for ruta in etiquetas if ruta.exists() or ruta.is_symlink()), None)
+    por_digest = fijado.exists() or fijado.is_symlink()
+    manifiesto = _leer_manifiesto(fijado if por_digest or etiqueta is None else etiqueta, raiz, configuracion.digest)
+    if por_digest and etiqueta is not None and etiqueta.resolve() != fijado.resolve():
+        _leer_manifiesto(etiqueta, raiz, configuracion.digest)
+    descriptores = (manifiesto["config"], *manifiesto["layers"])
+    if any(not isinstance(d, dict) or not isinstance(d.get("digest"), str) or not _DIGEST.fullmatch(d["digest"])
+           or type(d.get("size")) is not int or d["size"] <= 0 for d in descriptores):
+        raise ValueError("manifiesto_inconsistente")
+    capas = manifiesto["layers"]
+    if sum(c.get("mediaType") == "application/vnd.ollama.image.model" for c in capas) != 1:
+        raise ValueError("manifiesto_inconsistente")
+    proyectores = [c["digest"][7:] for c in capas if c.get("mediaType") == "application/vnd.ollama.image.projector"]
+    if proyectores != ([configuracion.proyector] if configuracion.proyector else []):
+        raise ValueError("proyector_incompatible")
+    for descriptor in descriptores:
+        digest = descriptor["digest"][7:]
+        ruta = raiz / "blobs" / f"sha256-{digest}"
+        if not ruta.resolve().is_relative_to(raiz) or not ruta.is_file() or ruta.stat().st_size != descriptor["size"]:
+            raise ValueError("blob_inconsistente")
+        with ruta.open("rb") as archivo:
+            if file_digest(archivo, "sha256").hexdigest() != digest:
+                raise ValueError("blob_inconsistente")
+    return IntegridadAlmacen(configuracion.digest, len(descriptores), por_digest)
+
+
+@dataclass(frozen=True, init=False)
 class DiagnosticoOllama:
-    def __init__(self, url, *, transporte=None):
-        self.url = _url_local(url)
-        if urlsplit(self.url).hostname not in {"127.0.0.1", "::1"}:
-            raise ValueError("El laboratorio requiere Ollama en loopback")
-        self.transporte = transporte
+    url: str
+    configuracion: ConfiguracionModeloLocal
+    transporte: httpx.AsyncBaseTransport | None
+
+    def __init__(self, url: str, *, configuracion: ConfiguracionModeloLocal = CONTROL_HISTORICO, transporte=None):
+        if not _LOOPBACK.fullmatch(url) or (urlsplit(url).port or 80) > 65_535:
+            raise ValueError("El laboratorio requiere un endpoint HTTP en loopback, sin credenciales")
+        object.__setattr__(self, "url", url.rstrip("/"))
+        object.__setattr__(self, "configuracion", ConfiguracionModeloLocal.model_validate(configuracion))
+        object.__setattr__(self, "transporte", transporte)
+
+    def _cliente(self, restante):
+        return httpx.AsyncClient(base_url=self.url, transport=self.transporte, timeout=restante,
+                                 trust_env=False, follow_redirects=False)
+
+    async def _verificar(self, cliente):
+        cfg = self.configuracion
+        version = (await _json(cliente, "GET", "/api/version")).get("version")
+        if version != cfg.version_runtime:
+            raise CorteEjecucion("modelo_incompatible")
+        etiquetas = (await _json(cliente, "GET", "/api/tags")).get("models")
+        if not isinstance(etiquetas, list):
+            raise CorteEjecucion("modelo_incompatible")
+        digests = [m.get("digest") for m in etiquetas if isinstance(m, dict) and m.get("name") == cfg.etiqueta]
+        if digests not in ([cfg.digest], [f"sha256:{cfg.digest}"]):
+            raise CorteEjecucion("modelo_incompatible")
+        try:
+            datos = await _json(cliente, "POST", "/api/show", json={"model": cfg.referencia_ollama, "runner": cfg.runner})
+        except httpx.HTTPStatusError as error:
+            if error.response.status_code in (400, 404):
+                raise CorteEjecucion("modelo_incompatible") from None
+            raise
+        detalles, capacidades, info = (datos.get(campo) for campo in ("details", "capabilities", "model_info"))
+        if (not isinstance(detalles, dict) or not isinstance(capacidades, list) or not isinstance(info, dict)
+                or datos.get("remote_host") or datos.get("remote_model")
+                or (detalles.get("format"), detalles.get("quantization_level"), detalles.get("runner"))
+                != (cfg.formato, cfg.cuantizacion, cfg.runner) or any(c not in capacidades for c in cfg.capacidades)):
+            raise CorteEjecucion("modelo_incompatible")
+        arquitectura = info.get("general.architecture")
+        contexto = info.get(f"{arquitectura}.context_length") if isinstance(arquitectura, str) else None
+        if type(contexto) is not int or contexto < cfg.ventana:
+            raise CorteEjecucion("modelo_incompatible")
+        return {"modelo": cfg.referencia_ollama, "etiqueta": cfg.etiqueta, "digest": cfg.digest,
+                "version": version, "runner": detalles["runner"], "formato": detalles["format"],
+                "cuantizacion": detalles["quantization_level"],
+                "capacidades": tuple(c for c in ("completion", "thinking") if c in capacidades),
+                "ventana_anunciada": contexto, "estado": "manifiesto_http", "huella_configuracion": cfg.huella}
+
+    @staticmethod
+    def _motivo_http(error):
+        if isinstance(error, httpx.HTTPStatusError) and error.response.is_redirect:
+            return "redireccion_inferencia_rechazada"
+        return "inferencia_no_disponible"
+
+    def verificar(self):
+        async def consultar():
+            restante = min(self.configuracion.cuotas.cuota(e)[0] for e in ("diagnostico", "correccion", "revisor")) / 1000
+            async with asyncio.timeout(restante) as limite, self._cliente(restante) as cliente:
+                identidad = await self._verificar(cliente)
+            if limite.expired():
+                raise TimeoutError
+            return identidad
+
+        try:
+            return asyncio.run(consultar())
+        except (TimeoutError, httpx.TimeoutException):
+            raise CorteEjecucion("inferencia_timeout") from None
+        except httpx.HTTPError as error:
+            raise CorteEjecucion(self._motivo_http(error)) from None
 
     def inferir(self, correlation_id, etapa, revision_prompt, instrucciones, datos, contrato, plazo):
         inicio = monotonic()
-        limite = PresupuestoInferencia()
-        salida = limite.salida_revisor if etapa == "revisor" else limite.salida_diagnostico
-        salida = {HipotesisBreve: 112, JuicioBreve: 64}.get(contrato, salida)
+        cfg = self.configuracion
+        ms, entrada, salida = cfg.cuotas.cuota(etapa, breve=contrato in (HipotesisBreve, JuicioBreve))
+        plazo = min(plazo, inicio + ms / 1000)
         esquema = contrato.model_json_schema()
         mensajes = [{"role": "system", "content": instrucciones}, {"role": "user", "content": datos}]
         forma = json.dumps({"system": instrucciones, "format": esquema}, ensure_ascii=False, sort_keys=True)
         estimados = _estimar_tokens(forma) + _estimar_tokens(datos) + 32
-        huella = sha256(forma.encode()).hexdigest()
-        traza = TrazaInferencia(etapa=etapa, modelo=MODELO, version=VERSION, artefacto=DIGEST,
-                                prompt=revision_prompt, huella_prompt=huella, tokens_estimados=estimados)
-        motivo = "ok"
-        try:
-            if estimados > min(limite.entrada_por_llamada, VENTANA - salida):
-                raise CorteEjecucion("tokens_contexto_agotados")
+        traza = TrazaInferencia(etapa=etapa, modelo=cfg.etiqueta, version=cfg.version_runtime, artefacto=cfg.digest,
+                                prompt=revision_prompt, huella_prompt=sha256(forma.encode()).hexdigest(),
+                                tokens_estimados=estimados, huella_esquema=huella(esquema),
+                                huella_configuracion=cfg.huella, runtime=cfg.runtime, cuantizacion=cfg.cuantizacion,
+                                limite_ms=max(0, ceil((plazo - inicio) * 1000)), limite_entrada=entrada, limite_salida=salida)
+        verificado = None
+
+        async def consultar():
+            nonlocal verificado
             restante = plazo - monotonic()
             if restante <= 0:
                 raise TimeoutError
-            respuesta = asyncio.run(self._chat(mensajes, esquema, salida, restante))
+            async with asyncio.timeout(restante) as limite, self._cliente(restante) as cliente:
+                verificado = await self._verificar(cliente)
+                if monotonic() >= plazo:
+                    raise TimeoutError
+                opciones_razonamiento = {"think": cfg.razonamiento} if "thinking" in verificado["capacidades"] else {}
+                respuesta = await _json(cliente, "POST", "/api/chat", json={
+                    "model": cfg.referencia_ollama, "runner": cfg.runner, "messages": mensajes, "format": esquema,
+                    "stream": False, "truncate": False, "shift": False, **opciones_razonamiento,
+                    "options": {"temperature": cfg.temperatura, "num_ctx": cfg.ventana, "num_predict": salida,
+                                "num_thread": cfg.hilos, "num_gpu": cfg.gpu},
+                })
+            if limite.expired():
+                raise TimeoutError
+            return respuesta
+
+        motivo = "ok"
+        try:
+            if estimados > entrada:
+                raise CorteEjecucion("tokens_contexto_agotados")
+            respuesta = asyncio.run(consultar())
             traza = traza.model_copy(update={
                 "entrada_real": _conteo(respuesta.get("prompt_eval_count")),
                 "salida_real": _conteo(respuesta.get("eval_count")),
             })
             if monotonic() >= plazo:
                 raise TimeoutError
-            if respuesta.get("model") != MODELO:
+            if respuesta.get("model") != cfg.referencia_ollama or respuesta.get("remote_host") or respuesta.get("remote_model"):
                 raise CorteEjecucion("modelo_incompatible")
-            if ((traza.entrada_real or 0) > limite.entrada_por_llamada or (traza.salida_real or 0) > salida
-                    or (traza.entrada_real or 0) + (traza.salida_real or 0) > VENTANA):
+            if (traza.entrada_real or 0) > entrada or (traza.salida_real or 0) > salida:
                 raise CorteEjecucion("tokens_contexto_agotados")
             resultado = self._interpretar(respuesta, contrato)
             if _SENSIBLE.search(resultado.model_dump_json()):
@@ -66,33 +215,19 @@ class DiagnosticoOllama:
                 raise TimeoutError
         except (TimeoutError, httpx.TimeoutException):
             motivo = "inferencia_timeout"
-        except httpx.HTTPError:
-            motivo = "inferencia_no_disponible"
+        except httpx.HTTPError as error:
+            motivo = self._motivo_http(error)
         except CorteEjecucion as error:
             motivo = error.motivo
-        traza = traza.model_copy(update={"duracion_ms": ceil(max(0, monotonic() - inicio) * 1000)})
-        logger.info("inferencia correlation_id=%s etapa=%s modelo=%s version=%s prompt=%s huella=%s "
-                    "estimados=%d entrada=%s salida=%s duracion_ms=%d resultado=%s",
-                    correlation_id, etapa, MODELO, VERSION, revision_prompt, huella, estimados,
-                    traza.entrada_real, traza.salida_real, traza.duracion_ms, motivo)
+        traza = traza.model_copy(update={
+            "duracion_ms": ceil(max(0, monotonic() - inicio) * 1000), "resultado": motivo,
+            "estado_verificacion": "manifiesto_http" if verificado else "sin_verificar",
+            "modelo_verificado": verificado["modelo"] if verificado else None,
+        })
+        logger.info("inferencia correlation_id=%s traza=%s", correlation_id, traza.model_dump_json())
         if motivo != "ok":
             raise ErrorInferencia(motivo, traza)
         return resultado, traza
-
-    async def _chat(self, mensajes, esquema, salida, restante):
-        async with asyncio.timeout(restante) as limite, httpx.AsyncClient(
-            base_url=self.url, transport=self.transporte, timeout=restante, trust_env=False, follow_redirects=False,
-        ) as cliente:
-            await verificar_modelo(cliente)
-            respuesta = await _json(cliente, "POST", "/api/chat", json={
-                "model": MODELO, "runner": "llamacpp", "messages": mensajes, "format": esquema,
-                "stream": False, "think": False, "truncate": False, "shift": False,
-                "options": {"temperature": 0, "num_ctx": VENTANA, "num_predict": salida,
-                            "num_thread": 1, "num_gpu": 0},
-            })
-        if limite.expired():
-            raise TimeoutError
-        return respuesta
 
     @staticmethod
     def _interpretar(respuesta, contrato):

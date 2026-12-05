@@ -2,6 +2,7 @@
 
 import argparse
 import json
+from dataclasses import asdict
 from pathlib import Path
 from statistics import median
 from time import monotonic
@@ -11,9 +12,10 @@ from pydantic import ValidationError
 
 from sistema.contexto_diagnostico_lecturas import LecturasDiagnostico
 from sistema.execution_budget import CorteEjecucion
+from sistema.ordenes.configuracion_modelo import CONTROL_HISTORICO, ConfiguracionModeloLocal, cargar_configuracion
 from sistema.ordenes.diagnostico import AdaptadorDiagnostico, validar_diagnostico
-from sistema.ordenes.diagnostico_modelos import ErrorInferencia, PresupuestoInferencia
-from sistema.ordenes.diagnostico_ollama import DiagnosticoOllama
+from sistema.ordenes.diagnostico_modelos import ErrorInferencia
+from sistema.ordenes.diagnostico_ollama import DiagnosticoOllama, verificar_almacen
 from sistema.ordenes.laboratorio import transporte_fixture
 from sistema.ordenes.workflow_modelos import (
     CasoOrdenes, ContextoCaso, Diagnostico, RevisionCandidato, clasificar_diagnostico,
@@ -43,9 +45,7 @@ def preparar(grupo):
     return {"revision": suite["revision"], "casos": capturas}
 
 
-def _llamar(fila, nodo, cuota_ms, operacion, contrato, *argumentos):
-    fila.update(nodo_final=nodo, motivo_final=None)
-    plazo = monotonic() + cuota_ms / 1000
+def _llamar(fila, plazo, operacion, contrato, *argumentos):
     respuesta = contrato.model_validate(operacion(*argumentos, plazo))
     if monotonic() >= plazo:
         raise TimeoutError
@@ -66,17 +66,43 @@ def _registrar_inicial(fila, diagnostico, fallo, ruta_esperada):
 
 def evaluar_caso(adaptador, fuente):
     referencia = fuente["referencia"]
-    cuotas = PresupuestoInferencia()
+    configuracion = getattr(adaptador, "configuracion_modelo", None)
+    con_modelo = isinstance(configuracion, ConfiguracionModeloLocal)
+    configuracion = configuracion if con_modelo else CONTROL_HISTORICO
+    cuotas = configuracion.cuotas
+    vencimiento = monotonic() + configuracion.tiempo_activo_ms / 1000
     fila = {"id": referencia["id"], "grupo": referencia["grupo"], "esperada": referencia["esperada"],
             "causa_referencia": referencia["causa_referencia"], "trazas": [], "estructurada": False,
-            "correccion_efectiva": False, "reviewer_acepta": False, "aceptacion_contra_criterio": False, "error": None}
+            "correccion_efectiva": False, "reviewer_acepta": False, "aceptacion_contra_criterio": False, "error": None,
+            "tokens_entrada": 0, "tokens_salida": 0}
+
+    def llamar(nodo, etapa, operacion, contrato, argumento):
+        fila.update(nodo_final=nodo, motivo_final=None)
+        breve = con_modelo and adaptador.usa_contrato_breve(caso, contexto, argumento if nodo == "revisar" else None)
+        ms, entrada, salida = cuotas.cuota(etapa, breve=breve)
+        previo_entrada, previo_salida = fila["tokens_entrada"], fila["tokens_salida"]
+        if previo_entrada + entrada > cuotas.entrada_total or previo_salida + salida > cuotas.salida_total:
+            raise CorteEjecucion("tokens_inferencia_agotados")
+        ahora = monotonic()
+        plazo = min(vencimiento, ahora + ms / 1000)
+        if ahora >= plazo:
+            raise TimeoutError
+        fila.update(tokens_entrada=previo_entrada + entrada, tokens_salida=previo_salida + salida)
+        resultado = _llamar(fila, plazo, operacion, contrato, caso, contexto, argumento)
+        t = resultado.traza
+        if (t and t.entrada_real is not None and t.salida_real is not None
+                and t.entrada_real <= entrada and t.salida_real <= salida):
+            fila.update(tokens_entrada=previo_entrada + t.entrada_real, tokens_salida=previo_salida + t.salida_real)
+        elif t is None and nodo == "revisar" and resultado.capa == "determinista":
+            fila.update(tokens_entrada=previo_entrada, tokens_salida=previo_salida)
+        return resultado
+
     correccion = primera_huella = None
     try:
         caso = CasoOrdenes.model_validate_json(json.dumps(fuente["caso"]))
         contexto = ContextoCaso.model_validate_json(json.dumps(fuente["contexto"]))
-        for cuota in (cuotas.diagnostico_ms, cuotas.correccion_ms):
-            diagnostico = _llamar(fila, "diagnostico", cuota, adaptador.diagnosticar, Diagnostico,
-                                  caso, contexto, correccion)
+        for etapa in ("diagnostico", "correccion"):
+            diagnostico = llamar("diagnostico", etapa, adaptador.diagnosticar, Diagnostico, correccion)
             firma = huella_diagnostico(diagnostico)
             if firma == primera_huella:
                 fila.update(nodo_final="espera_evidencia", motivo_final="diagnostico_repetido")
@@ -93,8 +119,7 @@ def evaluar_caso(adaptador, fuente):
                 _registrar_inicial(fila, diagnostico, fallo, ruta_esperada)
             if nodo != "revisar":
                 break
-            revision = _llamar(fila, nodo, cuotas.revisor_ms, adaptador.revisar, RevisionCandidato,
-                               caso, contexto, diagnostico)
+            revision = llamar(nodo, "revisor", adaptador.revisar, RevisionCandidato, diagnostico)
             fila.update(reviewer_acepta=revision.favorable, capa_revisor=revision.capa, motivo_revisor=revision.motivo)
             if revision.favorable:
                 nodo, motivo = clasificar_diagnostico(caso.observado, contexto, diagnostico) if diagnostico.ruta == "f10" else (
@@ -113,7 +138,11 @@ def evaluar_caso(adaptador, fuente):
             fila["trazas"].append(error.traza.model_dump(mode="json"))
         if error.motivo not in {"inferencia_timeout", "inferencia_no_disponible"}:
             fila["nodo_final"] = "espera_evidencia"
-    except (TimeoutError, CorteEjecucion):
+    except CorteEjecucion as error:
+        fila.update(error=error.motivo, motivo_final=error.motivo)
+        if error.motivo == "tokens_inferencia_agotados":
+            fila["nodo_final"] = "bloqueado"
+    except TimeoutError:
         fila.update(error="lectura_transitoria_agotada", motivo_final="lectura_transitoria_agotada")
     except ValidationError:
         fila.update(error="entrada_invalida", nodo_final="espera_evidencia", motivo_final="entrada_invalida")
@@ -125,19 +154,50 @@ def main():
     modos = parser.add_mutually_exclusive_group(required=True)
     modos.add_argument("--preparar", action="store_true")
     modos.add_argument("--contextos", type=Path)
+    modos.add_argument("--verificar-modelo", action="store_true", help="Ejecuta el preflight sin realizar inferencia")
     parser.add_argument("--url")
+    parser.add_argument("--modelo-config", metavar="historico|JSON")
+    parser.add_argument("--almacen-modelos", type=Path, help="Raíz local de Ollama para verificar manifiesto y blobs")
     parser.add_argument("--grupo", choices=("desarrollo", "reserva", "todos"), default="todos")
     parser.add_argument("--caso", action="append", help="Limita la inferencia a los casos indicados")
     parser.add_argument("--inspeccion-breve", action="store_true")
-    parser.add_argument("--salida", required=True, type=Path)
+    parser.add_argument("--salida", type=Path)
     args = parser.parse_args()
+    if args.verificar_modelo:
+        if not (args.url or args.almacen_modelos):
+            parser.error("Indique --url o --almacen-modelos para verificar")
+        try:
+            cfg = cargar_configuracion(args.modelo_config or "historico")
+            informe = {"configuracion": cfg.model_dump(mode="json"), "huella_configuracion": cfg.huella}
+            if args.almacen_modelos:
+                informe["archivos"] = asdict(verificar_almacen(cfg, args.almacen_modelos))
+            if args.url:
+                informe["runtime"] = DiagnosticoOllama(args.url, configuracion=cfg).verificar()
+        except CorteEjecucion as error:
+            parser.exit(1, f"Preflight de Ollama rechazado ({error.motivo}).\n")
+        except (OSError, ValueError):
+            parser.exit(1, "Configuración, manifiesto o blobs locales inválidos.\n")
+        print(json.dumps(informe, ensure_ascii=False))
+        if args.salida:
+            with args.salida.open("x", encoding="utf-8") as salida:
+                json.dump(informe, salida, ensure_ascii=False, indent=2)
+        return
+    if args.salida is None:
+        parser.error("La evaluación requiere --salida")
+    if args.almacen_modelos or (args.preparar and args.modelo_config):
+        parser.error("Use --almacen-modelos en el preflight y --modelo-config al verificar o evaluar")
     if args.preparar:
         informe = preparar(args.grupo)
     else:
         if not args.url:
             parser.error("La evaluación requiere --url de laboratorio")
         contextos = json.loads(args.contextos.read_text(encoding="utf-8"))
-        adaptador = AdaptadorDiagnostico(None, DiagnosticoOllama(args.url), inspeccion_breve=args.inspeccion_breve)
+        try:
+            cfg = cargar_configuracion(args.modelo_config or "historico")
+            motor = DiagnosticoOllama(args.url, configuracion=cfg)
+        except (OSError, ValueError):
+            parser.error("Configuración o endpoint de modelo inválidos")
+        adaptador = AdaptadorDiagnostico(None, motor, inspeccion_breve=args.inspeccion_breve)
         filas = [evaluar_caso(adaptador, c) for c in contextos["casos"]
                  if args.grupo in ("todos", c["referencia"]["grupo"])
                  and (not args.caso or c["referencia"]["id"] in args.caso)]
@@ -155,7 +215,8 @@ def main():
                                  "p95_ms": tiempos[(95 * len(tiempos) + 99) // 100 - 1],
                                  "entrada_real": [t["entrada_real"] for t in trazas],
                                  "salida_real": [t["salida_real"] for t in trazas]}
-        informe = {"revision": contextos["revision"], "modo": "ollama_experimental",
+        informe = {"revision": contextos["revision"], "modo": "ollama_experimental", "huella_configuracion": cfg.huella,
+                   "inspeccion_breve": args.inspeccion_breve,
                    "resumen": resumen, "etapas": etapas, "casos": filas}
         print(json.dumps({"resumen": resumen, "etapas": etapas}, ensure_ascii=False))
     with args.salida.open("x", encoding="utf-8") as salida:

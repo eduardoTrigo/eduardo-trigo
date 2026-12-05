@@ -163,6 +163,18 @@ class AdaptadorDiagnostico:
         self.corroboraciones = tuple(corroboraciones)
         self.inspeccion_breve = inspeccion_breve
 
+    @property
+    def configuracion_modelo(self):
+        return getattr(self.modelo, "configuracion", None)
+
+    def usa_contrato_breve(self, caso, contexto, diagnostico=None):
+        if diagnostico is not None:
+            return bool(diagnostico.traza and diagnostico.traza.prompt == PROMPT_INSPECCION)
+        entrada = _entrada(caso, contexto)
+        return bool(self.inspeccion_breve and entrada is not None and len(entrada.evidencias) == 1
+                    and not entrada.raiz_candidata and contexto.corroboraciones
+                    and all(p.hallazgo.tipo == "inspeccion" for p in contexto.corroboraciones))
+
     def contextualizar(self, caso, evidencia, plazo):
         contexto = self.lecturas.contextualizar(caso, evidencia, plazo)
         entrada = _entrada(caso, contexto)
@@ -195,8 +207,7 @@ class AdaptadorDiagnostico:
         if entrada is None:
             return Diagnostico(ruta="insuficiente", observado=caso.observado, motivo="contexto_fuera_del_caso")
         etapa = "correccion" if correccion else "diagnostico"
-        if (self.inspeccion_breve and len(entrada.evidencias) == 1 and not entrada.raiz_candidata
-                and contexto.corroboraciones and all(p.hallazgo.tipo == "inspeccion" for p in contexto.corroboraciones)):
+        if self.usa_contrato_breve(caso, contexto):
             analisis, traza = self._diagnosticar_inspeccion(caso, contexto, entrada, etapa, correccion, plazo)
         else:
             analisis, traza = self.modelo.inferir(
@@ -263,7 +274,7 @@ class AdaptadorDiagnostico:
         if fallo:
             logger.info("revision_diagnostico correlation_id=%s capa=determinista motivo=%s", caso.correlation_id, fallo)
             return RevisionCandidato(favorable=False, motivo=fallo, capa="determinista")
-        if diagnostico.traza and diagnostico.traza.prompt == PROMPT_INSPECCION:
+        if self.usa_contrato_breve(caso, contexto, diagnostico):
             datos, visibles = presentar(contexto, _cita_elegible, propuesta=analisis)
             if any(c not in visibles for causa in analisis.causas for c in causa.citas):
                 return RevisionCandidato(favorable=False, motivo="cita_omitida_presentacion", capa="determinista")

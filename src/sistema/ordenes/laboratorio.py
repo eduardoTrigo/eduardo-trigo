@@ -11,8 +11,8 @@ from pydantic import Field, model_validator
 from sistema.contexto_diagnostico_lecturas import LecturasDiagnostico
 from sistema.ordenes.acreditacion import AcreditadorOperativo, HechosOperativos, ResultadoAcreditacion, TrabajoAcreditacion
 from sistema.ordenes.catalogo import cargar_catalogo_ordenes
+from sistema.ordenes.configuracion_modelo import CONTROL_HISTORICO, ConfiguracionModeloLocal, cargar_configuracion
 from sistema.ordenes.diagnostico import AdaptadorDiagnostico
-from sistema.ordenes.diagnostico_modelos import PresupuestoInferencia
 from sistema.ordenes.diagnostico_ollama import DiagnosticoOllama
 from sistema.ordenes.estados import Autoridad
 from sistema.ordenes.inbox import TraspasoB1
@@ -89,7 +89,8 @@ class AdaptadorGuion:
 
 def ejecutar_laboratorio(ruta: Path, guion: GuionLaboratorio, config: ConfiguracionPostgres, *, limite: int,
                          fixture_planta: Path | None = None, ollama_experimental: str | None = None,
-                         inspeccion_breve: bool = False, acreditacion_operativa: bool = False) -> None:
+                         inspeccion_breve: bool = False, acreditacion_operativa: bool = False,
+                         modelo_config: ConfiguracionModeloLocal | None = None) -> None:
     if acreditacion_operativa:
         if fixture_planta or ollama_experimental or inspeccion_breve:
             raise ValueError("E2-08A requiere proveedores simulados en el guion")
@@ -104,6 +105,8 @@ def ejecutar_laboratorio(ruta: Path, guion: GuionLaboratorio, config: Configurac
         raise ValueError("La inferencia experimental requiere un fixture HTTP y un guion sin casos")
     if inspeccion_breve and not ollama_experimental:
         raise ValueError("La inspección breve requiere Ollama experimental")
+    if modelo_config is not None and not ollama_experimental:
+        raise ValueError("La configuración de modelo requiere Ollama experimental explícito")
     if acreditacion_operativa:
         if not ruta.resolve().name.startswith("pia3-i61-") or ruta.resolve().is_relative_to(Path("data_runtime").resolve()):
             raise ValueError("E2-08A requiere un SQLite de ensayo pia3-i61-* fuera de data_runtime")
@@ -113,6 +116,7 @@ def ejecutar_laboratorio(ruta: Path, guion: GuionLaboratorio, config: Configurac
             raise ValueError("E2-08A requiere autoridad de sistema separada de los hechos")
     elif guion.autoridad_operativa or guion.saldos or any(c.hechos_operativos is not None for c in guion.casos):
         raise ValueError("La acreditación de hechos requiere el modo explícito de E2-08A")
+    motor = DiagnosticoOllama(ollama_experimental, configuracion=modelo_config or CONTROL_HISTORICO) if ollama_experimental else None
     repo = RepositorioOrdenes(config)
     with repo.transaccion() as db:
         permitido, = db.execute("SELECT NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole FROM pg_roles "
@@ -120,9 +124,9 @@ def ejecutar_laboratorio(ruta: Path, guion: GuionLaboratorio, config: Configurac
     if not permitido:
         raise ValueError("El laboratorio requiere un rol operativo PostgreSQL")
     lecturas = LecturasDiagnostico(config, transporte_fixture(fixture_planta)) if fixture_planta else None
-    if ollama_experimental:
-        adaptador = AdaptadorDiagnostico(lecturas, DiagnosticoOllama(ollama_experimental), inspeccion_breve=inspeccion_breve)
-        limites = LimitesWorkflow(tiempo_activo_ms=180_000, inferencia=PresupuestoInferencia())
+    if motor is not None:
+        adaptador = AdaptadorDiagnostico(lecturas, motor, inspeccion_breve=inspeccion_breve)
+        limites = LimitesWorkflow(tiempo_activo_ms=motor.configuracion.tiempo_activo_ms)
     else:
         adaptador, limites = AdaptadorGuion(guion, lecturas), guion.limites
     acreditador = None
@@ -165,6 +169,7 @@ def cli(argumentos: list[str]) -> None:
     parser.add_argument("--limite", type=int, default=20)
     parser.add_argument("--planta-fixture", type=Path, help="Activa el contexto real con respuestas HTTP locales de ensayo")
     parser.add_argument("--ollama-experimental", metavar="URL", help="Activa E2-06 con Ollama en loopback")
+    parser.add_argument("--modelo-config", metavar="historico|JSON", help="Perfil de diagnóstico y reviewer")
     parser.add_argument("--inspeccion-breve", action="store_true", help="Habilita el perfil de inspección de un solo equipo")
     parser.add_argument("--acreditacion-operativa", action="store_true", help="Ejecuta E2-08A con fuentes simuladas")
     opciones = parser.parse_args(argumentos)
@@ -180,7 +185,8 @@ def cli(argumentos: list[str]) -> None:
             raise ValueError("Se requiere un guion para el laboratorio con dobles")
         ejecutar_laboratorio(opciones.sqlite, guion, ConfiguracionPostgres.desde_entorno(), limite=opciones.limite,
                              fixture_planta=opciones.planta_fixture, ollama_experimental=opciones.ollama_experimental,
-                             inspeccion_breve=opciones.inspeccion_breve, acreditacion_operativa=opciones.acreditacion_operativa)
+                             inspeccion_breve=opciones.inspeccion_breve, acreditacion_operativa=opciones.acreditacion_operativa,
+                             modelo_config=cargar_configuracion(opciones.modelo_config) if opciones.modelo_config else None)
     except ErrorConexionPostgres:
         parser.exit(1, "PostgreSQL de laboratorio no disponible. Se puede reanudar la misma ejecución.\n")
     except (OSError, ValueError, ErrorEmbedding):

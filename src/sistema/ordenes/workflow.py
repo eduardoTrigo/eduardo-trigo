@@ -14,6 +14,8 @@ from sistema.execution_budget import AisladorLecturas, ConsumoEjecucion, Control
 from sistema.ordenes.acreditacion import AcreditacionObsoleta, AcreditadorOperativo, ResultadoAcreditacion, TrabajoAcreditacion
 from sistema.ordenes.catalogo import consolidar_repuestos
 from sistema.ordenes.checkpoint import CheckpointOrdenes, RepositorioCheckpoints
+from sistema.ordenes.configuracion_modelo import CONTROL_HISTORICO, ConfiguracionModeloLocal
+from sistema.ordenes.diagnostico import PROMPT_INSPECCION, PROMPT_REVISOR_BREVE
 from sistema.ordenes.diagnostico_modelos import ErrorInferencia
 from sistema.ordenes.estados import ComandoTransicion, TransicionInvalida
 from sistema.ordenes.inbox import InboxOrdenes
@@ -54,10 +56,57 @@ class WorkflowOrdenes:
         self.inbox = InboxOrdenes(repositorio)
         self.checkpoints = RepositorioCheckpoints(repositorio)
         self.servicio = ServicioOrdenes(repositorio)
-        self.adaptadores, self.limites, self.reloj = adaptadores, limites, reloj
+        self.adaptadores, self.reloj = adaptadores, reloj
+        self.configuracion_modelo = self._configuracion_activa()
+        self.huella_modelo = self._huella_modelo(self.configuracion_modelo)
+        if self.configuracion_modelo is not None and limites.inferencia is None:
+            limites = limites.model_copy(update={
+                "inferencia": self.configuracion_modelo.cuotas,
+                "tiempo_activo_ms": min(limites.tiempo_activo_ms, self.configuracion_modelo.tiempo_activo_ms),
+            })
+        self.limites = limites
+        self._verificar_reserva(limites)
         self.utc = utc or (lambda: datetime.now(timezone.utc))
         self.lecturas = AisladorLecturas()
         self.acreditador = acreditador
+
+    def _configuracion_activa(self):
+        configuracion = getattr(self.adaptadores, "configuracion_modelo", None)
+        return configuracion if isinstance(configuracion, ConfiguracionModeloLocal) else None
+
+    def _huella_modelo(self, configuracion):
+        if configuracion is None:
+            return None
+        return huella({"configuracion": configuracion.huella, "inspeccion_breve": self.adaptadores.inspeccion_breve})
+
+    def _verificar_reserva(self, limites):
+        if self.configuracion_modelo is None:
+            return
+        cuotas = self.configuracion_modelo.cuotas
+        reserva = limites.inferencia
+        if (reserva is None or reserva.entrada_total > cuotas.entrada_total or reserva.salida_total > cuotas.salida_total
+                or limites.tiempo_activo_ms > self.configuracion_modelo.tiempo_activo_ms or any(
+                    reserva.cuota(etapa, breve=breve) != cuotas.cuota(etapa, breve=breve)
+                    for etapa in ("diagnostico", "correccion", "revisor") for breve in (False, True)
+                )):
+            raise ConflictoOrden("La configuración del modelo es incompatible con la reserva del workflow")
+
+    def _restaurar_perfil(self, estado):
+        if estado.huella_modelo == self.huella_modelo:
+            self._verificar_reserva(estado.limites)
+            return estado
+        if estado.huella_modelo is None and self.configuracion_modelo == CONTROL_HISTORICO:
+            trazas = (estado.ultima_inferencia, estado.diagnostico.traza if estado.diagnostico else None,
+                      estado.revision_agente.traza if estado.revision_agente else None,
+                      estado.revision_agente_inicial.traza if estado.revision_agente_inicial else None)
+            breve = any(t and t.prompt in (PROMPT_INSPECCION, PROMPT_REVISOR_BREVE) for t in trazas)
+            identidad_historica = (CONTROL_HISTORICO.etiqueta, CONTROL_HISTORICO.version_runtime, CONTROL_HISTORICO.digest)
+            if breve == self.adaptadores.inspeccion_breve and all(
+                t is None or (t.modelo, t.version, t.artefacto) == identidad_historica for t in trazas
+            ):
+                self._verificar_reserva(estado.limites)
+                return estado.model_copy(update={"huella_modelo": self.huella_modelo})
+        raise ConflictoOrden("La configuración del modelo no coincide con la del checkpoint")
 
     def procesar(self, *, limite: int = 20) -> None:
         observar = self._observar_cola if self.acreditador is not None else None
@@ -77,6 +126,8 @@ class WorkflowOrdenes:
             return self._avanzar(correlation_id) if tomado else None
 
     def _avanzar(self, correlation_id):
+        if self._huella_modelo(self._configuracion_activa()) != self.huella_modelo:
+            raise ConflictoOrden("Cambió la configuración del modelo durante la ejecución")
         previo = self.checkpoints.obtener(correlation_id)
         if previo is None:
             try:
@@ -92,7 +143,8 @@ class WorkflowOrdenes:
                 return inicial
             if caso is None:
                 return None
-            estado = EstadoWorkflow(caso=caso, limites=self.limites, acreditacion_operativa=self.acreditador is not None)
+            estado = EstadoWorkflow(caso=caso, limites=self.limites, acreditacion_operativa=self.acreditador is not None,
+                                    huella_modelo=self.huella_modelo)
             inicial = CheckpointOrdenes(thread_id=correlation_id, correlation_id=correlation_id, revision=0,
                                         version_workflow=VERSION_WORKFLOW, nodo="contexto", estado=documento(estado),
                                         deadline=self.utc() + timedelta(seconds=self.limites.plazo_s))
@@ -107,7 +159,7 @@ class WorkflowOrdenes:
         nodo = previo.nodo
         if nodo == "bloqueado" and previo.estado.get("motivo") == "entrada_invalida" and "caso" not in previo.estado:
             return previo
-        estado = desde_jsonb(EstadoWorkflow, previo.estado)
+        estado = self._restaurar_perfil(desde_jsonb(EstadoWorkflow, previo.estado))
         if estado.acreditacion_operativa != (self.acreditador is not None):
             raise ConflictoOrden("El modo de acreditación del checkpoint no coincide con el de ejecución")
         if nodo in ("espera_evidencia", "sin_orden"):
@@ -120,7 +172,7 @@ class WorkflowOrdenes:
             nuevo = EstadoWorkflow(caso=caso, limites=estado.limites, pasos=estado.pasos, activo_ms=estado.activo_ms,
                                    orden_id=estado.orden_id, tokens_entrada=estado.tokens_entrada,
                                    tokens_salida=estado.tokens_salida, ultima_inferencia=estado.ultima_inferencia,
-                                   acreditacion_operativa=estado.acreditacion_operativa)
+                                   acreditacion_operativa=estado.acreditacion_operativa, huella_modelo=estado.huella_modelo)
             if caso.recibidas > MAX_EVIDENCIAS:
                 return self._cerrar(previo, nuevo, "bloqueado", "limite_de_evidencias")
             return self._guardar(previo, nuevo, "contexto")
@@ -156,7 +208,13 @@ class WorkflowOrdenes:
             return preparado
         inicio = self.reloj()
         try:
+            if tokens is not None:
+                cuota = min(cuota, int((preparado.deadline - self.utc()).total_seconds() * 1000))
+                if cuota <= 0:
+                    raise TimeoutError
             funcion, operacion = self._ejecutar_nodo(preparado, reservado, inicio, cuota)
+            if tokens is not None and (self.utc() >= preparado.deadline or self.reloj() >= inicio + cuota / 1000):
+                raise TimeoutError
         except AcreditacionObsoleta as error:
             return self._cerrar(preparado, reservado, "espera_evidencia", str(error))
         except LiberacionVencida:
@@ -199,15 +257,16 @@ class WorkflowOrdenes:
                                                    "tokens_salida": estado.tokens_salida})
         return funcion(preparado, medido, operacion)
 
-    @staticmethod
-    def _cuota(estado, nodo):
+    def _cuota(self, estado, nodo):
         inferencia = estado.limites.inferencia
-        if inferencia is not None and nodo == "diagnostico":
-            ms = inferencia.correccion_ms if estado.correccion else inferencia.diagnostico_ms
-            return ms, (inferencia.entrada_por_llamada, inferencia.salida_diagnostico)
-        if inferencia is not None and nodo == "revisar":
-            return inferencia.revisor_ms, (inferencia.entrada_por_llamada, inferencia.salida_revisor)
-        return estado.limites.cuota_paso_ms, None
+        if inferencia is None or nodo not in ("diagnostico", "revisar"):
+            return estado.limites.cuota_paso_ms, None
+        etapa = "revisor" if nodo == "revisar" else "correccion" if estado.correccion else "diagnostico"
+        breve = self.configuracion_modelo is not None and self.adaptadores.usa_contrato_breve(
+            estado.caso, estado.contexto, estado.diagnostico if nodo == "revisar" else None,
+        )
+        ms, entrada, salida = inferencia.cuota(etapa, breve=breve)
+        return ms, (entrada, salida)
 
     def _caso(self, correlation_id):
         total, entradas = self.inbox.leer_incidente(correlation_id, limite=MAX_EVIDENCIAS)

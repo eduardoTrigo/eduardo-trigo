@@ -1,0 +1,84 @@
+"""Identidad y política de ejecución del diagnóstico local y su reviewer."""
+
+import json
+from pathlib import Path
+from typing import Annotated, Literal
+
+from pydantic import Field, field_validator, model_validator
+
+from sistema.ordenes.diagnostico_modelos import PresupuestoInferencia
+from sistema.ordenes.modelos import ContratoOrden, Identificador
+from sistema.ordenes.persistencia import huella
+from sistema.part_ollama import DIGEST, MODELO, VERSION, _objeto_sin_duplicados
+from sistema.plant_tool_models import Sha256
+
+
+class ConfiguracionModeloLocal(ContratoOrden):
+    esquema: Literal["modelo-local.v1"] = "modelo-local.v1"
+    proveedor: Literal["ollama"] = "ollama"
+    modelo: Annotated[str, Field(pattern=r"^(?:[a-z][a-z0-9_.-]*/)?[a-z][a-z0-9_.-]*$", max_length=100)]
+    etiqueta: Annotated[str, Field(pattern=r"^[a-z][a-z0-9_.:/-]{2,127}$")]
+    digest: Sha256
+    revision: Identificador
+    formato: Literal["gguf"] = "gguf"
+    cuantizacion: Annotated[str, Field(pattern=r"^[A-Z][A-Z0-9_]{1,31}$")]
+    runtime: Literal["ollama"] = "ollama"
+    version_runtime: Annotated[str, Field(pattern=r"^\d{1,3}\.\d{1,3}\.\d{1,3}$")]
+    capacidades: tuple[Literal["completion", "thinking"], ...] = ("completion", "thinking")
+    runner: Literal["llamacpp"] = "llamacpp"
+    ventana: Annotated[int, Field(ge=512, le=8192)] = 8192
+    cuotas: PresupuestoInferencia = PresupuestoInferencia()
+    tiempo_activo_ms: Annotated[int, Field(ge=1, le=180_000)] = 180_000
+    razonamiento: bool = False
+    temperatura: Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)] = 0.0
+    hilos: Annotated[int, Field(ge=1, le=4)] = 1
+    dispositivo: Literal["cpu"] = "cpu"
+    gpu: Annotated[int, Field(ge=0, le=0)] = 0
+    proyector: Sha256 | None = None
+
+    @field_validator("capacidades")
+    @classmethod
+    def capacidades_compatibles(cls, valor):
+        if "completion" not in valor or len(valor) != len(set(valor)):
+            raise ValueError("El contrato requiere capacidad de chat sin capacidades duplicadas")
+        return tuple(sorted(valor))
+
+    @model_validator(mode="after")
+    def opciones_compatibles(self):
+        modelo, _, tag = self.etiqueta.rpartition(":")
+        if (modelo != self.modelo or not tag or not tag[0].isalnum() or "/" in tag
+                or tag in {"cloud", "local"} or tag.endswith(("-cloud", "-local"))):
+            raise ValueError("Se requiere una etiqueta explícita de un modelo local")
+        for etapa in ("diagnostico", "correccion", "revisor"):
+            _, entrada, salida = self.cuotas.cuota(etapa)
+            if entrada + salida > self.ventana:
+                raise ValueError("La entrada y salida exceden la ventana del modelo")
+        if self.razonamiento or self.cuotas.entrada_total > 27_200 or self.cuotas.salida_total > 864:
+            raise ValueError("La configuración excede las guardas de inferencia del laboratorio")
+        return self
+
+    @property
+    def huella(self) -> str:
+        return huella(self.model_dump(mode="json"))
+
+    @property
+    def referencia_ollama(self) -> str:
+        return f"sha256-{self.digest}"
+
+
+CONTROL_HISTORICO = ConfiguracionModeloLocal(
+    modelo="qwen3.5", etiqueta=MODELO, revision="e1-qwen3.5-2b-q8_0", digest=DIGEST,
+    version_runtime=VERSION, cuantizacion="Q8_0",
+    proyector="5ddf560e34046fd958b2576324f2a9b57d70f297afe6526958d60a23f3bfc20b",
+)
+
+
+def cargar_configuracion(selector: str = "historico") -> ConfiguracionModeloLocal:
+    if selector == "historico":
+        return CONTROL_HISTORICO
+    with Path(selector).open("rb") as archivo:
+        datos = archivo.read(16_385)
+    if len(datos) > 16_384:
+        raise ValueError("Configuración de modelo demasiado grande")
+    json.loads(datos, object_pairs_hook=_objeto_sin_duplicados)
+    return ConfiguracionModeloLocal.model_validate_json(datos)
