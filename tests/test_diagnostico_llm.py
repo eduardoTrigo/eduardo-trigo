@@ -15,11 +15,14 @@ from sistema.context_builder import construir_contexto
 from sistema.context_builder_models import Alcance, DatosDiagnostico, Lectura, RelacionDiagnostico, SolicitudContextoDiagnostico
 from sistema.contexto_diagnostico import CORPUS_DIAGNOSTICO, seleccionar_evidencia
 from sistema.ordenes.catalogo import cargar_catalogo_ordenes
+from sistema.ordenes.configuracion_modelo import CONTROL_HISTORICO, ConfiguracionModeloLocal
 from sistema.ordenes.diagnostico import AdaptadorDiagnostico, validar_diagnostico
-from sistema.ordenes.diagnostico_modelos import AnalisisMantenimiento, ErrorInferencia, PresupuestoInferencia, ReferenciaEvidencia
+from sistema.ordenes.diagnostico_modelos import (
+    AnalisisMantenimiento, ErrorInferencia, PresupuestoInferencia, ReferenciaEvidencia, TrazaInferencia,
+)
 from sistema.ordenes.diagnostico_ollama import DiagnosticoOllama
 from sistema.ordenes.modelos import MaterialNecesario, PropuestaOrden
-from sistema.ordenes.persistencia import RepositorioOrdenes, desde_jsonb
+from sistema.ordenes.persistencia import ConflictoOrden, RepositorioOrdenes, desde_jsonb, documento
 from sistema.ordenes.workflow import WorkflowOrdenes, id_orden
 from sistema.ordenes.workflow_modelos import (
     CasoOrdenes, ContextoCaso, CorroboracionDiagnostico, Diagnostico, EstadoWorkflow, Hallazgo, LimitesWorkflow,
@@ -54,14 +57,25 @@ def test_causa_sin_evidencia_se_rechaza():
 CORTE = datetime(2025, 8, 10, 15, tzinfo=timezone.utc)
 
 
-def mock_ollama(salidas, peticiones, *, version=VERSION, digest=DIGEST):
+def mock_ollama(salidas, peticiones, *, version=VERSION, digest=DIGEST, configuracion=CONTROL_HISTORICO,
+                info=None, interceptar=None):
     async def responder(peticion):
+        if interceptar is not None and (respuesta := await interceptar(peticion)) is not None:
+            return respuesta
         if peticion.url.path == "/api/version":
             return httpx.Response(200, json={"version": version})
         if peticion.url.path == "/api/tags":
-            return httpx.Response(200, json={"models": [{"name": MODELO, "digest": digest}]})
+            return httpx.Response(200, json={"models": [{"name": configuracion.etiqueta, "digest": digest}]})
+        if peticion.url.path == "/api/show":
+            assert json.loads(peticion.content) == {"model": configuracion.referencia_ollama, "runner": "llamacpp"}
+            return httpx.Response(200, json={
+                "details": {"format": "gguf", "quantization_level": configuracion.cuantizacion, "runner": "llamacpp"},
+                "capabilities": ["completion", "thinking"],
+                "model_info": {"general.architecture": "ensayo", "ensayo.context_length": 8192}, **(info or {}),
+            })
         assert peticion.url.path == "/api/chat"
         peticiones.append(json.loads(peticion.content))
+        assert peticiones[-1]["model"] == configuracion.referencia_ollama
         valor = salidas.pop(0)
         if callable(valor):
             return await valor()
@@ -70,11 +84,45 @@ def mock_ollama(salidas, peticiones, *, version=VERSION, digest=DIGEST):
         if isinstance(valor, str):
             valor = {"message": {"role": "assistant", "content": valor}}
         return httpx.Response(200, json={
-            "model": MODELO, "done": True, "done_reason": "stop",
+            "model": configuracion.referencia_ollama, "done": True, "done_reason": "stop",
             "prompt_eval_count": 500, "eval_count": 60, **valor,
         })
 
-    return DiagnosticoOllama("http://127.0.0.1:11434", transporte=httpx.MockTransport(responder))
+    return DiagnosticoOllama("http://127.0.0.1:11434", configuracion=configuracion, transporte=httpx.MockTransport(responder))
+
+
+@pytest.mark.parametrize("motivo", ("ok", "salida_invalida", "inferencia_timeout", "modelo_incompatible"))
+def test_traza_con_namespace_conserva_etiqueta_y_digest(motivo):
+    cfg = ConfiguracionModeloLocal.model_validate(CONTROL_HISTORICO.model_dump() | {
+        "modelo": "acme/qwen3.5", "etiqueta": "acme/qwen3.5:2b", "digest": "a" * 64,
+    })
+    peticiones = []
+    respuesta = {
+        "ok": json.dumps(salida()), "salida_invalida": "{",
+        "inferencia_timeout": httpx.ReadTimeout("timeout del doble"), "modelo_incompatible": None,
+    }[motivo]
+    digesto = "b" * 64 if motivo == "modelo_incompatible" else cfg.digest
+    motor = mock_ollama([respuesta], peticiones, configuracion=cfg, digest=digesto)
+    args = ("INC", "diagnostico", "prueba.v1", "Reglas", "{}", AnalisisMantenimiento, monotonic() + 2)
+    if motivo == "ok":
+        resultado, traza = motor.inferir(*args)
+        assert resultado == AnalisisMantenimiento.model_validate(salida())
+    else:
+        with pytest.raises(ErrorInferencia, match=motivo) as error:
+            motor.inferir(*args)
+        traza = error.value.traza
+
+    assert traza.modelo == "acme/qwen3.5:2b"
+    assert traza.artefacto == cfg.digest and traza.huella_configuracion == cfg.huella
+    assert traza.resultado == motivo
+    assert TrazaInferencia.model_validate_json(traza.model_dump_json()) == traza
+    if motivo == "modelo_incompatible":
+        assert not peticiones and traza.modelo_verificado is None
+        assert traza.estado_verificacion == "sin_verificar"
+    else:
+        assert [p["model"] for p in peticiones] == [cfg.referencia_ollama]
+        assert traza.modelo_verificado == cfg.referencia_ollama
+        assert traza.estado_verificacion == "manifiesto_http"
 
 
 @pytest.mark.parametrize(("respuesta", "codigo"), [
@@ -100,6 +148,81 @@ def test_preflight_incompatible_no_abre_chat(config):
     with pytest.raises(ErrorInferencia, match="modelo_incompatible"):
         motor.inferir("INC", "diagnostico", "prueba.v1", "Reglas", "{}", AnalisisMantenimiento, monotonic() + 2)
     assert not peticiones
+
+
+@pytest.mark.parametrize("info", [
+    {"capabilities": ["completion"]},
+    {"details": {"format": "gguf", "quantization_level": "Q4_0", "runner": "llamacpp"}},
+    {"details": {"format": "mlx", "quantization_level": "Q8_0", "runner": "llamacpp"}},
+    {"details": {"format": "gguf", "quantization_level": "Q8_0", "runner": "ggml"}},
+    {"model_info": {"general.architecture": "ensayo", "ensayo.context_length": 2048}},
+    {"remote_host": "https://servicio.invalid"},
+])
+def test_metadatos_incompatibles_rechazados_antes_del_chat(info):
+    peticiones = []
+    motor = mock_ollama([], peticiones, info=info)
+    with pytest.raises(ErrorInferencia, match="modelo_incompatible") as error:
+        motor.inferir("INC", "diagnostico", "prueba.v1", "Reglas", "{}", AnalisisMantenimiento, monotonic() + 2)
+    assert error.value.traza.estado_verificacion == "sin_verificar"
+    assert not peticiones
+
+
+@pytest.mark.parametrize("url", ["http://10.0.0.1", "http://localhost", "http://a@127.0.0.1", "http://127.0.0.1/?"])
+def test_diagnostico_rechaza_endpoints_ambiguos_o_remotos(url):
+    with pytest.raises(ValueError, match="loopback"):
+        DiagnosticoOllama(url)
+
+
+@pytest.mark.parametrize(("modo", "esperado"), [
+    ("redireccion", "redireccion_inferencia_rechazada"), ("timeout", "inferencia_timeout"),
+    ("falta_manifiesto", "modelo_incompatible"),
+])
+def test_preflight_acota_tiempo_y_rechaza_redireccion_o_manifiesto_ausente(modo, esperado):
+    vistas = []
+
+    async def interceptar(peticion):
+        vistas.append(peticion.url.path)
+        if modo == "redireccion":
+            return httpx.Response(307, headers={"location": "https://servicio.invalid/chat"})
+        if modo == "timeout":
+            await asyncio.sleep(2)
+        if peticion.url.path == "/api/show":
+            return httpx.Response(404)
+
+    motor = mock_ollama([], [], interceptar=interceptar)
+    plazo_s = 0.1 if modo == "timeout" else 2
+    with pytest.raises(ErrorInferencia, match=esperado):
+        motor.inferir("INC", "diagnostico", "prueba.v1", "Reglas", "{}", AnalisisMantenimiento, monotonic() + plazo_s)
+    assert vistas == (["/api/version", "/api/tags", "/api/show"] if modo == "falta_manifiesto" else ["/api/version"])
+
+
+def test_alias_cambia_despues_del_preflight_pero_el_chat_solicita_el_digest():
+    digest_actual = DIGEST
+
+    async def interceptar(peticion):
+        nonlocal digest_actual
+        if peticion.url.path == "/api/tags":
+            anterior, digest_actual = digest_actual, "9" * 64
+            return httpx.Response(200, json={"models": [{"name": MODELO, "digest": anterior}]})
+
+    motor = mock_ollama([{"prompt_eval_count": True, "eval_count": None,
+                          "message": {"role": "assistant", "content": json.dumps(salida())}}], [], interceptar=interceptar)
+    _, traza = motor.inferir("INC", "diagnostico", "prueba.v1", "Reglas", "{}", AnalisisMantenimiento, monotonic() + 2)
+    assert traza.modelo_verificado == CONTROL_HISTORICO.referencia_ollama
+    assert traza.entrada_real is None and traza.salida_real is None
+    with pytest.raises(ErrorInferencia, match="modelo_incompatible"):
+        motor.inferir("INC", "diagnostico", "prueba.v1", "Reglas", "{}", AnalisisMantenimiento, monotonic() + 2)
+
+
+def test_modelo_sin_razonamiento_admite_chat_sin_la_opcion_think():
+    cfg = ConfiguracionModeloLocal.model_validate(CONTROL_HISTORICO.model_dump() | {
+        "capacidades": ("completion",), "digest": "a" * 64,
+    })
+    peticiones = []
+    motor = mock_ollama([json.dumps(salida())], peticiones, configuracion=cfg, digest=cfg.digest,
+                        info={"capabilities": ["completion"]})
+    motor.inferir("INC", "diagnostico", "prueba.v1", "Reglas", "{}", AnalisisMantenimiento, monotonic() + 2)
+    assert cfg.razonamiento is False and "think" not in peticiones[0]
 
 
 def test_timeout_y_respuesta_tardia():
@@ -465,6 +588,84 @@ def postgres55():
     config = ConfiguracionPostgres.desde_entorno()
     assert config.host in {"127.0.0.1", "::1"} and config.base.startswith("pia3_i55_")
     return RepositorioOrdenes(config)
+
+
+@pytest.mark.parametrize(("revision_valida", "breve"), [(True, False), (False, False), (True, True)])
+def test_evaluador_y_workflow_comparten_payload_reserva_y_validacion(postgres55, revision_valida, breve, monkeypatch):
+    from pathlib import Path
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+    from scripts.evaluar_llm_diagnostico import evaluar_caso
+
+    cfg = ConfiguracionModeloLocal.model_validate(CONTROL_HISTORICO.model_dump() | {
+        "modelo": "acme/qwen3.5", "etiqueta": "acme/qwen3.5:2b", "digest": "2" * 64,
+        "cuantizacion": "Q4_K_M", "proyector": None,
+        "cuotas": PresupuestoInferencia(diagnostico_ms=5000, revisor_ms=5000, salida_diagnostico=240, salida_revisor=80),
+    })
+    incidente = f"I63-{uuid4().hex}"
+    inicial = captura(f"EV-{incidente}", 0, correlation=incidente)
+    enriquecida = captura(inicial.evento.id, 1, correlation=incidente, variable="caudal")
+    caso = _caso(inicial, enriquecida)
+    diagnostico = (json.dumps({"causa": "Desgaste", "usar_extracto": True, "motivo": "Inspeccionar"}) if breve
+                   else _propuesta(caso, ref=caso.referencias[-1]).model_dump_json())
+    juicio = json.dumps({"veredicto": "favorable" if revision_valida else "inválido", "motivo": "Ensayo"})
+    enviados, evaluados, reservas = [], [], []
+
+    async def observar_reserva(peticion):
+        if peticion.url.path == "/api/chat":
+            previo = flujo.checkpoints.obtener(incidente)
+            assert previo.intentos == 1
+            estado = desde_jsonb(EstadoWorkflow, previo.estado)
+            reservas.append((estado.tokens_entrada, estado.tokens_salida))
+
+    base = ContextoEnsayo((_documento("B-101"),))
+    runtime = AdaptadorDiagnostico(base, mock_ollama([diagnostico, juicio], enviados, configuracion=cfg,
+                                                   digest=cfg.digest, interceptar=observar_reserva), inspeccion_breve=breve)
+    flujo = WorkflowOrdenes(postgres55, runtime)
+    flujo.inbox.recibir(inicial)
+    flujo.inbox.recibir(enriquecida)
+    assert flujo.avanzar(incidente).nodo == "contexto"
+    cursor = flujo.avanzar(incidente)
+    contexto = desde_jsonb(EstadoWorkflow, cursor.estado).contexto
+    assert flujo.avanzar(incidente).nodo == "revisar"
+
+    cambiado = ConfiguracionModeloLocal.model_validate(cfg.model_dump() | {"digest": "3" * 64})
+    otro = AdaptadorDiagnostico(base, mock_ollama([], [], configuracion=cambiado, digest=cambiado.digest),
+                                inspeccion_breve=breve)
+    with pytest.raises(ConflictoOrden, match="checkpoint"):
+        WorkflowOrdenes(postgres55, otro).avanzar(incidente)
+    flujo = WorkflowOrdenes(postgres55, runtime)
+    guardado = flujo.checkpoints.obtener(incidente)
+    assert guardado.nodo == "revisar"
+    restaurado = desde_jsonb(EstadoWorkflow, guardado.estado)
+    assert restaurado.diagnostico.traza.modelo == cfg.etiqueta
+    assert restaurado.diagnostico.traza.modelo_verificado == cfg.referencia_ollama
+
+    cursor = flujo.avanzar(incidente)
+    persistido = flujo.checkpoints.obtener(incidente)
+    assert persistido == cursor
+    estado = desde_jsonb(EstadoWorkflow, persistido.estado)
+    copia = ConfiguracionModeloLocal.model_validate_json(cfg.model_dump_json())
+    evaluador = AdaptadorDiagnostico(None, mock_ollama([diagnostico, juicio], evaluados, configuracion=copia,
+                                                     digest=copia.digest), inspeccion_breve=breve)
+    informe = evaluar_caso(evaluador, {
+        "caso": documento(caso), "contexto": documento(contexto),
+        "referencia": {"id": incidente, "grupo": "desarrollo", "esperada": "inspeccion" if breve else "candidato",
+                       "causa_referencia": "Ensayo"},
+    })
+    assert enviados == evaluados and len(enviados) == 2
+    assert reservas == ([(6800, 112), (7300, 124)] if breve else [(6800, 240), (7300, 140)])
+    assert (estado.tokens_entrada, estado.tokens_salida) == (informe["tokens_entrada"], informe["tokens_salida"])
+    assert cursor.nodo == informe["nodo_final"] == ("acreditar" if revision_valida else "espera_evidencia")
+    for traza_durable, traza_banco in zip((estado.diagnostico.traza, estado.ultima_inferencia), informe["trazas"], strict=True):
+        assert traza_durable.modelo == cfg.etiqueta and traza_durable.artefacto == cfg.digest
+        assert traza_durable.modelo_verificado == cfg.referencia_ollama and traza_durable.huella_configuracion == cfg.huella
+        estable = traza_durable.model_dump(mode="json")
+        assert estable.keys() == traza_banco.keys()
+        assert all(estable[k] == traza_banco[k] for k in estable if k not in {"duracion_ms", "limite_ms"})
+    if revision_valida:
+        assert flujo.avanzar(incidente).estado["motivo"] == "hechos_operativos_ausentes"
+    assert postgres55.obtener(id_orden(incidente)) is None
 
 
 @pytest.mark.parametrize("modo", ["favorable", "corregida", "repetida", "corte", "sin_tokens"])

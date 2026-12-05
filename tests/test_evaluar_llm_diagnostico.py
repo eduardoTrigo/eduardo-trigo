@@ -8,10 +8,11 @@ import pytest
 from sistema.contexto_diagnostico import seleccionar_evidencia
 from sistema.ordenes.catalogo import cargar_catalogo_ordenes
 from sistema.ordenes.checkpoint import CheckpointOrdenes
+from sistema.ordenes.configuracion_modelo import CONTROL_HISTORICO, ConfiguracionModeloLocal
 from sistema.ordenes.diagnostico import AdaptadorDiagnostico
 from sistema.ordenes.diagnostico_modelos import AnalisisMantenimiento, ErrorInferencia, PresupuestoInferencia, TrazaInferencia
 from sistema.ordenes.modelos import MaterialNecesario, PropuestaOrden
-from sistema.ordenes.persistencia import RepositorioOrdenes, desde_jsonb, documento
+from sistema.ordenes.persistencia import ConflictoOrden, RepositorioOrdenes, desde_jsonb, documento
 from sistema.ordenes.workflow import VERSION_WORKFLOW, WorkflowOrdenes
 from sistema.ordenes.workflow_modelos import (
     CasoOrdenes, ContextoCaso, CorroboracionDiagnostico, Diagnostico, EstadoWorkflow, Hallazgo, LimitesWorkflow,
@@ -19,7 +20,7 @@ from sistema.ordenes.workflow_modelos import (
 )
 
 from test_contexto_diagnostico import captura
-from test_diagnostico_llm import ContextoEnsayo, _caso, _documento, _propuesta
+from test_diagnostico_llm import ContextoEnsayo, _caso, _documento, _propuesta, mock_ollama
 
 
 HUELLA_C6300BB = "7598929ef03c1aff141f6b69d43312391915235f4e0bc5219e4822c4a4761105"
@@ -60,6 +61,47 @@ def ensayo():
     contexto = AdaptadorDiagnostico(ContextoEnsayo((_documento("B-101"),)), None).contextualizar(caso, (evento,), 0)
     adaptador = Mock(spec=AdaptadorDiagnostico, catalogo=cargar_catalogo_ordenes())
     return adaptador, captura_evaluacion(caso, contexto), diagnostico(_propuesta(caso))
+
+
+def test_workflow_rechaza_configuracion_que_supera_la_reserva_antes_de_http():
+    adaptador = AdaptadorDiagnostico(None, mock_ollama([], []))
+    with pytest.raises(ConflictoOrden, match="reserva del workflow"):
+        WorkflowOrdenes(Mock(spec=RepositorioOrdenes), adaptador,
+                        limites=LimitesWorkflow(inferencia=PresupuestoInferencia(salida_diagnostico=240)))
+
+
+@pytest.mark.parametrize("historico", [True, False])
+def test_checkpoint_sin_huella_solo_se_reanuda_con_perfil_historico(historico):
+    instante = datetime(2026, 12, 5, tzinfo=timezone.utc)
+    entrada = captura("EV-1", variable="caudal")
+    caso = _caso(entrada)
+    base = ContextoEnsayo((_documento("B-101"),))
+    configuracion = CONTROL_HISTORICO if historico else ConfiguracionModeloLocal.model_validate(
+        CONTROL_HISTORICO.model_dump() | {"digest": "6" * 64},
+    )
+    peticiones = []
+    motor = mock_ollama([_propuesta(caso).model_dump_json()], peticiones, configuracion=configuracion,
+                        digest=configuracion.digest)
+    adaptador = AdaptadorDiagnostico(base, motor)
+    contexto = adaptador.contextualizar(caso, (entrada,), 0)
+    estado = EstadoWorkflow(caso=caso, contexto=contexto, limites=LimitesWorkflow(inferencia=PresupuestoInferencia()))
+    guardado = CheckpointOrdenes(thread_id=caso.correlation_id, correlation_id=caso.correlation_id, revision=5,
+                                version_workflow=VERSION_WORKFLOW, nodo="diagnostico", estado=documento(estado),
+                                deadline=instante + timedelta(seconds=4))
+    flujo = WorkflowOrdenes(Mock(spec=RepositorioOrdenes), adaptador, utc=lambda: instante)
+    flujo.checkpoints = Mock()
+    flujo.checkpoints.obtener.return_value = desde_jsonb(CheckpointOrdenes, documento(guardado))
+    if not historico:
+        with pytest.raises(ConflictoOrden, match="checkpoint"):
+            flujo._avanzar(caso.correlation_id)
+        assert not peticiones
+        flujo.checkpoints.guardar.assert_not_called()
+        return
+    final = flujo._avanzar(caso.correlation_id)
+    reservado = flujo.checkpoints.guardar.call_args_list[0].args[0]
+    assert len(peticiones) == 1 and reservado.estado["huella_modelo"] == flujo.huella_modelo
+    assert reservado.estado["tokens_salida"] == 320
+    assert final.estado["ultima_inferencia"]["limite_ms"] <= 4000
 
 
 def test_cambiar_el_motivo_interno_no_genera_otra_revision(evaluador, ensayo):
