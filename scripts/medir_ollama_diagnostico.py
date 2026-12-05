@@ -10,13 +10,16 @@ import httpx
 from pydantic import BaseModel, ConfigDict
 
 from sistema.execution_budget import CorteEjecucion
+from sistema.ordenes.configuracion_modelo import cargar_configuracion
 from sistema.ordenes.diagnostico import AdaptadorDiagnostico, _ANALIZAR, _REVISAR, _cita_elegible, validar_diagnostico
 from sistema.ordenes.diagnostico_modelos import AnalisisMantenimiento, HipotesisBreve, JuicioBreve, JuicioSemantico
-from sistema.ordenes.diagnostico_ollama import VENTANA, DiagnosticoOllama
-from sistema.ordenes.diagnostico_prompt import DIAGNOSTICAR, DIAGNOSTICAR_BREVE, REVISAR, REVISAR_BREVE, presentar
+from sistema.ordenes.diagnostico_ollama import DiagnosticoOllama
+from sistema.ordenes.diagnostico_prompt import (
+    DIAGNOSTICAR, DIAGNOSTICAR_BREVE, REVISAR, REVISAR_BREVE, presentar, presentar_general,
+)
 from sistema.ordenes.modelos import PropuestaOrden
 from sistema.ordenes.workflow_modelos import CasoOrdenes, ContextoCaso, clasificar_diagnostico, Diagnostico
-from sistema.part_ollama import MODELO, _json, verificar_modelo
+from sistema.part_ollama import _json
 
 
 class SalidaMinima(BaseModel):
@@ -44,7 +47,7 @@ def preparar(ruta, compacto, breve=False):
     )[0] != "revisar":
         raise ValueError("El candidato de control debe pasar la verificación determinista")
     minimo = json.dumps({"observado": caso.observado, "nota": "Aviso sin mediciones"})
-    datos_d, _ = presentar(contexto, _cita_elegible) if compacto else (adaptador._datos(contexto, correccion=None), ())
+    datos_d = presentar(contexto, _cita_elegible)[0] if compacto else presentar_general(contexto, _cita_elegible)
     datos_e, _ = presentar(contexto, _cita_elegible, propuesta=candidato) if compacto else (
         adaptador._datos(contexto, propuesta=candidato.model_dump(mode="json")), ()
     )
@@ -59,20 +62,32 @@ def preparar(ruta, compacto, breve=False):
     ), caso, contexto, adaptador
 
 
-async def medir(url, opciones, etapas, caso, contexto, adaptador, seleccion):
-    async with httpx.AsyncClient(base_url=url, timeout=8, trust_env=False, follow_redirects=False) as cliente:
-        await verificar_modelo(cliente)
-        base = {"model": MODELO, "runner": "llamacpp", "stream": False, "think": False,
+async def medir(motor, etapas, caso, contexto, adaptador, seleccion):
+    cfg = motor.configuracion
+    opciones = {"temperature": cfg.temperatura, "num_ctx": cfg.ventana, "num_thread": cfg.hilos, "num_gpu": cfg.gpu}
+    async with httpx.AsyncClient(base_url=motor.url, timeout=8, trust_env=False, follow_redirects=False) as cliente:
+        async with asyncio.timeout(8):
+            verificado = await motor._verificar(cliente)
+        base = {"model": cfg.referencia_ollama, "runner": cfg.runner, "stream": False,
                 "truncate": False, "shift": False, "keep_alive": "10m"}
+        if "thinking" in verificado["capacidades"]:
+            base["think"] = cfg.razonamiento
         inicio = monotonic()
-        async with asyncio.timeout(120):
-            await _json(cliente, "POST", "/api/chat", timeout=120, json=base | {
+        async with asyncio.timeout(60):
+            carga = await _json(cliente, "POST", "/api/chat", timeout=60, json=base | {
                 "messages": [], "options": opciones,
             })
-        yield {"etapa": "carga", "segundos": round(monotonic() - inicio, 3)}
+        if carga.get("model") != cfg.referencia_ollama or carga.get("remote_model") or carga.get("remote_host"):
+            raise CorteEjecucion("modelo_incompatible")
+        yield {"etapa": "carga", "segundos": round(monotonic() - inicio, 3), "manifiesto": cfg.digest,
+               "huella_configuracion": cfg.huella}
         for etapa, instrucciones, datos, contrato, salida, plazo in etapas:
             if etapa not in seleccion:
                 continue
+            tarea = "revisor" if etapa == "E" else "diagnostico"
+            ms_config, _, salida_config = cfg.cuotas.cuota(tarea, breve=contrato in (JuicioBreve, HipotesisBreve))
+            plazo = min(plazo, ms_config / 1000)
+            salida = min(salida, salida_config)
             fila = {"etapa": etapa, "estado": "ok", "limite_s": plazo}
             solicitud = base | {"messages": [{"role": "system", "content": instrucciones},
                                              {"role": "user", "content": datos}],
@@ -85,6 +100,8 @@ async def medir(url, opciones, etapas, caso, contexto, adaptador, seleccion):
                     respuesta = await _json(cliente, "POST", "/api/chat", timeout=plazo, json=solicitud)
                 if limite.expired() or monotonic() >= inicio + plazo:
                     raise TimeoutError
+                if respuesta.get("model") != cfg.referencia_ollama or respuesta.get("remote_model") or respuesta.get("remote_host"):
+                    raise CorteEjecucion("modelo_incompatible")
                 for nombre in ("load_duration", "prompt_eval_count", "prompt_eval_duration", "eval_count",
                                "eval_duration", "total_duration", "done_reason"):
                     fila[nombre] = respuesta.get(nombre)
@@ -116,11 +133,13 @@ async def medir(url, opciones, etapas, caso, contexto, adaptador, seleccion):
 
 
 async def ejecutar(args):
-    url = DiagnosticoOllama(args.url).url
+    cfg = cargar_configuracion(args.modelo_config)
+    if args.hilos is not None:
+        cfg = cfg.model_copy(update={"hilos": args.hilos})
+    motor = DiagnosticoOllama(args.url, configuracion=cfg)
     etapas, caso, contexto, adaptador = preparar(args.contextos, args.compacto or args.breve, args.breve)
-    opciones = {"temperature": 0, "num_ctx": VENTANA, "num_thread": args.hilos, "num_gpu": 0}
     with args.salida.open("x", encoding="utf-8") as archivo:
-        async for fila in medir(url, opciones, etapas, caso, contexto, adaptador, args.etapas):
+        async for fila in medir(motor, etapas, caso, contexto, adaptador, args.etapas):
             linea = json.dumps(fila, ensure_ascii=False)
             print(linea, flush=True)
             archivo.write(linea + "\n")
@@ -133,7 +152,8 @@ def main():
     parser.add_argument("--contextos", type=Path, required=True)
     parser.add_argument("--salida", type=Path, required=True)
     parser.add_argument("--etapas", default="ABCDE", choices=("ABCDE", "AB", "CDE", "DE", "D", "E"))
-    parser.add_argument("--hilos", type=int, choices=(1, 2), default=1)
+    parser.add_argument("--modelo-config", default="historico")
+    parser.add_argument("--hilos", type=int, choices=(1, 2))
     parser.add_argument("--compacto", action="store_true")
     parser.add_argument("--breve", action="store_true")
     asyncio.run(ejecutar(parser.parse_args()))

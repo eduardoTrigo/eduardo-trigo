@@ -26,6 +26,8 @@ El entorno de CI usa Python 3.12 y pip 26.3. [Las constraints operativas](../req
 
 La CI rechaza versiones retiradas del índice, aunque todavía carezcan de un aviso en PyPI. PyAV pasa del 18.1.0 retirado por un defecto de memoria al 18.1.1. PyAV procesa el audio entregado a faster-whisper. Se conserva faster-whisper 1.2.1 y su configuración. [Versión retirada](https://pypi.org/project/av/18.1.0/) · [Versión corregida](https://pypi.org/project/av/18.1.1/)
 
+En el PR #66, `pip-audit` identificó 30 avisos en `filelock==4.2.12`, un pin anterior al PR, instalado por la cadena `faster-whisper==1.2.1` → `huggingface-hub==2.4.0` → `filelock`. PyPI indica `4.3.0` como corrección para los 30 avisos, incluidos CVE-2026-144352, CVE-2026-144336 y CVE-2026-144404. El wheel de `4.3.0` publicado por `tox-dev/filelock` requiere Python 3.11 o posterior y no fue retirado del índice. `huggingface-hub==2.4.0` admite `filelock>=3.10.0`. Se cambió únicamente ese pin operativo. La aceptación semántica del diagnóstico y reviewer de E2-06B sigue pendiente. [Corrida del PR](https://github.com/eduardoTrigo/eduardo-trigo/actions/runs/47577231260/job/145853253097) · [Versión correctiva](https://pypi.org/project/filelock/4.3.0/) · [Evidencia E2-06B](VALIDACION_LLM_LOCAL.md#consolidación-semántica-en-desarrollo)
+
 En el Issue #43, la auditoría de la imagen identificó seis avisos distintos en pip 25.0.1 heredado de la base. El Dockerfile fija pip 26.3 antes de instalar el proyecto. El inventario de la imagen se audita por separado de las herramientas de CI. [Evaluación de Entrega 1](EVALUACION_FINAL_ENTREGA1.md#imagen-y-entorno)
 
 ### Ejecución local

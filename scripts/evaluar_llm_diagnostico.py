@@ -121,6 +121,8 @@ def evaluar_caso(adaptador, fuente):
                 break
             revision = llamar(nodo, "revisor", adaptador.revisar, RevisionCandidato, diagnostico)
             fila.update(reviewer_acepta=revision.favorable, capa_revisor=revision.capa, motivo_revisor=revision.motivo)
+            if revision.veredicto is not None:
+                fila["veredicto_revisor"] = revision.veredicto
             if revision.favorable:
                 nodo, motivo = clasificar_diagnostico(caso.observado, contexto, diagnostico) if diagnostico.ruta == "f10" else (
                     "acreditar", None,

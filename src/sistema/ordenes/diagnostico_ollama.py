@@ -24,6 +24,7 @@ from sistema.part_ollama import _conteo, _json, _objeto_sin_duplicados
 logger = logging.getLogger(__name__)
 _LOOPBACK = re.compile(r"http://(?:127\.0\.0\.1|\[::1\])(?::[1-9][0-9]{0,4})?/?")
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+_METRICAS_NS = ("total_duration", "load_duration", "prompt_eval_duration", "eval_duration")
 
 
 @dataclass(frozen=True)
@@ -172,9 +173,11 @@ class DiagnosticoOllama:
                                 huella_configuracion=cfg.huella, runtime=cfg.runtime, cuantizacion=cfg.cuantizacion,
                                 limite_ms=max(0, ceil((plazo - inicio) * 1000)), limite_entrada=entrada, limite_salida=salida)
         verificado = None
+        huella_solicitud = None
+        inicio_validacion = None
 
         async def consultar():
-            nonlocal verificado
+            nonlocal verificado, huella_solicitud
             restante = plazo - monotonic()
             if restante <= 0:
                 raise TimeoutError
@@ -183,12 +186,14 @@ class DiagnosticoOllama:
                 if monotonic() >= plazo:
                     raise TimeoutError
                 opciones_razonamiento = {"think": cfg.razonamiento} if "thinking" in verificado["capacidades"] else {}
-                respuesta = await _json(cliente, "POST", "/api/chat", json={
+                solicitud = {
                     "model": cfg.referencia_ollama, "runner": cfg.runner, "messages": mensajes, "format": esquema,
                     "stream": False, "truncate": False, "shift": False, **opciones_razonamiento,
                     "options": {"temperature": cfg.temperatura, "num_ctx": cfg.ventana, "num_predict": salida,
                                 "num_thread": cfg.hilos, "num_gpu": cfg.gpu},
-                })
+                }
+                huella_solicitud = huella(solicitud)
+                respuesta = await _json(cliente, "POST", "/api/chat", json=solicitud)
             if limite.expired():
                 raise TimeoutError
             return respuesta
@@ -198,9 +203,13 @@ class DiagnosticoOllama:
             if estimados > entrada:
                 raise CorteEjecucion("tokens_contexto_agotados")
             respuesta = asyncio.run(consultar())
+            inicio_validacion = monotonic()
             traza = traza.model_copy(update={
                 "entrada_real": _conteo(respuesta.get("prompt_eval_count")),
                 "salida_real": _conteo(respuesta.get("eval_count")),
+                "metricas_ollama_ns": {campo: valor for campo in _METRICAS_NS if (
+                    type(valor := respuesta.get(campo)) is int and 0 <= valor < 2**63
+                )},
             })
             if monotonic() >= plazo:
                 raise TimeoutError
@@ -219,8 +228,11 @@ class DiagnosticoOllama:
             motivo = self._motivo_http(error)
         except CorteEjecucion as error:
             motivo = error.motivo
+        fin = monotonic()
         traza = traza.model_copy(update={
-            "duracion_ms": ceil(max(0, monotonic() - inicio) * 1000), "resultado": motivo,
+            "duracion_ms": ceil(max(0, fin - inicio) * 1000), "resultado": motivo,
+            "huella_solicitud": huella_solicitud,
+            "validacion_ms": ceil(max(0, fin - inicio_validacion) * 1000) if inicio_validacion is not None else None,
             "estado_verificacion": "manifiesto_http" if verificado else "sin_verificar",
             "modelo_verificado": verificado["modelo"] if verificado else None,
         })
