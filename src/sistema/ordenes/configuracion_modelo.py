@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field, field_validator, model_validator
 
-from sistema.ordenes.diagnostico_modelos import PresupuestoInferencia
+from sistema.ordenes.diagnostico_modelos import EtiquetaModeloLocal, NombreModeloLocal, PresupuestoInferencia
 from sistema.ordenes.modelos import ContratoOrden, Identificador
 from sistema.ordenes.persistencia import huella
 from sistema.part_ollama import DIGEST, MODELO, VERSION, _objeto_sin_duplicados
@@ -16,8 +16,8 @@ from sistema.plant_tool_models import Sha256
 class ConfiguracionModeloLocal(ContratoOrden):
     esquema: Literal["modelo-local.v1"] = "modelo-local.v1"
     proveedor: Literal["ollama"] = "ollama"
-    modelo: Annotated[str, Field(pattern=r"^(?:[a-z][a-z0-9_.-]*/)?[a-z][a-z0-9_.-]*$", max_length=100)]
-    etiqueta: Annotated[str, Field(pattern=r"^[a-z][a-z0-9_.:/-]{2,127}$")]
+    modelo: NombreModeloLocal
+    etiqueta: EtiquetaModeloLocal
     digest: Sha256
     revision: Identificador
     formato: Literal["gguf"] = "gguf"
@@ -45,9 +45,8 @@ class ConfiguracionModeloLocal(ContratoOrden):
 
     @model_validator(mode="after")
     def opciones_compatibles(self):
-        modelo, _, tag = self.etiqueta.rpartition(":")
-        if (modelo != self.modelo or not tag or not tag[0].isalnum() or "/" in tag
-                or tag in {"cloud", "local"} or tag.endswith(("-cloud", "-local"))):
+        modelo, _, tag = self.etiqueta.partition(":")
+        if modelo != self.modelo or not tag:
             raise ValueError("Se requiere una etiqueta explícita de un modelo local")
         for etapa in ("diagnostico", "correccion", "revisor"):
             _, entrada, salida = self.cuotas.cuota(etapa)

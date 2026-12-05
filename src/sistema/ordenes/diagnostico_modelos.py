@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal
 
-from pydantic import Field, model_validator
+from pydantic import AfterValidator, Field, model_validator
 
 from sistema.execution_budget import CorteEjecucion
 from sistema.ordenes.modelos import ContratoOrden, Identificador, PropuestaOrden, Revision
@@ -13,6 +13,25 @@ Motivo = Annotated[str, Field(pattern=r"\S", max_length=512)]
 RutaDiagnostico = Literal["candidato", "f09", "f10", "inspeccion", "insuficiente"]
 Cita = Annotated[str, Field(min_length=1, max_length=160)]
 EtapaInferencia = Literal["diagnostico", "correccion", "revisor"]
+
+_PATRON_NOMBRE_MODELO = r"(?:[a-z][a-z0-9_.-]*/)?[a-z][a-z0-9_.-]*"
+_MAX_NOMBRE_MODELO = 100
+NombreModeloLocal = Annotated[str, Field(pattern=rf"^{_PATRON_NOMBRE_MODELO}$", max_length=_MAX_NOMBRE_MODELO)]
+
+
+def _validar_etiqueta_local(etiqueta: str) -> str:
+    nombre, _, tag = etiqueta.partition(":")
+    if tag and (len(nombre) > _MAX_NOMBRE_MODELO or tag in {"cloud", "local"} or tag.endswith(("-cloud", "-local"))):
+        raise ValueError("Se requiere una etiqueta de un modelo local")
+    return etiqueta
+
+
+# Las trazas previas también admitían nombres simples sin tag. La configuración exige el tag explícito.
+EtiquetaModeloLocal = Annotated[
+    str,
+    Field(pattern=rf"^(?:{_PATRON_NOMBRE_MODELO}:[a-z0-9][a-z0-9_.-]*|[A-Za-z0-9][A-Za-z0-9_.-]*)$", max_length=128),
+    AfterValidator(_validar_etiqueta_local),
+]
 
 
 class ReferenciaEvidencia(ContratoOrden):
@@ -65,7 +84,7 @@ class JuicioBreve(JuicioSemantico):
 
 class TrazaInferencia(ContratoOrden):
     etapa: EtapaInferencia
-    modelo: Identificador
+    modelo: EtiquetaModeloLocal
     version: Identificador
     artefacto: Sha256
     prompt: Identificador

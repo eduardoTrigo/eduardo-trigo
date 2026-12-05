@@ -17,7 +17,9 @@ from sistema.contexto_diagnostico import CORPUS_DIAGNOSTICO, seleccionar_evidenc
 from sistema.ordenes.catalogo import cargar_catalogo_ordenes
 from sistema.ordenes.configuracion_modelo import CONTROL_HISTORICO, ConfiguracionModeloLocal
 from sistema.ordenes.diagnostico import AdaptadorDiagnostico, validar_diagnostico
-from sistema.ordenes.diagnostico_modelos import AnalisisMantenimiento, ErrorInferencia, PresupuestoInferencia, ReferenciaEvidencia
+from sistema.ordenes.diagnostico_modelos import (
+    AnalisisMantenimiento, ErrorInferencia, PresupuestoInferencia, ReferenciaEvidencia, TrazaInferencia,
+)
 from sistema.ordenes.diagnostico_ollama import DiagnosticoOllama
 from sistema.ordenes.modelos import MaterialNecesario, PropuestaOrden
 from sistema.ordenes.persistencia import ConflictoOrden, RepositorioOrdenes, desde_jsonb, documento
@@ -87,6 +89,40 @@ def mock_ollama(salidas, peticiones, *, version=VERSION, digest=DIGEST, configur
         })
 
     return DiagnosticoOllama("http://127.0.0.1:11434", configuracion=configuracion, transporte=httpx.MockTransport(responder))
+
+
+@pytest.mark.parametrize("motivo", ("ok", "salida_invalida", "inferencia_timeout", "modelo_incompatible"))
+def test_traza_con_namespace_conserva_etiqueta_y_digest(motivo):
+    cfg = ConfiguracionModeloLocal.model_validate(CONTROL_HISTORICO.model_dump() | {
+        "modelo": "acme/qwen3.5", "etiqueta": "acme/qwen3.5:2b", "digest": "a" * 64,
+    })
+    peticiones = []
+    respuesta = {
+        "ok": json.dumps(salida()), "salida_invalida": "{",
+        "inferencia_timeout": httpx.ReadTimeout("timeout del doble"), "modelo_incompatible": None,
+    }[motivo]
+    digesto = "b" * 64 if motivo == "modelo_incompatible" else cfg.digest
+    motor = mock_ollama([respuesta], peticiones, configuracion=cfg, digest=digesto)
+    args = ("INC", "diagnostico", "prueba.v1", "Reglas", "{}", AnalisisMantenimiento, monotonic() + 2)
+    if motivo == "ok":
+        resultado, traza = motor.inferir(*args)
+        assert resultado == AnalisisMantenimiento.model_validate(salida())
+    else:
+        with pytest.raises(ErrorInferencia, match=motivo) as error:
+            motor.inferir(*args)
+        traza = error.value.traza
+
+    assert traza.modelo == "acme/qwen3.5:2b"
+    assert traza.artefacto == cfg.digest and traza.huella_configuracion == cfg.huella
+    assert traza.resultado == motivo
+    assert TrazaInferencia.model_validate_json(traza.model_dump_json()) == traza
+    if motivo == "modelo_incompatible":
+        assert not peticiones and traza.modelo_verificado is None
+        assert traza.estado_verificacion == "sin_verificar"
+    else:
+        assert [p["model"] for p in peticiones] == [cfg.referencia_ollama]
+        assert traza.modelo_verificado == cfg.referencia_ollama
+        assert traza.estado_verificacion == "manifiesto_http"
 
 
 @pytest.mark.parametrize(("respuesta", "codigo"), [
@@ -562,7 +598,8 @@ def test_evaluador_y_workflow_comparten_payload_reserva_y_validacion(postgres55,
     from scripts.evaluar_llm_diagnostico import evaluar_caso
 
     cfg = ConfiguracionModeloLocal.model_validate(CONTROL_HISTORICO.model_dump() | {
-        "modelo": "ensayo", "etiqueta": "ensayo:q4", "digest": "2" * 64, "cuantizacion": "Q4_K_M", "proyector": None,
+        "modelo": "acme/qwen3.5", "etiqueta": "acme/qwen3.5:2b", "digest": "2" * 64,
+        "cuantizacion": "Q4_K_M", "proyector": None,
         "cuotas": PresupuestoInferencia(diagnostico_ms=5000, revisor_ms=5000, salida_diagnostico=240, salida_revisor=80),
     })
     incidente = f"I63-{uuid4().hex}"
@@ -597,10 +634,17 @@ def test_evaluador_y_workflow_comparten_payload_reserva_y_validacion(postgres55,
                                 inspeccion_breve=breve)
     with pytest.raises(ConflictoOrden, match="checkpoint"):
         WorkflowOrdenes(postgres55, otro).avanzar(incidente)
-    assert flujo.checkpoints.obtener(incidente).nodo == "revisar"
+    flujo = WorkflowOrdenes(postgres55, runtime)
+    guardado = flujo.checkpoints.obtener(incidente)
+    assert guardado.nodo == "revisar"
+    restaurado = desde_jsonb(EstadoWorkflow, guardado.estado)
+    assert restaurado.diagnostico.traza.modelo == cfg.etiqueta
+    assert restaurado.diagnostico.traza.modelo_verificado == cfg.referencia_ollama
 
     cursor = flujo.avanzar(incidente)
-    estado = desde_jsonb(EstadoWorkflow, cursor.estado)
+    persistido = flujo.checkpoints.obtener(incidente)
+    assert persistido == cursor
+    estado = desde_jsonb(EstadoWorkflow, persistido.estado)
     copia = ConfiguracionModeloLocal.model_validate_json(cfg.model_dump_json())
     evaluador = AdaptadorDiagnostico(None, mock_ollama([diagnostico, juicio], evaluados, configuracion=copia,
                                                      digest=copia.digest), inspeccion_breve=breve)
@@ -614,6 +658,8 @@ def test_evaluador_y_workflow_comparten_payload_reserva_y_validacion(postgres55,
     assert (estado.tokens_entrada, estado.tokens_salida) == (informe["tokens_entrada"], informe["tokens_salida"])
     assert cursor.nodo == informe["nodo_final"] == ("acreditar" if revision_valida else "espera_evidencia")
     for traza_durable, traza_banco in zip((estado.diagnostico.traza, estado.ultima_inferencia), informe["trazas"], strict=True):
+        assert traza_durable.modelo == cfg.etiqueta and traza_durable.artefacto == cfg.digest
+        assert traza_durable.modelo_verificado == cfg.referencia_ollama and traza_durable.huella_configuracion == cfg.huella
         estable = traza_durable.model_dump(mode="json")
         assert estable.keys() == traza_banco.keys()
         assert all(estable[k] == traza_banco[k] for k in estable if k not in {"duracion_ms", "limite_ms"})
