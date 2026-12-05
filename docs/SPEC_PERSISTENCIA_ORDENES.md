@@ -74,6 +74,8 @@ El checkpoint propio con Psycopg usa `thread_id = correlation_id`, versión de w
 
 ## Aplicación de la migración
 
+E2-08A reutiliza el esquema `004`. Para el modo operativo de laboratorio, el ingreso de evidencia y los efectos del workflow comparten un bloqueo transaccional por incidente. El borrador y el comando verifican dentro de su transacción el recuento de revisiones del snapshot antes de escribir. Los comandos confirmados se recuperan por su huella original. Para una decisión nueva, la apertura de stock se coteja con el instante de vigencia del intento, además de verificar los compromisos en PostgreSQL. Antes del commit del comando, el servicio vuelve a comprobar el plazo, los hechos y la vigencia de la liberación con los bloqueos adquiridos. Si alguna fuente de la liberación venció, incluido el saldo reservado, la transacción revierte la decisión, las reservas, el comando y el outbox, y el workflow queda en espera de evidencia. Las aperturas de un guion se aplican en una sola transacción, ordenadas por almacén y código. [Workflow E2-08A](SPEC_WORKFLOW_ORDENES.md#base-durable-y-acreditación-e2-08a)
+
 En un volumen nuevo Compose monta `004-ordenes.sql`. En una base existente, verificar primero la base, el respaldo y los roles de la instalación autorizada. Desde Bash, en la raíz del repositorio, el siguiente comando envía el archivo al servicio PostgreSQL que ya está en ejecución. Funciona aunque el contenedor se haya creado antes del montaje 004.
 
 ```bash
@@ -91,6 +93,10 @@ Antes de iniciar el código que lee `evaluacion_aprobacion` sobre una instalaci�
 El repositorio usa parámetros SQL y una conexión por transacción con plazo de conexión configurable y `statement_timeout` de 5 s. La traza de comando confirmado incluye `correlation_id` y excluye credenciales y payload. E2-04 debe acotar la concurrencia de sus invocaciones y evitar secretos o binarios en el estado del checkpoint. [Cliente PostgreSQL](../src/sistema/postgres.py) · [Controles DevSecOps](DEVSECOPS.md)
 
 ## Ensayos de laboratorio
+
+Para E2-08A usar un contenedor PostgreSQL 16 exclusivo con etiqueta `pia3.issue=61`, red `none`, volumen nuevo y `001` a `004` aplicadas. Usar el puente existente con `python tests/test_ordenes/puente_laboratorio.py --issue 61 <contenedor> <archivo-puerto>`. Configurar loopback, el puerto obtenido, rol operativo `i61_app` y credenciales de ensayo. Con `POSTGRES_DB=pia3_i61_<corrida>`, preparar en ese motor bases frescas con sufijos `_replay`, `_seguridad`, `_vigencia`, `_concurrencia` y `_entrada`. Activar `PIA3_ISSUE61_INTEGRATION=1` y ejecutar `python -m pytest -o pythonpath=tests tests/test_ordenes/test_acreditacion.py tests/test_b1_publication.py -k "acreditacion or e208a"`. Las bases de regresión E2-03 y E2-04 conservan sus nombres y guardas de prueba dentro del contenedor del #61.
+
+El preflight del #61 comprobó PostgreSQL 16.16, pgvector 0.8.7 y la coincidencia de versión y huella de `ordenes.esquema` con `ordenes.huella_esquema()` tras aplicar `004`. El laboratorio usó 1 CPU y 1 GiB. La imagen activa de planta `fc93356a4367` contiene código distinto al HEAD. La `.venv` de ensayo registra PyAV 18.1.0 frente al pin 18.1.1. Los montajes de PostgreSQL de planta siguen en `001`–`003` y queda pendiente verificar `004` en su volumen. El ensayo del #61 usó un volumen nuevo y dejó los recursos habituales de planta intactos.
 
 Una vez autorizado el laboratorio, usar Bash desde el repositorio con `POSTGRES_PASSWORD` y `PIA3_POSTGRES_APP_PASSWORD` ya exportadas con credenciales de prueba diferentes. El ejemplo usa la imagen local fijada por Compose, un nombre exclusivo, red interna y volumen independiente. Si Docker agota sus subredes automáticas, revisar las subredes existentes y elegir una libre con `docker network create --subnet`.
 

@@ -60,14 +60,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("contenedor")
     parser.add_argument("archivo_puerto", type=Path)
+    parser.add_argument("--issue", choices=("49", "61"), default="49")
     args = parser.parse_args()
     datos = check_output(
         ["docker", "inspect", "--format", "{{.Id}} {{json .Config.Labels}}", "--", args.contenedor],
         text=True,
     )
     contenedor, etiquetas = datos.strip().split(" ", 1)
-    if (json.loads(etiquetas) or {}).get("pia3.issue") != "49":
-        parser.error("El puente requiere un contenedor etiquetado pia3.issue=49")
+    if (json.loads(etiquetas) or {}).get("pia3.issue") != args.issue:
+        parser.error(f"El puente requiere un contenedor etiquetado pia3.issue={args.issue}")
     with Servidor(("127.0.0.1", 0), Conexion) as server:
         server.contenedor = contenedor
         args.archivo_puerto.write_text(str(server.server_address[1]), encoding="ascii")

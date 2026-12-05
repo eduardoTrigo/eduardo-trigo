@@ -9,12 +9,16 @@ import httpx
 from pydantic import Field, model_validator
 
 from sistema.contexto_diagnostico_lecturas import LecturasDiagnostico
+from sistema.ordenes.acreditacion import AcreditadorOperativo, HechosOperativos, ResultadoAcreditacion, TrabajoAcreditacion
+from sistema.ordenes.catalogo import cargar_catalogo_ordenes
 from sistema.ordenes.diagnostico import AdaptadorDiagnostico
 from sistema.ordenes.diagnostico_modelos import PresupuestoInferencia
 from sistema.ordenes.diagnostico_ollama import DiagnosticoOllama
+from sistema.ordenes.estados import Autoridad
 from sistema.ordenes.inbox import TraspasoB1
 from sistema.ordenes.modelos import ContratoOrden, Identificador
 from sistema.ordenes.persistencia import RepositorioOrdenes
+from sistema.ordenes.recursos import InventarioOrdenes, SaldoApertura
 from sistema.ordenes.workflow import WorkflowOrdenes
 from sistema.ordenes.workflow_modelos import ContextoCaso, Diagnostico, LimitesWorkflow, Preparacion, RevisionCandidato
 from sistema.postgres import ConfiguracionPostgres, ErrorConexionPostgres
@@ -29,16 +33,21 @@ class CasoGuion(ContratoOrden):
     diagnostico_corregido: Diagnostico | None = None
     revision_corregida: RevisionCandidato | None = None
     preparacion: Preparacion | None = None
+    hechos_operativos: HechosOperativos | None = None
 
 
 class GuionLaboratorio(ContratoOrden):
     casos: Annotated[tuple[CasoGuion, ...], Field(max_length=20)]
     limites: LimitesWorkflow = LimitesWorkflow()
+    autoridad_operativa: Autoridad | None = None
+    saldos: Annotated[tuple[SaldoApertura, ...], Field(max_length=100)] = ()
 
     @model_validator(mode="after")
     def sin_duplicados(self):
         if len({c.evento_id for c in self.casos}) != len(self.casos):
             raise ValueError("Identificadores duplicados en el guion")
+        if len({(a.codigo, a.almacen) for a in self.saldos}) != len(self.saldos):
+            raise ValueError("Saldos de apertura duplicados en el guion")
         return self
 
 
@@ -72,11 +81,21 @@ class AdaptadorGuion:
             return None
         return datos.model_copy(update={"evaluacion": datos.evaluacion.model_copy(update={"identidad": identidad})})
 
+    def consultar_hechos(self, trabajo: TrabajoAcreditacion, plazo: float) -> ResultadoAcreditacion:
+        fixture = self.casos.get(trabajo.identidad.evento_ids[0])
+        return ResultadoAcreditacion(trabajo_id=trabajo.id, revision_intento=trabajo.revision_intento,
+                                     hechos=fixture.hechos_operativos if fixture else None)
+
 
 def ejecutar_laboratorio(ruta: Path, guion: GuionLaboratorio, config: ConfiguracionPostgres, *, limite: int,
                          fixture_planta: Path | None = None, ollama_experimental: str | None = None,
-                         inspeccion_breve: bool = False) -> None:
-    prefijo = "pia3_i55_" if ollama_experimental else "pia3_i53_" if fixture_planta else "pia3_i51_"
+                         inspeccion_breve: bool = False, acreditacion_operativa: bool = False) -> None:
+    if acreditacion_operativa:
+        if fixture_planta or ollama_experimental or inspeccion_breve:
+            raise ValueError("E2-08A requiere proveedores simulados en el guion")
+        prefijo = "pia3_i61_"
+    else:
+        prefijo = "pia3_i55_" if ollama_experimental else "pia3_i53_" if fixture_planta else "pia3_i51_"
     if config.host not in ("127.0.0.1", "::1") or not config.base.startswith(prefijo):
         raise ValueError(f"El laboratorio requiere PostgreSQL en loopback y una base {prefijo}")
     if not ruta.is_file() or not 1 <= limite <= 100:
@@ -85,6 +104,15 @@ def ejecutar_laboratorio(ruta: Path, guion: GuionLaboratorio, config: Configurac
         raise ValueError("La inferencia experimental requiere un fixture HTTP y un guion sin casos")
     if inspeccion_breve and not ollama_experimental:
         raise ValueError("La inspección breve requiere Ollama experimental")
+    if acreditacion_operativa:
+        if not ruta.resolve().name.startswith("pia3-i61-") or ruta.resolve().is_relative_to(Path("data_runtime").resolve()):
+            raise ValueError("E2-08A requiere un SQLite de ensayo pia3-i61-* fuera de data_runtime")
+        if guion.autoridad_operativa is None or guion.autoridad_operativa.rol != "sistema" or any(
+            caso.preparacion is not None for caso in guion.casos
+        ):
+            raise ValueError("E2-08A requiere autoridad de sistema separada de los hechos")
+    elif guion.autoridad_operativa or guion.saldos or any(c.hechos_operativos is not None for c in guion.casos):
+        raise ValueError("La acreditación de hechos requiere el modo explícito de E2-08A")
     repo = RepositorioOrdenes(config)
     with repo.transaccion() as db:
         permitido, = db.execute("SELECT NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole FROM pg_roles "
@@ -97,7 +125,12 @@ def ejecutar_laboratorio(ruta: Path, guion: GuionLaboratorio, config: Configurac
         limites = LimitesWorkflow(tiempo_activo_ms=180_000, inferencia=PresupuestoInferencia())
     else:
         adaptador, limites = AdaptadorGuion(guion, lecturas), guion.limites
-    flujo = WorkflowOrdenes(repo, adaptador, limites=limites)
+    acreditador = None
+    if acreditacion_operativa:
+        acreditador = AcreditadorOperativo(adaptador.consultar_hechos, guion.autoridad_operativa, cargar_catalogo_ordenes())
+        if guion.saldos:
+            InventarioOrdenes(repo).registrar_aperturas(guion.saldos)
+    flujo = WorkflowOrdenes(repo, adaptador, limites=limites, acreditador=acreditador)
     relay = TraspasoB1(ruta, flujo.inbox.recibir)
     for _ in range(limite):
         if not relay.transferir_siguiente():
@@ -133,6 +166,7 @@ def cli(argumentos: list[str]) -> None:
     parser.add_argument("--planta-fixture", type=Path, help="Activa el contexto real con respuestas HTTP locales de ensayo")
     parser.add_argument("--ollama-experimental", metavar="URL", help="Activa E2-06 con Ollama en loopback")
     parser.add_argument("--inspeccion-breve", action="store_true", help="Habilita el perfil de inspección de un solo equipo")
+    parser.add_argument("--acreditacion-operativa", action="store_true", help="Ejecuta E2-08A con fuentes simuladas")
     opciones = parser.parse_args(argumentos)
     try:
         guion = GuionLaboratorio(casos=())
@@ -146,7 +180,7 @@ def cli(argumentos: list[str]) -> None:
             raise ValueError("Se requiere un guion para el laboratorio con dobles")
         ejecutar_laboratorio(opciones.sqlite, guion, ConfiguracionPostgres.desde_entorno(), limite=opciones.limite,
                              fixture_planta=opciones.planta_fixture, ollama_experimental=opciones.ollama_experimental,
-                             inspeccion_breve=opciones.inspeccion_breve)
+                             inspeccion_breve=opciones.inspeccion_breve, acreditacion_operativa=opciones.acreditacion_operativa)
     except ErrorConexionPostgres:
         parser.exit(1, "PostgreSQL de laboratorio no disponible. Se puede reanudar la misma ejecución.\n")
     except (OSError, ValueError, ErrorEmbedding):

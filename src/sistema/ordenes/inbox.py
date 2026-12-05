@@ -38,7 +38,8 @@ class InboxOrdenes:
     def __init__(self, repositorio: RepositorioOrdenes):
         self.repositorio = repositorio
 
-    def incidentes_listos(self, version_workflow: str, *, limite: int) -> tuple[str, ...]:
+    def incidentes_listos(self, version_workflow: str, *, limite: int,
+                          observar: Callable[[int, float | None], None] | None = None) -> tuple[str, ...]:
         """Incluye commits de inbox sin checkpoint y esperas con evidencia nueva."""
         with self.repositorio.transaccion() as db:
             filas = db.execute("""
@@ -46,14 +47,19 @@ class InboxOrdenes:
                     SELECT e.correlation_id, min(i.recibido_en) AS primera, count(*) AS recibidas
                     FROM ordenes.evento e JOIN ordenes.inbox i ON i.evento_id = e.id GROUP BY e.correlation_id
                 )
-                SELECT e.correlation_id FROM entradas e LEFT JOIN ordenes.checkpoint c ON c.thread_id = e.correlation_id
+                SELECT e.correlation_id, count(*) OVER (),
+                    GREATEST(0, EXTRACT(EPOCH FROM clock_timestamp() - min(e.primera) OVER ()))::float8
+                FROM entradas e LEFT JOIN ordenes.checkpoint c ON c.thread_id = e.correlation_id
                 WHERE c.thread_id IS NULL OR (c.documento->>'version_workflow' = %s AND (
                     c.documento->>'espera' IS NULL AND c.documento->>'nodo' NOT IN ('aprobada', 'sin_orden', 'bloqueado')
                     OR c.documento->>'nodo' IN ('espera_evidencia', 'sin_orden')
                        AND e.recibidas > (c.documento #>> '{estado,caso,recibidas}')::bigint
                 )) ORDER BY e.primera, e.correlation_id LIMIT %s
             """, (version_workflow, limite)).fetchall()
-        return tuple(correlation_id for (correlation_id,) in filas)
+        if observar is not None:
+            cantidad, edad = filas[0][1:] if filas else (0, None)
+            observar(cantidad, edad)
+        return tuple(correlation_id for correlation_id, _, _ in filas)
 
     def leer_incidente(self, correlation_id: str, *, limite: int,
                        referencias: tuple[tuple[str, int], ...] = ()) -> tuple[int, tuple[CapturaEscalado, ...]]:
@@ -72,6 +78,15 @@ class InboxOrdenes:
                             correlation_id=correlation_id) for evento, revision, evidencia, _ in filas
         )
 
+    def fijar_revision(self, db, correlation_id: str) -> int:
+        """Mantener estable la evidencia hasta el commit de la transacción del llamador."""
+        bloquear(db, f"evidencia:{correlation_id}")
+        recibidas, = db.execute("""
+            SELECT count(*) FROM ordenes.evento e JOIN ordenes.inbox i ON i.evento_id = e.id
+            WHERE e.correlation_id = %s
+        """, (correlation_id,)).fetchone()
+        return recibidas
+
     def recibir(self, captura: CapturaEscalado) -> str:
         captura = CapturaEscalado.model_validate(captura)
         evento = documento(captura.evento)
@@ -82,6 +97,7 @@ class InboxOrdenes:
                 SELECT correlation_id, payload FROM ordenes.evento WHERE id = %s
             """, (evento_id,)).fetchone()
             correlation = captura.correlation_id or (previo[0] if previo else correlacion_de(evento_id))
+            bloquear(db, f"evidencia:{correlation}")
             if previo is None:
                 if captura.revision:
                     raise ConflictoOrden("La evidencia necesita el escalado inicial")
