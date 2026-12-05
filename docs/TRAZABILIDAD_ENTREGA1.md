@@ -1,5 +1,7 @@
 # Trazabilidad de Entrega 1 · PIA-3
 
+Esta matriz conserva la evidencia de Entrega 1. EA-001 orienta la selección de modelos para las etapas siguientes. Los resultados históricos se interpretan con la revisión y configuración registradas para cada corrida. [Aclaración](ACLARACIONES_ACADEMICAS.md) · [Auditoría E2](AUDITORIA_ENTREGA2.md)
+
 Los IDs provienen del [plan](PLAN.md#matriz-de-trazabilidad). Las referencias **E** corresponden al Enunciado y **A** al Anexo de Entrega 1, sección 03. Los PDF del curso se consultan en su ubicación oficial. La [evaluación final](EVALUACION_FINAL_ENTREGA1.md) identifica la versión ejecutada y registra por separado la evidencia histórica y la corrida de cierre.
 
 | ID | Requisito y fuente | Implementación | Pruebas existentes | Evidencia y estado | Límite o acción pendiente |

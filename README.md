@@ -71,7 +71,7 @@ El perfil estándar usa Whisper `small` preparado localmente, procesamiento dete
 
 ## Arquitectura
 
-El agente y PostgreSQL se ejecutan en la planta. El STT y las decisiones de seguridad son locales. [Arquitectura](docs/ARQUITECTURA.md) · [Plan de entrega](docs/PLAN.md)
+El agente y PostgreSQL se ejecutan en planta. STT, seguridad y los modelos que se seleccionen para Entrega 2 se ejecutan localmente bajo 4 CPU, 8 GB y sin GPU. El workflow de órdenes, el diagnóstico y el reviewer tienen recorridos de laboratorio. La acreditación operativa, la visión local, la Central y el cierre siguen en el plan. [Arquitectura actual y propuesta](docs/ARQUITECTURA.md) · [Plan E2](docs/PLAN_ENTREGA2.md) · [EA-001](docs/ACLARACIONES_ACADEMICAS.md)
 
 ## Ejecución con Docker
 
@@ -320,10 +320,10 @@ flowchart LR
 
 ## Runtime del parte
 
-El reconocimiento de recorridas usa vocabulario técnico general en faster-whisper. Small multilingüe en CPU e INT8 es el candidato operativo de Entrega 1. En el ensayo de `fuga-sin-enlace`, entregó alerta y aviso S1 en 8,106 s. La autorización académica del modelo sigue pendiente. [Resultados de STT y configuración evaluada](docs/VALIDACION_STT_SEGURIDAD.md)
+El reconocimiento de recorridas usa vocabulario técnico general en faster-whisper. Small multilingüe en CPU e INT8 es el candidato operativo de Entrega 1. En el ensayo histórico de `fuga-sin-enlace`, entregó alerta y aviso S1 en 8,106 s. [Resultados de STT](docs/VALIDACION_STT_SEGURIDAD.md) · [Protocolo de evaluación local](docs/PROTOCOLO_MODELOS_LOCALES.md)
 
 `WorkerPartes` ejecuta una cadena determinista de LangChain desde la nota transcrita y en los turnos del operador. SQLite conserva el presupuesto por nota y registra el borrador y su publicación en la misma transacción. El plazo activo provisional es de 10 s y excluye la espera humana y los ciclos de audio y STT. [Contrato, cortes y verificación](docs/SPEC_AGENT_RUNTIME.md)
 
-El Issue #37 integra un proveedor opcional de propuestas con Qwen3.5:2b en Ollama. Compose mantiene desactivados el perfil `llm-experimental` y la bandera `PIA3_LLM_EXPERIMENTAL`. En la prueba CPU, el adaptador agotó su plazo de 4 s y el agente guardó el parte fundamentado mediante el respaldo determinista. La autorización académica del modelo sigue pendiente. [Configuración, presupuesto y evidencia](docs/VALIDACION_LLM_LOCAL.md)
+El Issue #37 integra un proveedor opcional de propuestas con Qwen3.5:2b en Ollama. Compose mantiene desactivados el perfil `llm-experimental` y la bandera `PIA3_LLM_EXPERIMENTAL`. En la prueba CPU, el adaptador agotó su plazo de 4 s y el agente guardó el parte fundamentado mediante el respaldo determinista. La selección operativa requiere medir las salidas efectivas del modelo bajo cuota. [Configuración, presupuesto y evidencia](docs/VALIDACION_LLM_LOCAL.md)
 
 El parte conserva las filas claras de una nota mixta y pide aclaración por las lecturas dudosas. Las observaciones cualitativas pueden confirmarse desde tablet. Las fotos se descargan en el worker de partes, se asocian cuando el texto identifica una fila y se conservan por hash en SQLite. La memoria en PostgreSQL incluye las referencias y asociaciones. [Parte por voz](docs/SPEC_PARTE_VOZ.md) · [Evaluación del Issue #31](docs/EVALUACION_PARTE_ISSUE31.md)

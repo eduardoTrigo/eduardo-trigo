@@ -2,22 +2,20 @@
 
 ## Antes de editar
 
-1. Leer [docs/PLAN.md](docs/PLAN.md) y el Issue asignado. Consultar la [arquitectura](docs/ARQUITECTURA.md), las [decisiones](docs/DECISIONES_TECNICAS.md) y las fuentes oficiales pertinentes.
-2. Inspeccionar `git status`, la rama activa y los archivos relacionados. Trabajar solamente en la rama del Issue. Si la rama difiere o hay cambios locales que puedan cruzarse con la tarea, informar lo observado antes de editar y preservar el trabajo existente.
-3. Confirmar el alcance con el contenido del Issue y el Anexo de la entrega. Verificar cómo se ejecuta realmente la funcionalidad y qué contratos usa.
+1. Mantener un solo Issue activo y trabajar en su rama. Verificar `git status`, base y archivos afectados. Si hay una discrepancia o cambios locales relacionados, informar antes de editar y preservar lo existente.
+2. Leer el [plan vigente](docs/PLAN_ENTREGA2.md), el Issue, las especificaciones y los consumidores reales. Reconstruir el recorrido desde el entrypoint hasta la persistencia y los efectos antes de alterar un contrato.
+3. Usar el Enunciado, el Anexo y las [aclaraciones docentes](docs/ACLARACIONES_ACADEMICAS.md) para el alcance. El contrato oficial fija mensajes y tópicos. La rúbrica define medición y eliminatorias. Las demos ilustran alternativas. Registrar ambigüedades, evidencia y decisiones propias.
 
 ## Al implementar
 
-- Respetar los tópicos, payloads y modelos del paquete oficial `planta_contrato`. Usar el Enunciado y el Anexo para los requisitos y consultar la rúbrica para entender su medición.
-- Queda prohibido usar `/api/verdad` dentro del runtime del agente. Reservar el endpoint para evaluación y desarrollo controlados. El corrector oficial restringe el acceso y el agente debe funcionar sin depender de ese endpoint.
-- Reutilizar los módulos existentes. Hacer cambios pequeños, reversibles y acotados a los archivos del Issue.
-- Justificar y obtener autorización humana antes de instalar dependencias.
-- Aplicar TDD cuando corresponda a un comportamiento nuevo o a una regresión reproducible. Ejecutar las pruebas pertinentes al alcance y respetar las restricciones del Issue. Para cambios exclusivamente documentales, validar las referencias, la coherencia y el diff.
-- Tratar los datos persistentes como datos del usuario. Acordar el entorno y los permisos antes de ejecutar el corrector si puede interferir con la planta o sus volúmenes.
+- Aplicar Spec-Driven Development. Acordar los contratos, autoridad, invariantes y aceptación verificable y reflejarlos en la especificación vigente. Reutilizar los módulos y mantener el cambio acotado.
+- Toda inferencia se ejecuta localmente dentro de 4 CPU y 8 GB, sin GPU. Identificar artefacto, revisión y cuantización y medir por tarea con el [protocolo](docs/PROTOCOLO_MODELOS_LOCALES.md). Solicitar autorización humana para instalar dependencias, descargar pesos o activar laboratorios y proveedores experimentales.
+- Mantener `/api/verdad` fuera del runtime. Separar seguridad local, inferencia y autoridad de dominio. Preservar la compatibilidad con `planta_contrato`.
+- Aplicar TDD a comportamientos y regresiones reproducibles. Probar casos negativos, vigencia, revisiones, concurrencia, idempotencia y recuperación cuando apliquen. Usar pruebas focalizadas y habilitar integraciones explícitamente en laboratorios aislados.
+- Cotejar evaluadores con el runtime en entradas, contratos, validadores, rutas, presupuestos y efectos. Registrar las salidas del modelo y las contingencias por separado.
 
 ## Antes de entregar
 
-- Revisar el diff y ejecutar `git diff --check`. Verificar el alcance y la presencia de todos los entregables.
-- Aplicar los [controles DevSecOps](docs/DEVSECOPS.md) pertinentes. Para cambios de Python, ejecutar las pruebas focalizadas y Ruff. Revisar Bandit, pip-audit, Gitleaks y Compose según el alcance. Las corridas habituales usan el corpus oficial y las integraciones reales se habilitan de forma explícita.
-- Informar los archivos modificados, pruebas y resultados, verificaciones pendientes y riesgos. Distinguir inspección de código, pruebas automatizadas y evidencia con el simulador.
-- Obtener autorización humana antes de hacer commits, push, merge o eliminar datos.
+- Revisar el diff, las referencias, la coherencia y el alcance. Ejecutar `git diff --check` y los [controles DevSecOps](docs/DEVSECOPS.md) pertinentes. Con código Python, ejecutar las pruebas focalizadas y Ruff. Para documentación, validar sus fuentes y referencias.
+- Someter el diff a revisión independiente antes del commit. Informar archivos, resultados, omisiones y riesgos. Distinguir inspección, dobles, laboratorio y simulador. Preservar artefactos históricos y evidencia privada. Está prohibido falsear resultados o declarar cumplimiento sin evidencia.
+- Obtener autorización humana antes de stage, commit, push, merge, cambios en GitHub, eliminación de datos o uso del corrector. Verificar aislamiento, rutas y volúmenes antes de cualquier operación que pueda afectar datos de planta.

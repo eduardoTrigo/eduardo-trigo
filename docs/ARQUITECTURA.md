@@ -1,5 +1,48 @@
 # Arquitectura de PIA-3
 
+## AS-IS · Despliegue y laboratorio
+
+El diagrama corresponde al código del merge del PR #58. El contenedor activo conserva una imagen de cierre de E1 anterior a ese código. Ver el preflight y la matriz de componentes para distinguir la conexión en el entrypoint, las pruebas aisladas y la ejecución observada. [Auditoría](AUDITORIA_ENTREGA2.md)
+
+```mermaid
+flowchart LR
+    M[MQTT local] --> I[Ingreso y SQLite]
+    I --> S[STT y seguridad local]
+    S --> O[Alertas, tablet y eventos B1]
+    I --> P[Parte y confirmación]
+    P --> B[Clasificación B1 y evidencia]
+    M --> B
+    B --> O
+    H[Estado de planta y sonda de enlace] --> L[Latido]
+    B -. relé de laboratorio .-> W[Inbox y cursor PostgreSQL]
+    W --> C[Contexto B1, tools y FTS]
+    C --> D[Diagnóstico y reviewer de laboratorio]
+    D --> A[Acreditación bloqueada para contexto real]
+    W -. hechos de ensayo .-> R[Servicio, reservas y outbox de órdenes]
+```
+
+La seguridad tiene su propio carril SQLite y outbox. El Context Builder limita y valida evidencias. Los servicios agénticos proponen y revisan. PostgreSQL conserva autoridad de negocio, identidad y revisiones en el laboratorio. `planta/cierres`, autenticación de HITL y sincronización externa real siguen pendientes. El contrato local y las guardas de persistencia se detallan en las especificaciones. [Workflow](SPEC_WORKFLOW_ORDENES.md) · [Persistencia](SPEC_PERSISTENCIA_ORDENES.md)
+
+## TO-BE · Integración local propuesta
+
+```mermaid
+flowchart LR
+    B[Escalado confirmado B1] --> I[Inbox y checkpoint por incidente]
+    I --> Q[Trabajo durable con cuota]
+    Q --> C[Contexto, tools y FTS]
+    Q --> V[Visión local]
+    C --> D[Diagnóstico y reviewer locales]
+    V --> F[Procedencia, veto y hechos acreditados]
+    D --> F
+    F --> S[Reglas, ServicioOrdenes y reservas]
+    H[Central por rol] --> S
+    S --> O[Outbox de órdenes]
+    M[Cierre MQTT y STT local] --> S
+    X[Sincronización autorizada] --> L[Conteo de pendientes y latido]
+```
+
+Trabajo de inferencia y sincronización tienen elegibilidad y métricas propias. El worker coteja hash, revisión, validez y plazo antes de aceptar un resultado y concilia efectos confirmados al reanudar. La autoridad de stock, continuidad, ejecución y decisiones humanas exige fuentes vigentes y roles autenticados. La cola y el checkpoint extienden el flujo existente de PostgreSQL. La seguridad S1–S4 conserva el carril prioritario y debe acreditarse bajo carga, enlace caído y recuperación. LangChain compone el núcleo agéntico y el cursor explícito sigue como referencia para evaluar LangGraph. [EA-001](ACLARACIONES_ACADEMICAS.md) · [Roadmap](PLAN_ENTREGA2.md#roadmap)
+
 ## Contexto de diagnóstico en laboratorio
 
 E2-06 suma dos llamadas aisladas a Ollama local. El analista recibe el contexto acotado y el reviewer recibe además su propuesta. Una verificación por código controla identidad, citas, catálogo y materiales antes de la llamada semántica. El workflow fijo gestiona cuotas, routing y checkpoints. La autorización y los efectos corresponden al dominio, y los casos con contexto real de diagnóstico conservan el bloqueo de acreditación. [Especificación E2-06](SPEC_DIAGNOSTICO_LLM.md)

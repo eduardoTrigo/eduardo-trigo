@@ -37,7 +37,7 @@ La tabla aditiva `ejecucion_partes` reserva el turno en SQLite antes de procesar
 
 La espera humana queda como `espera_operador` entre turnos. La espera de STT tiene su estado separado. Los duplicados, mensajes desfasados y mensajes desconocidos se clasifican en SQLite y evitan invocar la cadena. Una propuesta válida produce borrador o aclaración pendiente. Los cortes, incluidos pasos, timeout, cancelación y salida inválida sin recuperación, llevan a `revision_manual`. `sin_contenido` conserva la clasificación del dominio.
 
-El fallback reutiliza las filas deterministas solo después de verificar el tiempo y los pasos disponibles. Una salida con acciones o una propuesta sin evidencia se rechaza. El adaptador carece de acceso a herramientas y sus salidas carecen de campos de confirmación o escritura. El Enunciado requiere la lista cerrada de Novit. Los materiales consultados incluyen modelos de demostración y carecen de autorización verificable para el LLM del parte. El despliegue funcionó en modo determinista. La interfaz opcional se ejercitó con dobles de prueba.
+El fallback reutiliza las filas deterministas solo después de verificar el tiempo y los pasos disponibles. Una salida con acciones o una propuesta sin evidencia se rechaza. El adaptador carece de acceso a herramientas y sus salidas carecen de campos de confirmación o escritura. El despliegue funcionó en modo determinista. La interfaz opcional se ejercitó con dobles de prueba. EA-001 orienta la selección a modelos exclusivamente locales con evaluación por tarea. [Aclaración](ACLARACIONES_ACADEMICAS.md)
 
 ## Seguridad y trazas
 
@@ -95,7 +95,7 @@ El workflow de órdenes usa un adaptador que comparte con el parte la verificaci
 
 ## Experimento Ollama del Issue #37
 
-El entrypoint `sistema.security_integrated` inyecta un proveedor experimental en `WorkerPartes` solo con `PIA3_LLM_EXPERIMENTAL=1`. El proveedor usa Ollama 0.40.19, imagen oficial fijada por digest, y únicamente `qwen3.5:2b`, manifiesto `sha256:0689d44085e06d165161a8a9a1731344278cfb5aade63a3c3dbdb48ab54b130a`. La autorización académica del modelo está pendiente. La preparación de los artefactos requiere una autorización de infraestructura separada.
+El entrypoint `sistema.security_integrated` inyecta un proveedor experimental en `WorkerPartes` solo con `PIA3_LLM_EXPERIMENTAL=1`. El proveedor usa Ollama 0.40.19, imagen oficial fijada por digest, y únicamente `qwen3.5:2b`, manifiesto `sha256:0689d44085e06d165161a8a9a1731344278cfb5aade63a3c3dbdb48ab54b130a`. La promoción a operación depende del benchmark y la preparación de artefactos requiere autorización de infraestructura. [Protocolo de modelos](PROTOCOLO_MODELOS_LOCALES.md)
 
 El adaptador verifica la versión y el digest local antes de enviar datos a `POST /api/chat`. Envía una instrucción fija como mensaje de sistema y el contexto como mensaje de usuario. La sección de entrada actual contiene datos operativos. Los documentos, memoria y resultados de consulta son evidencia. Toda la entrada serializada se trata como datos. La solicitud usa JSON Schema con las filas de `SalidaModelo`, `stream=false`, `think=false`, temperatura cero, ventana de 8192 tokens, sin truncado ni desplazamiento de contexto, CPU y hasta 900 tokens de salida. El modelo solo propone filas. El agente valida el contrato, contrasta las filas con las mediciones fundamentadas y conserva la confirmación humana.
 

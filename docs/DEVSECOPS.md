@@ -12,6 +12,12 @@ El workflow se ejecuta en PR dirigidos a `main`, en push a `main` y mediante eje
 
 Cada check falla cuando uno de sus controles falla. En el job de Python, los controles independientes siguen ejecutándose cuando otro falla. Los tests requieren que la instalación y el corpus estén disponibles. CI usa valores de ejemplo y dobles. Los runners carecen de acceso a la planta local.
 
+## Evidencia por cambio y por corrida
+
+Un Issue documental valida su diff, fuentes, rutas, coherencia, tag y ausencia de cambios funcionales. El éxito de CI de una base registrada es evidencia de esa base. Los checks del PR y su revisión independiente corresponden al diff que se publique. [Auditoría #59](AUDITORIA_ENTREGA2.md)
+
+Para evaluaciones futuras, conservar el SHA del código, la imagen realmente usada, el pin instalado, la migración efectiva, el corpus y las huellas de modelos. El Compose resuelto y el estado de los contenedores se registran por separado. Controlar permisos de roles, montajes de solo lectura, límites, secretos redactados y aislamiento. Probar restauración sobre copias antes de pruebas disruptivas. El corrector exige un motor Docker dedicado, aislado y descartable para las corridas que pueden afectar contenedores o datos. Verificar endpoint, socket del simulador, alcance por etiqueta y destinos de `down -v` antes de una ejecución autorizada. [Preflight del corrector](AUDITORIA_ENTREGA2.md#preflight-del-corrector-oficial)
+
 ## Dependencias y herramientas
 
 El entorno de CI usa Python 3.12 y pip 26.3. [Las constraints operativas](../requirements/runtime-constraints.txt) conservan las versiones efectivas de runtime. [Las constraints de CI](../requirements/ci-constraints.txt) fijan las versiones de Pytest y de las herramientas de análisis y build. Los marcadores identifican las dependencias exclusivas de Windows. El runner cachea descargas de pip según el manifiesto y ambos archivos. El proveedor del runner mantiene la revisión de mantenimiento de Python 3.12. Estas constraints fijan versiones, mientras que el índice distribuye las ruedas para cada plataforma. El Dockerfile aplica las constraints operativas. La evaluación de Entrega 1 coteja lo instalado y `pip check` en la imagen Linux. [Evaluación final](EVALUACION_FINAL_ENTREGA1.md#imagen-y-entorno)

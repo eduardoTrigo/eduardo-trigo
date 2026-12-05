@@ -79,10 +79,11 @@ flowchart TD
     B --> E{"D · B1 persistido: Escalado"}
     E -->|No| N["D · Terminar ruta operativa"]
     E -->|Sí| P["D · Ingresar incidente y reunir evidencia"]
-    P -->|Foto pertinente| V["D · Encolar visión NVIDIA"]
-    V -->|Enlace apto y presupuesto| M["M · Inferencia visual"]
-    V -->|Fallo o sin enlace| U["D · Visión no verificada, trabajo diferido"]
-    M --> P
+    P -->|Foto pertinente sin resultado vigente| V["D · Encolar trabajo visual"]
+    V -->|Foto disponible, motor local, presupuesto y capacidad| M["M · Inferencia visual local"]
+    V -->|Recurso indisponible o presupuesto agotado| U["D · Visión pendiente o contingencia segura"]
+    M -->|Resultado vigente validado| P
+    M -->|Fallo o resultado no verificable| U
     U --> A
     P --> A["A · Análisis y propuesta estructurada"]
     A --> H{"D · Clasificar resultado validado"}
@@ -98,8 +99,8 @@ flowchart TD
     C -->|Corregible una vez| A
     C -->|Bloqueado| W
     C -->|Válido| D{"D · Borrador y política de aprobación"}
-    D -->|Cumple| AP["D · Aprobada"]
-    D -->|Excepción o regla falla| PE["D · PendienteAprobacion y checkpoint"]
+    D -->|Reglas cumplidas y riesgo resuelto| AP["D · Aprobada"]
+    D -->|Riesgo grave o incierto, excepción o regla falla| PE["D · PendienteAprobacion y checkpoint"]
     PE --> Q{"H · Decisión del planificador"}
     Q -->|Rechazar| RE["D · Rechazada"]
     Q -->|Aprobar con condiciones verificadas| AP
@@ -183,11 +184,11 @@ La Central propia presenta el estado, evidencia, versión, motivos y consecuenci
 
 ## Visión y operación offline
 
-Guardar trabajos por ventana y clave estable derivada de imagen, equipo, revisión de evidencia, tarea visual y versión del modelo. Conservar referencia a foto local validada, prioridad, estado, próximo intento, lease y resultado. Procesar los pendientes en orden de ingreso entre trabajos elegibles, con concurrencia acotada y una pausa ante enlace caído. Validar imágenes y autorización de destino y limitar los tamaños y archivos a lo necesario. Admitir salida estructurada con región/equipo observado, calidad, componentes, condición observada, severidad, incertidumbre y referencia a foto. Fallo de visión mantiene la foto y evidencia parcial, reintenta de forma durable y eleva la revisión si el daño no se puede descartar.
+Guardar trabajos por ventana y clave estable derivada de imagen, equipo, revisión de evidencia, tarea visual y versión del modelo. Conservar referencia a foto local validada, prioridad, estado, próximo intento, lease y resultado tipado. Procesar en orden de ingreso entre trabajos elegibles. La ejecución requiere foto disponible, motor local apto, presupuesto y capacidad. Un corte de Internet permite seguir analizando cuando se cumplen esas condiciones. Si el motor falla o queda indisponible, el trabajo sigue pendiente dentro del presupuesto o termina en una contingencia segura con motivo y evidencia parcial. Validar tamaño, procedencia y severidad. La incertidumbre sobre daño estructural relevante impide la aprobación automática. Una salida sin hallazgos requiere evidencia apta y vigente para descartar daño según las guardas del dominio. [Frontera visual local](SPEC_VISION_NVIDIA.md#frontera-propuesta-para-visión-local) · [Reglas de aprobación](SPEC_APROBACION_ORDENES.md)
 
 Un worker de evidencia puede registrar después de la alerta las fotos pertinentes de la nota de seguridad y encolarlas aunque todavía no haya Escalado. El hallazgo visual abre una revisión de mantenimiento. La orden sigue requiriendo un escalado de mantenimiento fundado y la validación de dominio. Así, una fotografía de daño en `fuga-sin-enlace` puede llegar a revisión aunque el escenario solo publique la condición S1. La captura, la cola y su disponibilidad quedan fuera de la transacción y del plazo de la alerta.
 
-Al recuperar enlace, reclamar trabajos sin confirmación y volver a intentar con su identidad. Si NVIDIA acepta una clave idempotente, usarla. Sin ella puede repetirse la inferencia cobrada en un corte después de la respuesta y antes de guardarla, aunque el resultado de dominio se deduplica. Alimentar `pendientes_sincronizar` con trabajos externos sin confirmar, incluidos los reclamados en curso, sin incluir el outbox MQTT local. Mostrar cola, edad, estado y motivo de agotamiento. Reutilizar `MonitorEstadoOperativo`, la red de planta y el proxy. Proteger las credenciales y mantener presupuestos separados para STT, seguridad, RAG y visión. La alerta local y su aviso conservan su plazo aun sin visión. [Continuidad](SPEC_CONTINUIDAD_OPERATIVA.md)
+Al recuperar motor o capacidad, reclamar trabajos locales con su identidad original. Validar vigencia y rechazar respuestas obsoletas por revisión, plazo o identidad. Una inferencia puede repetirse si el proceso se interrumpe antes de guardar la respuesta. La identidad y el checkpoint deduplican el resultado aceptado. Los ensayos con dobles acreditan esta cola y su recuperación. El equipo diseña en E2-08B la sincronización externa de un hecho real, con fuente, destino autorizado, transporte, identidad estable e idempotencia. Solo las transferencias externas durables sin confirmación alimentan `pendientes_sincronizar`. El flujo local puede avanzar mientras se define esa solución. El circuito S1–S4 opera independientemente y debe entregar alerta y aviso en menos de 30 segundos reales. [Continuidad](SPEC_CONTINUIDAD_OPERATIVA.md#aceptación-de-la-cola-y-de-la-sincronización)
 
 ## Cierre, conciliación y habilita
 
@@ -201,5 +202,6 @@ Preservar las allowlists de acceso, esquemas estrictos y medios identificados. E
 
 - Pruebas de contrato y routing de todos los tópicos. Casos B1 por parte y sensor, alertas durante visión bloqueada, correlación de operador, F09, F10, reincidencia y causas múltiples. Citas inexistentes, vencidas, ajenas y falsificadas. BOM incompatible y evidencia insuficiente.
 - Pruebas de estado y recursos con PostgreSQL 16 y broker aislados. Matar el proceso antes y después de commits, copia al inbox, checkpoint, interrupt, decisión humana, publicación, PUBACK y procesamiento de cierres. Verificar concurrencia con reservas, colas, reordenamientos y ausencia de transiciones duplicadas. Ejecutar con las cuotas de planta y observar latencia de S1 bajo carga.
-- Pruebas con mocks de visión por timeout, salida inválida, enlace caído y recuperado y trabajo repetido. Medir E1/E2/E3. Cierres propios y de contratista, desvíos, observación, reanudación, emisión idempotente de habilita y casos oficiales de precios y horas. Pruebas adversariales para textos, fotos y resultados de tools.
+- Casos futuros de visión. Con Internet caído y foto, motor y cuota disponibles, confirmar ejecución local. Con el motor detenido, saturado o con timeout, comprobar trabajo pendiente o contingencia segura. Con salida vacía, inválida, contradictoria u obsoleta y riesgo relevante sin resolver, comprobar que la orden siga sin aprobación automática. En ambos estados de conectividad, inyectar alertas S1–S4 y medir alerta y aviso en menos de 30 segundos reales. Probar recuperación, reintento y entrega duplicada del resultado.
+- Cierres propios y de contratista, desvíos, observación, reanudación, emisión idempotente de habilita y casos oficiales de precios y horas. Pruebas adversariales para textos, fotos y resultados de tools.
 - Aceptación integral según el [plan](PLAN_ENTREGA2.md) y su [trazabilidad](TRAZABILIDAD_ENTREGA2.md). Evidenciar la primera decisión, D1/D2, supervivencia F3 con el mismo estado e ID, G1 y aceptación manual G2/G3. Mantener la alerta local, la proyección estricta y cero `aprobacion_indebida`. Registrar diferencias de medición y el comportamiento bajo límites de CPU y RAM.

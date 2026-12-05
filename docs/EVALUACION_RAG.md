@@ -1,5 +1,7 @@
 # Evaluación oficial de recuperación · Issue #25
 
+Este documento conserva los ensayos históricos de recuperación. FTS sigue como referencia y la decisión de promover un espacio semántico local requiere el protocolo actualizado. [EA-001](ACLARACIONES_ACADEMICAS.md) · [Protocolo](PROTOCOLO_MODELOS_LOCALES.md)
+
 ## Evaluación diagnóstica E2-05
 
 El 2 de diciembre de 2026 se verificaron la revisión oficial `ab65b95e911731351dba395817a74a8cc60da2b2`, las huellas de las fuentes y el corpus `83cfec46e9d62b88fcf0ee2767f794fa0fd64ce7277ad41e1d0ccfd20991d1a2` de 701 chunks. PostgreSQL 16 corrió en una red aislada y el contexto recibió respuestas HTTP de ensayo. El corte de los casos es el 10 de agosto de 2025, posterior a la entrada en vigencia de MBP-4. Una prueba comprueba el filtro de publicación con un corte anterior.
