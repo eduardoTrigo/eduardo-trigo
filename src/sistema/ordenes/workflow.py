@@ -11,6 +11,7 @@ from pydantic import ValidationError
 
 from sistema.context_builder import ErrorContexto
 from sistema.execution_budget import AisladorLecturas, ConsumoEjecucion, ControlEjecucion, CorteEjecucion, PresupuestoEjecucion
+from sistema.ordenes.acreditacion import AcreditacionObsoleta, AcreditadorOperativo, ResultadoAcreditacion, TrabajoAcreditacion
 from sistema.ordenes.catalogo import consolidar_repuestos
 from sistema.ordenes.checkpoint import CheckpointOrdenes, RepositorioCheckpoints
 from sistema.ordenes.diagnostico_modelos import ErrorInferencia
@@ -18,7 +19,7 @@ from sistema.ordenes.estados import ComandoTransicion, TransicionInvalida
 from sistema.ordenes.inbox import InboxOrdenes
 from sistema.ordenes.modelos import IdentidadOrden
 from sistema.ordenes.persistencia import ConflictoOrden, RepositorioOrdenes, desde_jsonb, documento, huella, json_canonico
-from sistema.ordenes.servicio import ServicioOrdenes, SolicitudComando
+from sistema.ordenes.servicio import LiberacionVencida, ServicioOrdenes, SolicitudComando
 from sistema.ordenes.workflow_modelos import (
     MAX_EVIDENCIAS, AdaptadoresWorkflow, CasoOrdenes, ContextoCaso, Diagnostico, EstadoWorkflow,
     LimitesWorkflow, Preparacion, ReferenciaEvidencia, RevisionCandidato, clasificar_diagnostico,
@@ -47,7 +48,8 @@ def preparar_solicitud(preparacion: Preparacion, accion: str) -> SolicitudComand
 
 class WorkflowOrdenes:
     def __init__(self, repositorio: RepositorioOrdenes, adaptadores: AdaptadoresWorkflow, *,
-                 limites: LimitesWorkflow = LimitesWorkflow(), reloj=monotonic, utc=None):
+                 limites: LimitesWorkflow = LimitesWorkflow(), reloj=monotonic, utc=None,
+                 acreditador: AcreditadorOperativo | None = None):
         self.repo = repositorio
         self.inbox = InboxOrdenes(repositorio)
         self.checkpoints = RepositorioCheckpoints(repositorio)
@@ -55,11 +57,17 @@ class WorkflowOrdenes:
         self.adaptadores, self.limites, self.reloj = adaptadores, limites, reloj
         self.utc = utc or (lambda: datetime.now(timezone.utc))
         self.lecturas = AisladorLecturas()
+        self.acreditador = acreditador
 
     def procesar(self, *, limite: int = 20) -> None:
-        for incidente in self.inbox.incidentes_listos(VERSION_WORKFLOW, limite=limite):
+        observar = self._observar_cola if self.acreditador is not None else None
+        for incidente in self.inbox.incidentes_listos(VERSION_WORKFLOW, limite=limite, observar=observar):
             while (actual := self.avanzar(incidente)) is not None and actual.nodo not in _QUIETOS and actual.intentos == 0:
                 pass  # Cada paso durable consume presupuesto o alcanza una espera.
+
+    @staticmethod
+    def _observar_cola(cantidad, edad_s):
+        logger.info("workflow_ordenes incidentes_elegibles=%d antiguedad_maxima_s=%s", cantidad, edad_s)
 
     def avanzar(self, correlation_id: str) -> CheckpointOrdenes | None:
         # El lock vive en otra sesión. Un corte no deja un reclamo persistente y cada efecto conserva su commit propio.
@@ -84,7 +92,7 @@ class WorkflowOrdenes:
                 return inicial
             if caso is None:
                 return None
-            estado = EstadoWorkflow(caso=caso, limites=self.limites)
+            estado = EstadoWorkflow(caso=caso, limites=self.limites, acreditacion_operativa=self.acreditador is not None)
             inicial = CheckpointOrdenes(thread_id=correlation_id, correlation_id=correlation_id, revision=0,
                                         version_workflow=VERSION_WORKFLOW, nodo="contexto", estado=documento(estado),
                                         deadline=self.utc() + timedelta(seconds=self.limites.plazo_s))
@@ -100,6 +108,8 @@ class WorkflowOrdenes:
         if nodo == "bloqueado" and previo.estado.get("motivo") == "entrada_invalida" and "caso" not in previo.estado:
             return previo
         estado = desde_jsonb(EstadoWorkflow, previo.estado)
+        if estado.acreditacion_operativa != (self.acreditador is not None):
+            raise ConflictoOrden("El modo de acreditación del checkpoint no coincide con el de ejecución")
         if nodo in ("espera_evidencia", "sin_orden"):
             try:
                 caso = self._caso(correlation_id)
@@ -109,7 +119,8 @@ class WorkflowOrdenes:
                 return previo
             nuevo = EstadoWorkflow(caso=caso, limites=estado.limites, pasos=estado.pasos, activo_ms=estado.activo_ms,
                                    orden_id=estado.orden_id, tokens_entrada=estado.tokens_entrada,
-                                   tokens_salida=estado.tokens_salida, ultima_inferencia=estado.ultima_inferencia)
+                                   tokens_salida=estado.tokens_salida, ultima_inferencia=estado.ultima_inferencia,
+                                   acreditacion_operativa=estado.acreditacion_operativa)
             if caso.recibidas > MAX_EVIDENCIAS:
                 return self._cerrar(previo, nuevo, "bloqueado", "limite_de_evidencias")
             return self._guardar(previo, nuevo, "contexto")
@@ -145,7 +156,11 @@ class WorkflowOrdenes:
             return preparado
         inicio = self.reloj()
         try:
-            funcion, operacion = self._ejecutar_nodo(nodo, reservado, inicio, cuota)
+            funcion, operacion = self._ejecutar_nodo(preparado, reservado, inicio, cuota)
+        except AcreditacionObsoleta as error:
+            return self._cerrar(preparado, reservado, "espera_evidencia", str(error))
+        except LiberacionVencida:
+            return self._cerrar(preparado, reservado, "espera_evidencia", "liberacion_vencida_antes_del_commit")
         except ErrorInferencia as error:
             fallido = reservado.model_copy(update={"motivo": error.motivo, "ultima_inferencia": error.traza})
             if error.motivo in {"inferencia_timeout", "inferencia_no_disponible"}:
@@ -204,7 +219,8 @@ class WorkflowOrdenes:
                            referencias=tuple(ReferenciaEvidencia(evento_id=e.evento.id, revision=e.revision)
                                              for e in entradas))
 
-    def _ejecutar_nodo(self, nodo, estado, inicio, cuota):
+    def _ejecutar_nodo(self, checkpoint, estado, inicio, cuota):
+        nodo = checkpoint.nodo
         caso = estado.caso
         plazo = inicio + cuota / 1000
         if nodo == "contexto":
@@ -235,12 +251,49 @@ class WorkflowOrdenes:
             )
             if estado.contexto and estado.contexto.diagnostico is not None:
                 return self._despues_acreditar, (identidad, None)
-            datos = self._leer(estado, plazo, lambda: self.adaptadores.preparar(caso, estado.diagnostico, identidad, plazo))
+            if self.acreditador is None:
+                datos = self._leer(estado, plazo, lambda: self.adaptadores.preparar(
+                    caso, estado.diagnostico, identidad, plazo,
+                ))
+            else:
+                trabajo = TrabajoAcreditacion(
+                    identidad=identidad, propuesta=estado.diagnostico.propuesta,
+                    huella_entrada=huella({"caso": documento(caso), "diagnostico": huella_diagnostico(estado.diagnostico)}),
+                    revision_intento=checkpoint.revision,
+                    vence_en=min(checkpoint.deadline, self.utc() + timedelta(seconds=max(0, plazo - self.reloj()))),
+                )
+                resultado = ResultadoAcreditacion.model_validate(self._leer(
+                    estado, plazo, lambda: self.acreditador.consultar(trabajo, plazo),
+                ))
+                with self.repo.transaccion() as db:
+                    self._confirmar_evidencia(db, caso)
+                    datos = self.acreditador.preparar(trabajo, resultado, self.utc())
             return self._despues_acreditar, (identidad, Preparacion.model_validate(datos) if datos is not None else None)
+        return self._escribir_nodo(nodo, estado, checkpoint.deadline)
+
+    def _confirmar_evidencia(self, db, caso):
+        if self.inbox.fijar_revision(db, caso.correlation_id) != caso.recibidas:
+            raise AcreditacionObsoleta("evidencia_acreditacion_obsoleta")
+
+    def _escribir_nodo(self, nodo, estado, deadline):
+        datos = estado.preparacion if nodo == "borrador" else estado.solicitud
+
+        def verificar(db):
+            self._confirmar_evidencia(db, estado.caso)
+            ahora = self.utc()
+            if ahora >= deadline:
+                raise AcreditacionObsoleta("plazo_operativo_agotado")
+            entrada = datos.evaluacion
+            fuentes = (entrada.continuidad.fuente, entrada.ejecutor.fuente, entrada.riesgo.fuente)
+            if not datos.autoridad.vigente(ahora) or any(f and not f.vigente(ahora) for f in fuentes):
+                raise AcreditacionObsoleta("hechos_operativos_vencidos")
+            return ahora
+
+        opciones = {"verificar": verificar} if estado.acreditacion_operativa else {}
         if nodo == "borrador":
-            return self._despues_borrador, self.repo.guardar_borrador(estado.preparacion.evaluacion)
+            return self._despues_borrador, self.repo.guardar_borrador(datos.evaluacion, **opciones)
         if nodo in ("decidir", "revision"):
-            return self._despues_comando, self.servicio.ejecutar(estado.solicitud)
+            return self._despues_comando, self.servicio.ejecutar(datos, **opciones)
         raise ConflictoOrden("Cursor del workflow desconocido")
 
     def _leer(self, estado, plazo, operacion):
@@ -353,6 +406,7 @@ class WorkflowOrdenes:
             return checkpoint
         compacto = EstadoWorkflow(caso=estado.caso, limites=estado.limites,
                                   pasos=estado.pasos, activo_ms=estado.activo_ms, orden_id=estado.orden_id,
+                                  acreditacion_operativa=estado.acreditacion_operativa,
                                   tokens_entrada=estado.tokens_entrada, tokens_salida=estado.tokens_salida,
                                   ultima_inferencia=estado.ultima_inferencia,
                                   motivo="checkpoint_excede_limite")

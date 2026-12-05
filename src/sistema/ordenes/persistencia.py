@@ -2,11 +2,13 @@
 
 import hashlib
 import json
+from collections.abc import Callable
 from contextlib import contextmanager
-from datetime import timezone
+from datetime import datetime, timezone
 from typing import TypeVar
 
 from planta_contrato import EstadoOrden, Topicos
+from psycopg import Connection
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel
 
@@ -18,6 +20,7 @@ from sistema.postgres import ConfiguracionPostgres, conectar_postgres
 
 VERSION_PERSISTENCIA = 1
 Modelo = TypeVar("Modelo", bound=BaseModel)
+VerificarOperacion = Callable[[Connection], datetime]
 
 
 class ConflictoOrden(RuntimeError):
@@ -56,7 +59,8 @@ class RepositorioOrdenes:
             db.execute("SET LOCAL idle_in_transaction_session_timeout = '10s'")
             yield db
 
-    def guardar_borrador(self, entrada: EvaluacionAprobacion) -> OrdenTrabajo:
+    def guardar_borrador(self, entrada: EvaluacionAprobacion,
+                         *, verificar: VerificarOperacion | None = None) -> OrdenTrabajo:
         orden = crear_borrador(entrada)
         identidad = orden.identidad
         captura = documento(entrada)
@@ -65,6 +69,8 @@ class RepositorioOrdenes:
             previo = self._borrador_confirmado(db, orden, captura)
             if previo is not None:
                 return previo
+            if verificar is not None:
+                verificar(db)
 
             asociados = db.execute("""
                 SELECT id FROM ordenes.evento WHERE correlation_id = %s AND id = ANY(%s)

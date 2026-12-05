@@ -119,6 +119,7 @@ class LimitesWorkflow(ContratoOrden):
 class EstadoWorkflow(ContratoOrden):
     caso: CasoOrdenes
     limites: LimitesWorkflow
+    acreditacion_operativa: bool = Field(default=False, exclude_if=lambda valor: not valor)
     pasos: Revision = 0
     activo_ms: Revision = 0
     contexto: ContextoCaso | None = None

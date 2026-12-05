@@ -4,7 +4,7 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, nullcontext
-from datetime import timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from dataclasses import replace
 from decimal import Decimal
 from threading import Event
@@ -605,3 +605,92 @@ def test_entrypoint_laboratorio_lee_solo_escalados_sqlite_sin_puback(tmp_path, o
         assert orden is None
         with repo.transaccion() as db:
             assert db.execute("SELECT 1 FROM ordenes.evento WHERE id = %s", (evento.id,)).fetchone() is None
+
+
+@pytest.mark.skipif(os.getenv("PIA3_ISSUE61_INTEGRATION") != "1", reason="Requiere PostgreSQL del #61")
+def test_entrypoint_e208a_conserva_carril_de_seguridad_durante_acreditacion(tmp_path, monkeypatch):
+    from sistema.note_store import AlmacenNotas
+    from sistema.ordenes.acreditacion import HechosOperativos
+    from sistema.ordenes.estados import Autoridad
+    from sistema.ordenes.inbox import correlacion_de
+    from sistema.ordenes.laboratorio import AdaptadorGuion, CasoGuion, GuionLaboratorio
+    from sistema.ordenes.modelos import ContinuidadVerificada, Ejecutor, Fuente, Hecho, Intervalo, MaterialNecesario, PropuestaOrden
+    from sistema.ordenes.persistencia import RepositorioOrdenes
+    from sistema.ordenes.recursos import SaldoApertura
+    from sistema.ordenes.workflow import id_orden
+    from sistema.ordenes.workflow_modelos import ContextoCaso, Diagnostico, ReferenciaEvidencia, RevisionCandidato
+    from sistema.postgres import ConfiguracionPostgres
+    from sistema.security_integrated import ejecutar
+
+    notas, _, _, _, _, sensores, b1, eventos = entorno(tmp_path)
+    for t in (0, 60, 120):
+        persistir(sensores, t)
+    assert eventos.encolar_siguiente()
+    evento, = [EventoSistema.model_validate_json(p["payload"]) for p in pendiente(b1)]
+    ruta = tmp_path / "pia3-i61-entrada.sqlite3"
+    with closing(sqlite3.connect(notas.ruta)) as original, closing(sqlite3.connect(ruta)) as copia:
+        original.backup(copia)
+    notas = AlmacenNotas(ruta)
+    seguridad = OutboxSeguridad(ruta)
+    instante = datetime.now(timezone.utc)
+    tarea = ("T-B-VAL",)
+    referencias = (ReferenciaEvidencia(evento_id=evento.id, revision=0),)
+
+    def fuente(origen):
+        return Fuente(origen=origen, referencia="LAB-I61", revision="1", observada_en=instante - timedelta(minutes=1),
+                      vence_en=instante + timedelta(minutes=5))
+
+    hechos = HechosOperativos(
+        continuidad=Hecho[ContinuidadVerificada](valor=ContinuidadVerificada(
+            equipo=evento.equipo, tareas=tarea, detiene_equipo=True, reduce_inyeccion=False, estado_bomba="parada",
+            intervencion=Intervalo(desde=instante + timedelta(minutes=1), hasta=instante + timedelta(hours=7)),
+        ), fuente=fuente("planta")),
+        ejecutor=Hecho[Ejecutor](valor=Ejecutor(tipo="propio", nombre="propio"), fuente=fuente("planificacion")),
+    )
+    guion = GuionLaboratorio(
+        casos=(CasoGuion(evento_id=evento.id, contexto=ContextoCaso(referencias=referencias),
+                         diagnostico=Diagnostico(ruta="candidato", observado=evento.equipo, motivo="Escalado B1",
+                                                referencias=referencias,
+                                                propuesta=PropuestaOrden(equipo=evento.equipo, tareas=tarea, materiales=(
+                                                    MaterialNecesario(codigo="TX-VAL-KIT", unidad="kit", cantidad=Decimal(1)),
+                                                ))),
+                         revision=RevisionCandidato(favorable=True, motivo="Guion revisado"), hechos_operativos=hechos),),
+        autoridad_operativa=Autoridad(actor_id="lab-i61", rol="sistema", acreditacion=fuente("identidad")),
+        saldos=(SaldoApertura(codigo="TX-VAL-KIT", unidad="kit", almacen="yacimiento", cantidad=Decimal(1),
+                              fuente=fuente("inventario"), autorizacion="LAB-I61"),),
+    )
+    archivo = tmp_path / "guion.json"
+    archivo.write_text(guion.model_dump_json(), encoding="utf-8")
+    monkeypatch.setenv("POSTGRES_DB", os.environ["POSTGRES_DB"] + "_entrada")
+    consultar = AdaptadorGuion.consultar_hechos
+    esperando, continuar = Event(), Event()
+
+    def consultar_demorado(self, trabajo, plazo):
+        esperando.set()
+        assert continuar.wait(timeout=2)
+        return consultar(self, trabajo, plazo)
+
+    monkeypatch.setattr(AdaptadorGuion, "consultar_hechos", consultar_demorado)
+    with ThreadPoolExecutor(1) as pool:
+        futuro = pool.submit(ejecutar, ["--laboratorio-ordenes", "--sqlite", str(ruta), "--guion", str(archivo),
+                                       "--acreditacion-operativa"])
+        try:
+            if not esperando.wait(timeout=45):
+                futuro.result(timeout=5)
+                pytest.fail("El laboratorio salió sin consultar hechos")
+            transcribir_nota(notas, crear_nota(), "Se siente olor a gas")
+            with closing(sqlite3.connect(seguridad.ruta)) as db:
+                alerta, = db.execute("SELECT payload FROM outbox WHERE topico = ? AND es_b1 = 0",
+                                     (Topicos.EVENTOS,)).fetchone()
+                assert EventoSistema.model_validate_json(alerta).tipo.value == "AlertaSeguridad"
+                assert db.execute("SELECT 1 FROM outbox WHERE topico = ? AND es_b1 = 0", (Topicos.TABLET,)).fetchone()
+        finally:
+            continuar.set()
+        futuro.result(timeout=15)
+
+    cid = correlacion_de(evento.id)
+    repo = RepositorioOrdenes(ConfiguracionPostgres.desde_entorno())
+    orden = repo.obtener(id_orden(cid))
+    assert orden.estado.value == "PendienteAprobacion"
+    assert "Riesgo estructural sin verificar" in orden.motivo
+    assert AlmacenEventosB1(OutboxSeguridad(ruta, b1=True)).estado_publicacion(evento.id) == "encolado"

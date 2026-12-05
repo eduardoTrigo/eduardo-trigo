@@ -1,7 +1,7 @@
 """Frontera transaccional de los comandos y la liberación de recursos de una orden."""
 
 import logging
-from datetime import timezone
+from datetime import datetime, timezone
 from typing import Literal
 
 from planta_contrato import EstadoOrden
@@ -13,13 +13,19 @@ from sistema.ordenes.estados import (
     OrdenTrabajo, TransicionInvalida, aplicar_transicion,
 )
 from sistema.ordenes.modelos import ContratoOrden, Fuente
-from sistema.ordenes.persistencia import ConflictoOrden, RepositorioOrdenes, bloquear, desde_jsonb, documento, huella
+from sistema.ordenes.persistencia import (
+    ConflictoOrden, RepositorioOrdenes, VerificarOperacion, bloquear, desde_jsonb, documento, huella,
+)
 from sistema.ordenes.recursos import Almacen, capturar_recursos
 from sistema.ordenes.reglas_aprobacion import DecisionAutomatica, EvaluacionAprobacion, riesgo_resuelto
 
 
 logger = logging.getLogger(__name__)
 _APROBACIONES = ("aprobar", "aprobar_automaticamente")
+
+
+class LiberacionVencida(RuntimeError):
+    """Una fuente de la liberación venció antes de confirmar el comando."""
 
 
 class SolicitudComando(ContratoOrden):
@@ -69,7 +75,7 @@ class ServicioOrdenes:
             raise ConflictoOrden("El identificador de comando pertenece a otra solicitud")
         return desde_jsonb(ResultadoComando, anterior[1])
 
-    def ejecutar(self, solicitud: SolicitudComando) -> ResultadoComando:
+    def ejecutar(self, solicitud: SolicitudComando, *, verificar: VerificarOperacion | None = None) -> ResultadoComando:
         if not isinstance(solicitud, SolicitudComando):
             raise TypeError("Se requiere una solicitud del adaptador acreditado")
         solicitud = SolicitudComando.model_validate(solicitud)
@@ -89,7 +95,8 @@ class ServicioOrdenes:
                 raise ConflictoOrden("La orden o su revisión esperada ya no está disponible")
             if cmd.ts.astimezone(timezone.utc) < actual.ts.astimezone(timezone.utc):
                 raise TransicionInvalida("El comando es anterior a la revisión actual")
-            resultado = self._ejecutar(db, actual, solicitud)
+            vigente_en = verificar(db) if verificar is not None else None
+            resultado = self._ejecutar(db, actual, solicitud, vigente_en)
             db.execute("""
                 INSERT INTO ordenes.comando
                     (id, orden_id, revision_esperada, revision_resultado, accion, actor,
@@ -98,10 +105,17 @@ class ServicioOrdenes:
             """, (cmd.id, cmd.orden_id, cmd.revision_esperada, resultado.orden.identidad.revision,
                   cmd.accion, autoridad.actor_id, actual.identidad.correlation_id, cmd.ts, firma,
                   Jsonb(documento(resultado))))
+            if verificar is not None:
+                # Los bloqueos de recursos pueden consumir la vigencia del intento.
+                ahora = verificar(db)
+                liberacion = resultado.orden.liberacion
+                if cmd.accion in _APROBACIONES and liberacion is not None and not liberacion.fuente.vigente(ahora):
+                    raise LiberacionVencida
         logger.info("Comando de orden confirmado", extra={"correlation_id": resultado.orden.identidad.correlation_id})
         return resultado
 
-    def _ejecutar(self, db, actual: OrdenTrabajo, solicitud: SolicitudComando) -> ResultadoComando:
+    def _ejecutar(self, db, actual: OrdenTrabajo, solicitud: SolicitudComando,
+                  vigente_en: datetime | None = None) -> ResultadoComando:
         cmd = solicitud.comando
         entrada = solicitud.evaluacion
         aprobacion = cmd.accion in _APROBACIONES
@@ -122,7 +136,7 @@ class ServicioOrdenes:
             anterior = self.repositorio._snapshot(db, cmd.orden_id, cmd.revision_esperada)
             if not entrada.catalogo.compatible_con(anterior.catalogo):
                 return ResultadoComando(orden=actual, bloqueo="catalogo_incompatible")
-            recursos = capturar_recursos(db, entrada, actual.plan, solicitud.almacen)
+            recursos = capturar_recursos(db, entrada, actual.plan, solicitud.almacen, vigente_en)
             entrada, decision = recursos.entrada, recursos.decision
         else:
             if entrada is not None:

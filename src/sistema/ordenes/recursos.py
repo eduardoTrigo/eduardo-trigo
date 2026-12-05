@@ -47,19 +47,23 @@ class InventarioOrdenes:
 
     def registrar_apertura(self, apertura: SaldoApertura) -> None:
         """Recibir un saldo de un adaptador autorizado. La referencia de catálogo carece de esta autoridad."""
-        apertura = SaldoApertura.model_validate(apertura)
-        datos = documento(apertura)
+        self.registrar_aperturas((apertura,))
+
+    def registrar_aperturas(self, aperturas: tuple[SaldoApertura, ...]) -> None:
+        verificadas = sorted((SaldoApertura.model_validate(a) for a in aperturas), key=lambda a: (a.almacen, a.codigo))
         with self.repositorio.transaccion() as db:
-            bloquear(db, _clave_material(apertura.almacen, apertura.codigo))
-            db.execute("""
-                INSERT INTO ordenes.saldo (codigo, almacen, unidad, cantidad, apertura)
-                VALUES (%s, %s, %s, %s, %s) ON CONFLICT DO NOTHING
-            """, (apertura.codigo, apertura.almacen, apertura.unidad, apertura.cantidad, Jsonb(datos)))
-            anterior = db.execute("""
-                SELECT apertura FROM ordenes.saldo WHERE codigo = %s AND almacen = %s
-            """, (apertura.codigo, apertura.almacen)).fetchone()
-            if anterior != (datos,):
-                raise ConflictoOrden("El saldo de apertura ya tiene otra procedencia o valor")
+            for apertura in verificadas:
+                datos = documento(apertura)
+                bloquear(db, _clave_material(apertura.almacen, apertura.codigo))
+                db.execute("""
+                    INSERT INTO ordenes.saldo (codigo, almacen, unidad, cantidad, apertura)
+                    VALUES (%s, %s, %s, %s, %s) ON CONFLICT DO NOTHING
+                """, (apertura.codigo, apertura.almacen, apertura.unidad, apertura.cantidad, Jsonb(datos)))
+                anterior = db.execute("""
+                    SELECT apertura FROM ordenes.saldo WHERE codigo = %s AND almacen = %s
+                """, (apertura.codigo, apertura.almacen)).fetchone()
+                if anterior != (datos,):
+                    raise ConflictoOrden("El saldo de apertura ya tiene otra procedencia o valor")
 
 
 @dataclass(frozen=True)
@@ -142,9 +146,10 @@ def _bloquear_bombas(db, compromiso: CompromisoBombas) -> None:
         bloquear(db, f"bomba:{equipo}")
 
 
-def capturar_recursos(db, entrada: EvaluacionAprobacion, plan: PlanPublicable, almacen: Almacen) -> Recursos:
+def capturar_recursos(db, entrada: EvaluacionAprobacion, plan: PlanPublicable, almacen: Almacen,
+                      vigente_en: datetime | None = None) -> Recursos:
     """Acotar la aprobación a hechos actuales y compromisos que controla PostgreSQL."""
-    instante = entrada.instante
+    instante = max(entrada.instante, vigente_en) if vigente_en is not None else entrada.instante
     # Bajo READ COMMITTED la consulta posterior al bloqueo ve el commit del competidor anterior.
     claves = {(almacen, r.codigo) for r in plan.repuestos} | {("yacimiento", r.codigo) for r in plan.repuestos}
     for lugar, codigo in sorted(claves):
