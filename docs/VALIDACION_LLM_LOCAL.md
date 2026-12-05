@@ -24,6 +24,123 @@ python -m sistema.security_integrated --laboratorio-ordenes --sqlite <ensayo.sql
 
 E2-06A verificó contrato, payload, presupuestos y rutas con dobles. Las cifras históricas de abajo corresponden a sus respectivas corridas. Calidad, latencia y recursos del proveedor seleccionado siguen sujetos al benchmark de E2-06B.
 
+## Benchmark por digest E2-06B
+
+El [Issue #65](https://github.com/eduardoTrigo/eduardo-trigo/issues/65) usó Python 3.12.10, LangChain 1.5.2 y Core 1.8.4 sobre la base `c1b7c4c9acb78d61f991446e9e287de5e33d170d`. La referencia por nombre y digest de imagen no figuraba en Docker. Se comprobó la cadena local del índice `7e8c7ba387b11b09dcce1eff1118b1ab433564ed263434a7730c209f2ee346f4` al manifiesto Linux amd64 `937b59fe25ffdcc9da5bb392243d72f18b2b8e5ddfdd7a29f015ef8e79fb5ba3` y al ID local `3b49fee2c2c39e1e57d90927cbf5eab16f5e9682ee45c6f5181887854c9fdc49`, incluidas las huellas de las capas descomprimidas. La ejecución usó ese ID, disponible en el motor.
+
+Se verificaron los seis blobs con SHA-256 y tamaño y se enlazaron en `tmp/i65-ollama-lab/modelos`. El manifiesto se conservó tanto bajo `qwen3.5:2b` como bajo `blobs/sha256-<digest>`. El primer arranque se detuvo al intentar podar un directorio de solo lectura. Los arranques útiles desactivaron esa poda con `OLLAMA_NOPRUNE=1`. Se comprobó `network none`, solo interfaz `lo`, tabla de rutas vacía, modelos de solo lectura y acceso HTTP por un puente en loopback literal, sin puerto Docker publicado. `/api/version`, `/api/tags` y `/api/show` verificaron la identidad y las capacidades. `/api/chat` respondió por digest y `/api/ps` reportó el mismo manifiesto, contexto efectivo 8192 y 0 bytes de VRAM.
+
+| Perfil y alcance | Carga fría | JSON mínimo caliente | Inspección `acople` | Reviewer sobre positivo y contrafactual | RAM máxima del motor |
+| --- | ---: | ---: | --- | --- | ---: |
+| Qwen3.5 2B Q8_0 histórico, 1 CPU y 1 hilo | 17,17 s | 7,67 s, 42/24 tokens | 27,03 s, I-VIB, B1 y `MBP-4 §6.8`. Reviewer del recorrido agota 35 s. | `incierto` en 10,36 s con prefijo reutilizado y timeout en 35,02 s | 3,022 GiB |
+| Mismo Q8_0, 2 CPU y 2 hilos | 15,67 s | 5,11 s, 42/24 tokens | 16,28 s, misma ruta y cita. Tras una corrección, queda en espera de evidencia. | `incierto` en 21,20 s e `incierto` en 20,42 s. La segunda explicación identifica la contradicción. | 3,217 GiB |
+| Mismo Q8_0, 2 CPU y 2 hilos, prompt piloto | 1 arranque | Se reutilizó el banco del proveedor | Solo contraste de reviewer | `favorable` en 23,11 s para el positivo y `favorable` en 22,72 s para el contrafactual. **Descartado por falso favorable.** | 2,947 GiB |
+| Qwen3.5 2B Q4_K_M, 2 CPU y 2 hilos | 12,41–13,27 s, n=2 | 4,91 s, 42/24 tokens | 13,06 s, I-VIB por reglas. Reviewer `incierto` y corrección repetida. | `incierto` en 17,95 s e `incierto` en 15,84 s. La segunda explicación interpretó como compatible una afirmación contradicha por B1. | 2,293 GiB en el contraste, 2,375 GiB en diagnóstico |
+
+En el diagnóstico caliente de `acople`, 360 tokens de entrada y 52 de salida consumieron 16,84 y 9,39 s en el motor de un hilo, y 8,63 y 6,94 s con dos hilos. En el primer reviewer de dos hilos, la entrada tomó 13,68 s y la generación 6,29 s. `colmatacion` agotó su cuota de 60 s con Q8_0 y Q4_K_M, con aproximadamente 4.926 tokens estimados y métricas reales ausentes. Se contabiliza como timeout y conserva la reserva. El JSON mínimo prueba la forma de salida y el proveedor, sin crédito semántico. Se reportan casos individuales, sin percentiles ni estimaciones de energía o costo.
+
+El cliente se fijó a un núcleo. Se midieron 87,78 y 93,75 MiB de RAM pico en las primeras corridas. Aparte, el PostgreSQL 16.16 aislado con `004` y huella de esquema válida tuvo un pico de 87,13 MiB. El perfil combinado de ensayo asignó 2 CPU a Ollama, 1 a PostgreSQL y un núcleo al cliente. La suma de picos observables de esos tres componentes quedó por debajo de 8 GiB. Los recursos habituales quedaron fuera de esa medición. Persisten la imagen del agente anterior al HEAD, PyAV 18.1.0 frente al pin 18.1.1 y `004` sin verificar en el volumen habitual.
+
+La primera paridad real detectó una diferencia en el orden de claves del historian al recuperar el contexto desde JSONB. PostgreSQL preservaba los valores. La presentación se volvió canónica en ambos perfiles. En la repetición, las cuatro solicitudes de `acople` coincidieron por huella entre evaluador y workflow real. Ambos terminaron en `espera_evidencia` con `incierto` tras una corrección y sin una orden persistida. El workflow observó 16,63, 21,73, 20,00 y 21,20 s. El ensayo reinyectó B1 y un snapshot FTS congelado en el workflow de laboratorio. El informe histórico `tmp/i55-llm-real.json` confirma que los ocho casos rotulados como reserva ya tuvieron intentos con resultado observado. La reserva independiente de esta etapa requiere nueva evidencia autorizada y etiquetas humanas.
+
+### Seguridad con inferencia concurrente
+
+Se ejecutó Whisper `small-536b066` CPU INT8 real en el cliente limitado a un núcleo. Los WAV de ensayos anteriores se suministraron por un doble de descarga. El procesador persistente, la detección, SQLite y la publicación por carril de seguridad usaron el código vigente. El broker aportó ACK de ensayo. El tiempo real se midió desde el ingreso local de la nota y cada caso se solapó con una llamada a Ollama 2 CPU/2 hilos. El arranque de Whisper tomó 18,92 s antes del ingreso medido.
+
+| Condición | WAV histórico | Alerta | Aviso a tablet | Solapamiento con Ollama |
+| --- | --- | ---: | ---: | ---: |
+| S1 | `BANCO-S1` | 10,50 s | 10,80 s | 10,80 s |
+| S2 | `NOTA-00025` | 9,91 s | 10,19 s | 10,06 s |
+| S3 | `NOTA-00048` | 10,08 s | 10,36 s | 9,50 s |
+| S4 | `NOTA-00050` | 9,83 s | 10,11 s | 10,11 s |
+
+Los cuatro códigos coincidieron con la referencia y tuvieron alerta y aviso dentro de 30 s en este tramo. El pico fue 3,024 GiB en el cgroup de Ollama y 762,63 MiB de RSS para el cliente que cargó Whisper. Sumando conservadoramente también el pico de PostgreSQL de la fase de paridad, 90,93 MiB, se obtienen 3,86 GiB para los tres componentes medidos del ensayo. La llamada STT concurrió con el motor después de detener PostgreSQL. La medición integral con simulador, recepción MQTT y carga habitual sigue en E2-12.
+
+Q4_K_M se ensayó con autorización manteniendo familia y tamaño. Se verificaron el manifiesto oficial `1e2d21a4f03ab9e4a9c1976a4b7e88f21de61d65f2c5485d8fde8942be73f1e7` y los 1.945.781.358 bytes de sus seis blobs. Se adquirieron 1.274.397.169 bytes de pesos y configuración, y se reutilizaron el proyector, la plantilla, los parámetros y la licencia Apache 2.0. La etiqueta local `qwen3.5:2b-q4_k_m` apuntó al manifiesto original en un almacén aislado. Ollama 0.40.19 confirmó GGUF, `llamacpp`, Q4_K_M, ventana efectiva 8192 y 0 bytes de VRAM. El candidato reduce RAM y latencia observadas en el contraste, pero incumple los dos veredictos esperados. La cuantización distinta conserva el riesgo académico de discontinuidad y no se propone como sustitución. [Ficha de Ollama](https://ollama.com/library/qwen3.5:2b-q4_K_M) · [Política de decisión](ACLARACIONES_ACADEMICAS.md#política-de-decisión-del-alumno)
+
+Los artefactos locales están en `tmp/i65-ollama-lab/`. Los registros `historico-ro.jsonl`, `2c-ro.jsonl`, `revisor-v5.jsonl`, `paridad-seguridad.jsonl` y `q4-k-m*.jsonl` identifican perfiles, fases, hashes, recursos y resultados. `preparar.py` coteja la imagen y el almacén histórico, y `adquirir-q4.py` conserva la procedencia de la descarga autorizada. `ensayo.py` y `piloto-revisor.py` reproducen la presentación anterior a la corrección de JSONB. `paridad-seguridad.py`, `ensayo-q4.py` y `diagnostico-q4.py` usan la presentación canónica. `perfil-2h.json` y `q4-k-m/perfil.json` fijan cada perfil. Para repetir en ese laboratorio usar un sufijo de corrida nuevo. El evaluador de snapshots y el banco `scripts/medir_ollama_diagnostico.py` también seleccionan el perfil compartido. [Criterios de promoción](SPEC_DIAGNOSTICO_LLM.md#núcleo-langchain-y-puertas-de-e2-06b)
+
+```powershell
+python tmp/i65-ollama-lab/paridad-seguridad.py 2c repeticion1
+python tmp/i65-ollama-lab/diagnostico-q4.py repeticion1
+```
+
+La regresión focalizada final tuvo 311 pruebas aprobadas y 41 integraciones optativas omitidas en modo local. Las omisiones fueron 8 de E2-06, 13 de contexto E2-05, 16 de E2-08A y 4 de E2-04/B1. En PostgreSQL aislado aprobaron las 8 de E2-06 antes del ajuste de representación y 4 focalizadas después, además del replay y el entrypoint de seguridad de E2-08A. Se reprodujo el fallo de paridad con JSONB en TDD y la corrección pasó en perfiles general y breve. Ruff, Bandit, Gitleaks, `pip check` y `git diff --check` pasaron.
+
+Se conserva Q8_0 como control histórico y la configuración de dos hilos para ensayos aislados. Ningún perfil de esta primera serie satisfizo la puerta semántica. La comparación posterior mantuvo las cuotas y separó calidad del reviewer y costo del contexto general.
+
+### Consolidación semántica en desarrollo
+
+El Q8_0 original identificó en su motivo la contradicción del caso negativo y emitió `incierto`. En el positivo exigió confirmación de la causa aun cuando la propuesta era una inspección. Q4_K_M aceptó la plausibilidad de la hipótesis positiva en su motivo y conservó `incierto`. También trató como compatible una afirmación contradicha. El piloto v5 mejoró el positivo y aceptó indebidamente el negativo. Las diferencias entre el motivo y el veredicto, y entre investigación y reparación, aparecen con las dos cuantizaciones.
+
+Cada piloto usó una sola llamada real, con el sistema y los datos separados por LangChain, 2 CPU, 2 hilos, ventana 8192 y cuotas de reviewer de 35 s y 64 tokens. V6 ensayó tres juicios booleanos anulables. V7 usó categorías explícitas y el nombre de la tarea del catálogo. En ambos, una contradicción o tarea ajena daba desfavorable, tres juicios favorables daban favorable y lo restante quedaba incierto. Los criterios quedaron fuera del prompt y el banco exigió que cada candidato pasara primero las guardas deterministas.
+
+| Piloto | Q8_0 | Q4_K_M |
+| --- | --- | --- |
+| `revision-juicios.v6-piloto`, cinco casos por perfil | Rechazó los dos positivos, el negativo de émbolo y los dos casos previstos para abstención. El rechazo del negativo provino del juicio de tarea y su hipótesis quedó marcada compatible. | Rechazó el positivo de acople. Las otras cuatro salidas fueron inválidas al alcanzar 64 tokens. |
+| `revision-juicios.v7-piloto`, cuatro casos por perfil | Dos positivos y el nuevo contrafactual de válvulas terminaron por límite de salida. El contrafactual parcial marcaba compatible una afirmación contradicha. La única salida válida dio un falso favorable al caso que invocaba un registro de montaje ausente. | Las cuatro respuestas alcanzaron 64 tokens y fallaron la validación. |
+
+V7 mantuvo el límite de la ruta breve y cambió el contrafactual respecto de v5. El caso de registro ausente complementó el de émbolo de v6, cuyo supuesto de inspección podía leerse como una contradicción. El contraste apunta a dos problemas. La explicación ocupó parte de la cuota disponible y dejó tres JSON incompletos en Q8_0 v7, según `done_reason=length`. Además, la respuesta ambigua completa de Q8_0 y la hipótesis marcada compatible en el contrafactual indican una brecha semántica aunque la generación disponga de más espacio. El experimento se detuvo tras estas dos iteraciones. El runtime conserva las revisiones previas del reviewer.
+
+El diagnóstico general `diagnostico.v2` conservó la evidencia técnica y proyectó títulos, citas y estados cuando la sección era inelegible. Conservó el texto disponible de las secciones elegibles y las contradicciones omitidas del contexto durable. El snapshot FTS de `colmatacion` fue el mismo de la medición anterior. Ambas variantes respondieron directamente `insuficiente` sin fallback ni intento de reparación.
+
+| Perfil en `colmatacion` | Tiempo cliente | Tokens entrada/salida | Preparación del prompt / generación en Ollama |
+| --- | ---: | ---: | ---: |
+| Q8_0 y Q4_K_M, `diagnostico.v1` | 60 s, timeout | 4.926 estimados sin contadores de Ollama | — |
+| Q8_0, `diagnostico.v2` | 49,20 s | 948/103 | 29,90 / 18,46 s |
+| Q4_K_M, `diagnostico.v2` | 29,39 s | 948/67 | 19,37 / 8,37 s |
+
+La estimación de la nueva solicitud fue 2.806 tokens e incluye el esquema local. El procesamiento de entrada dominó el tiempo medido del caso compacto en ambos perfiles. Las muestras canceladas carecen de métricas para repartir retrospectivamente su plazo. La evidencia apoya reducir el contexto efectivo y no permite atribuir el timeout anterior a la cuantización.
+
+| Caso representativo, Q4_K_M | Diagnóstico crudo y resultado |
+| --- | --- |
+| Inspección de acople, snapshot FTS | `insuficiente` en 51,39 s. El código derivó I-VIB por evidencia B1 y el reviewer agotó 35 s. |
+| Reparación de válvulas, viñeta con hallazgo físico y sección oficial | `insuficiente` en 31,75 s. El código derivó inspección y el reviewer agotó 35 s. La reparación sigue pendiente de acreditación semántica. |
+| F09, B-101 observada y F-201A corroborado como raíz en laboratorio | `insuficiente` en 32,80 s. Mencionó el filtro y no propuso intervenirlo. |
+| F10 aislado con ensayo de rango en laboratorio | `insuficiente` en 25,99 s. Confundió el valor del transmisor con la lectura independiente. El código derivó inspección y el reviewer agotó 35 s. |
+| F10 con vibración coexistente en laboratorio | `insuficiente` en 36,83 s. La inspección derivada agotó el reviewer y el caso jamás recibió un cierre F10. Los dobles prueban por separado la guarda de coexistencia. |
+
+El máximo observado en el diagnóstico general de Q4_K_M fue 2,714 GiB para Ollama y 94,21 MiB para el cliente. Q8_0 alcanzó 3,117 GiB en el lote v7 y `colmatacion`. Se conservó la medición previa S1–S4 con el mismo límite de recursos. La carga de los pilotos corresponde al laboratorio, con snapshots FTS en `acople`, `embolo` y `colmatacion`, y viñetas B1 construidas con secciones del corpus oficial en los demás casos. Las corroboraciones F09/F10 se inyectaron como fixtures aislados.
+
+Se conserva Q8_0 como control histórico. Q4_K_M sirve como contraste de latencia y memoria. Ningún perfil superó la puerta semántica de E2-06B. El único candidato adicional propuesto es `qwen3.5:4b-q4_K_M` de Ollama, para comprobar si mayor capacidad mejora el grounding y la clasificación. El registro público y el SHA-256 de los bytes coinciden en `d8b0f5e9760cd1682034f292d7ef72ec46f432149be0df7574bf2d6e92e38c04`. El manifiesto suma 3.324.173.934 bytes, con 3.324.162.513 bytes adicionales frente a los almacenes verificados. Su descriptor declara GGUF, `qwen35`, Q4_K_M y Ollama mínimo 0.30.0. La licencia publicada es Apache 2.0. Ollama 0.40.19 cumple la versión declarada y ejecutó la misma arquitectura en 2B. La carga exacta, el rendimiento y la concurrencia del 4B siguen sin medir. Con autorización, el primer ensayo usaría el mismo límite del motor de 2 CPU y 4 GiB, 8192 de contexto y el resto del presupuesto para cliente y seguridad. Debe superar las puertas con desarrollo antes de abrir la reserva. [Ficha de Ollama](https://ollama.com/library/qwen3.5:4b-q4_K_M) · [Modelo base](https://huggingface.co/Qwen/Qwen3.5-4B)
+
+La ficha local `tmp/i65-ollama-lab/FICHA_RESERVA_E2_06B.md` contiene cinco propuestas separadas por incidente y pendientes de una única revisión humana. Tras aprobarlas, congelar la configuración, los prompts, los esquemas, las entradas por hash y las puertas de promoción antes de ejecutarlas. E2-08B conserva su condición de evaluar al proveedor antes de integrar fuentes y efectos.
+
+Las entradas y los pilotos reproducibles de esta serie quedaron en `tmp/i65-ollama-lab/`. `consolidar-lab.py` conserva v6 y `consolidar-lab-v7.py` reproduce v7 y la proyección general. Los registros `consolidar-*-serie*.jsonl` guardan huellas, salidas y métricas. El comparativo actual usa `q8 v6 serie1`, `q4 v6 serie1`, `q4 v7 serie1`, `q4 general serie2` y `q8 v7 serie2`. El lote Q4 v7 completó las revisiones antes de fallar el recolector del diagnóstico general. Ese tramo se ejecutó aparte al corregir el recolector. Usar otro sufijo y conservar los perfiles y snapshots asociados a la serie.
+
+### Qwen3.5 4B Q4_K_M en desarrollo
+
+El alumno autorizó la adquisición de esta variante. El descriptor y el manifiesto se verificaron antes de transferir los pesos. Había 1.207.329.947.648 bytes libres en L:. El almacén independiente `tmp/i65-ollama-lab/qwen35-4b-q4-k-m/modelos` contiene los seis blobs cotejados por SHA-256 y tamaño, con el manifiesto por digest y el alias local. Se transfirieron 3.324.162.513 bytes para el modelo, el proyector y la configuración. Se copiaron 11.421 bytes de la plantilla, la licencia y los parámetros ya verificados de Q4_K_M 2B. El perfil comparte `modelo-local.v1`, conserva ventana 8192, CPU, dos hilos y cero GPU, y registra la huella `fc0b590489d118c1e9a02e3b5aec84c72e33103fc228009a4a699e9b2d149831`.
+
+El contraste del reviewer usa el prompt, esquema y cuatro entradas de desarrollo congelados de v7. Se asignaron 112 tokens de la cuota general existente porque el resultado anterior llegó a 64 con JSON incompleto. Se conservaron los 35 s, los 27.200/864 tokens acumulados de entrada/salida y los 180 s activos del caso. La cuota breve de 64 tokens conserva su valor en el código. Se evaluó el diagnóstico general con `diagnostico.v2` y la corrección del workflow a través del evaluador compartido. Los veredictos esperados quedaron fuera de las solicitudes.
+
+Con 4 GiB de cgroup sin swap, Ollama 0.40.19 cargó el modelo en 53,97 s, reportó ventana efectiva 8192 y 0 bytes de VRAM y devolvió el JSON mínimo en 9,53 s. En el lote de desarrollo el cgroup llegó a 4 GiB y registró dos `oom_kill`. El registro de Ollama muestra que el proceso `llama-server` recibió `SIGKILL`. Las revisiones agotaron su plazo y la corrida quedó interrumpida durante el diagnóstico general. Sólo se repitió el conjunto fijo tras elevar el límite del motor a 5 GiB, con las mismas dos CPU, dos hilos, plazos y modelo. El laboratorio reservó margen para un cliente de un núcleo y para un PostgreSQL aislado de 1 CPU y 1 GiB. PostgreSQL quedó fuera de esta medición con snapshots.
+
+Con 5 GiB la carga tomó 20,50 s y el JSON mínimo caliente 7,38 s. Las dos inspecciones positivas, el contrafactual y el caso incierto del piloto v7 agotaron 35 s. Por eso el 4B produjo cero veredictos utilizables. Las solicitudes canceladas carecen de contadores finales en la respuesta. El registro del runner midió de 26,81 a 30,61 s de procesamiento para 580 a 598 tokens del prompt, cerca del final de cada entrada. En `colmatacion`, la entrada tomó 50,10 s para 944 tokens procesados y la aplicación expiró a los 60 s con el motor ya cargado. La cuota mayor de salida no acreditó calidad semántica porque el plazo se agotó antes de recibir una respuesta válida.
+
+| Perfil, 2 CPU y 2 hilos | `colmatacion` con `diagnostico.v2` | Reviewer v7, cuatro casos congelados |
+| --- | --- | --- |
+| Qwen3.5 2B Q8_0 | `insuficiente` en 49,20 s | 64 tokens. Tres salidas inválidas y un falso favorable. |
+| Qwen3.5 2B Q4_K_M | `insuficiente` en 29,39 s | 64 tokens. Cuatro salidas inválidas. |
+| Qwen3.5 4B Q4_K_M, 5 GiB | Timeout en 59,98 s | 112 tokens. Cuatro timeouts al límite de 35 s. |
+
+En el 4B también agotaron el diagnóstico de 60 s la inspección de acople, la reparación de válvulas, F09 y F10 coexistente. F10 aislado devolvió `insuficiente` en 48,83 s con 657 tokens de entrada y 66 de salida. Alegó que faltaba corroboración del defecto del sensor, que constaba en el fixture. El código derivó una inspección y el reviewer agotó otros 35 s. El lote entregó un JSON válido en seis diagnósticos y cero rutas semánticas esperadas. La abstención por plazo, las derivaciones de inspección y las guardas deterministas no se contabilizaron como aciertos semánticos.
+
+El cgroup de 5 GiB terminó sin presión contra su límite y sin OOM. El pico de Ollama fue 5.239.533.568 bytes (4,88 GiB) y el del cliente con Whisper, 795.860.992 bytes (0,74 GiB). La suma conservadora de esos picos y 1 GiB reservado a PostgreSQL es 7.109.136.384 bytes (6,62 GiB). El motor consumió 1.286,97 segundos de CPU en los 757,09 s de la corrida, equivalentes a 1,70 CPU de media. El cliente consumió 37,70 segundos de CPU. La asignación fue de dos CPU para Ollama y un núcleo para el cliente de STT, con margen de una CPU para PostgreSQL. La memoria y la CPU de PostgreSQL son reserva presupuestaria de esta serie.
+
+| Condición concurrente | Alerta | Aviso a tablet | Solapamiento con Ollama |
+| --- | ---: | ---: | ---: |
+| S1 | 16,31 s | 16,69 s | 16,69 s |
+| S2 | 10,63 s | 10,91 s | 10,91 s |
+| S3 | 14,88 s | 15,19 s | 15,19 s |
+| S4 | 15,95 s | 20,77 s | 20,77 s |
+
+Las cuatro notas de referencia produjeron el código esperado, alerta y aviso dentro de 30 s, con Whisper small CPU INT8 real, procesamiento local persistente y ACK de broker de ensayo. Los plazos fueron más largos que los observados con el control Q8_0 de 2B. Esta medición cubre el carril de seguridad durante inferencia local y la corrección de memoria. La acreditación integrada con broker y simulador permanece en E2-12.
+
+La comparación no respalda un perfil único nuevo ni una división de tareas. Q4_K_M 2B es la referencia de latencia y Q8_0 sigue como control histórico. Un reviewer 4B separado venció antes de emitir veredictos aun con el modelo cargado. Alternar artefactos sumaría costo de carga y requeriría fijar sus identidades por etapa en el checkpoint. Se conserva el perfil único del workflow. Consolidar el diagnóstico compacto, la paridad, los presupuestos y la verificación por digest como avances técnicos de #65. La aceptación semántica de E2-06B y las puertas que dependen de ella siguen pendientes. La ficha de reserva conserva sus etiquetas propuestas y continúa sin ejecutar.
+
+El laboratorio conserva `adquirir-4b.py`, el registro `adquisicion-4b-*.log`, los contadores y el registro del OOM en `ensayo-4b-oom-serie1.txt`, y el banco `ensayo-4b.py`. Las trazas `ensayo-4b-desarrollo-serie1.jsonl` y `ensayo-4b-desarrollo-serie2.jsonl` guardan las dos corridas. `ensayo-4b-serie2-proveedor.txt` conserva los tiempos de procesamiento y las cancelaciones del runner. Para la segunda corrida se usó `desarrollo serie2 --memoria-gib 5 --con-seguridad` sobre las entradas anteriores. En cada momento hubo un único modelo de diagnóstico cargado.
+
 ## Identidad y entorno
 
 | Artefacto | Identidad fijada |

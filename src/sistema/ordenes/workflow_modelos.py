@@ -9,6 +9,7 @@ from pydantic import AwareDatetime, Field, model_validator
 from sistema.context_builder_models import EntradaCasoDiagnostico, ResultadoContexto
 from sistema.ordenes.diagnostico_modelos import (
     AnalisisMantenimiento, Motivo, PresupuestoInferencia, ReferenciaEvidencia, RutaDiagnostico, TrazaInferencia,
+    VeredictoSemantico,
 )
 from sistema.ordenes.estados import Autoridad
 from sistema.ordenes.modelos import ContratoOrden, IdentidadOrden, Identificador, PropuestaOrden, Revision
@@ -99,6 +100,13 @@ class RevisionCandidato(ContratoOrden):
     motivo: Motivo
     capa: Literal["determinista", "semantica"] | None = Field(default=None, exclude_if=lambda valor: valor is None)
     traza: TrazaInferencia | None = Field(default=None, exclude_if=lambda valor: valor is None)
+    veredicto: VeredictoSemantico | None = Field(default=None, exclude_if=lambda valor: valor is None)
+
+    @model_validator(mode="after")
+    def veredicto_coherente(self):
+        if self.veredicto is not None and (self.capa != "semantica" or self.favorable != (self.veredicto == "favorable")):
+            raise ValueError("El veredicto debe corresponder a la decisión semántica")
+        return self
 
 
 class Preparacion(ContratoOrden):

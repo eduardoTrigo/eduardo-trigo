@@ -13,6 +13,8 @@ Motivo = Annotated[str, Field(pattern=r"\S", max_length=512)]
 RutaDiagnostico = Literal["candidato", "f09", "f10", "inspeccion", "insuficiente"]
 Cita = Annotated[str, Field(min_length=1, max_length=160)]
 EtapaInferencia = Literal["diagnostico", "correccion", "revisor"]
+VeredictoSemantico = Literal["favorable", "desfavorable", "incierto"]
+MetricaOllama = Literal["total_duration", "load_duration", "prompt_eval_duration", "eval_duration"]
 
 _PATRON_NOMBRE_MODELO = r"(?:[a-z][a-z0-9_.-]*/)?[a-z][a-z0-9_.-]*"
 _MAX_NOMBRE_MODELO = 100
@@ -63,7 +65,7 @@ class AnalisisMantenimiento(ContratoOrden):
 
 
 class JuicioSemantico(ContratoOrden):
-    veredicto: Literal["favorable", "desfavorable", "incierto"]
+    veredicto: VeredictoSemantico
     motivo: Motivo
 
 
@@ -105,6 +107,9 @@ class TrazaInferencia(ContratoOrden):
     limite_entrada: Revision | None = Field(default=None, exclude_if=lambda valor: valor is None)
     limite_salida: Revision | None = Field(default=None, exclude_if=lambda valor: valor is None)
     resultado: Identificador | None = Field(default=None, exclude_if=lambda valor: valor is None)
+    huella_solicitud: Sha256 | None = Field(default=None, exclude_if=lambda valor: valor is None)
+    validacion_ms: Revision | None = Field(default=None, exclude_if=lambda valor: valor is None)
+    metricas_ollama_ns: dict[MetricaOllama, Revision] = Field(default_factory=dict, exclude_if=lambda valor: not valor)
 
 
 class ErrorInferencia(CorteEjecucion):
