@@ -24,11 +24,12 @@ from sistema.ordenes.reglas_aprobacion import DecisionAutomatica, EvaluacionApro
 
 Rol = Literal["sistema", "planificador", "supervisor", "inspector"]
 Accion = Literal[
-    "enviar_revision", "aprobar_automaticamente", "aprobar", "rechazar", "registrar_ejecucion",
+    "enviar_revision", "reevaluar_pendiente", "aprobar_automaticamente", "aprobar", "rechazar", "registrar_ejecucion",
     "cerrar", "observar", "conciliar_aclaracion", "certificar",
 ]
 _TRANSICIONES = MappingProxyType({
     "enviar_revision": (EstadoOrden.borrador, EstadoOrden.pendiente, "sistema"),
+    "reevaluar_pendiente": (EstadoOrden.pendiente, EstadoOrden.pendiente, "sistema"),
     "aprobar_automaticamente": (EstadoOrden.borrador, EstadoOrden.aprobada, "sistema"),
     "aprobar": (EstadoOrden.pendiente, EstadoOrden.aprobada, "planificador"),
     "rechazar": (EstadoOrden.pendiente, EstadoOrden.rechazada, "planificador"),
@@ -38,6 +39,10 @@ _TRANSICIONES = MappingProxyType({
     "conciliar_aclaracion": (EstadoOrden.observada, EstadoOrden.ejecutada, "sistema"),
     "certificar": (EstadoOrden.ejecutada, EstadoOrden.certificada, "inspector"),
 })
+
+
+def rol_accion(accion: Accion) -> Rol:
+    return _TRANSICIONES[accion][2]
 
 
 class TransicionInvalida(ValueError):
@@ -100,6 +105,7 @@ class OrdenTrabajo(ContratoOrden):
     estado: EstadoOrden = EstadoOrden.borrador
     plan: PlanPublicable | None = None
     evaluacion: DecisionAutomatica | None = None
+    reevaluacion_pendiente: DecisionAutomatica | None = Field(default=None, exclude_if=lambda v: v is None)
     evaluacion_aprobacion: DecisionAutomatica | None = None
     historial: tuple[RegistroTransicion, ...] = ()
     liberacion: LiberacionEjecucion | None = None
@@ -112,13 +118,14 @@ class OrdenTrabajo(ContratoOrden):
 
     @property
     def costo_repuestos_usd(self) -> Decimal | None:
-        decision = self.evaluacion_aprobacion or self.evaluacion
+        decision = self.evaluacion_aprobacion or self.reevaluacion_pendiente or self.evaluacion
         return decision.costo_repuestos_usd if decision is not None else None
 
     @property
     def motivo(self) -> str | None:
         if self.estado == EstadoOrden.pendiente and self.evaluacion:
-            return self.evaluacion.motivo
+            decision = self.reevaluacion_pendiente or self.evaluacion
+            return decision.motivo or "La orden sigue sujeta a decisión del planificador"
         if self.estado in (EstadoOrden.rechazada, EstadoOrden.observada) and self.ultima_transicion:
             return self.ultima_transicion.comando.motivo
         return None
@@ -154,7 +161,8 @@ class OrdenTrabajo(ContratoOrden):
                 self.evaluacion is None or self.plan is None or self.evaluacion.identidad != identidad
                 or self.evaluacion.instante.astimezone(timezone.utc) != inicial.comando.ts.astimezone(timezone.utc)
                 or self.evaluacion.estado_propuesto != inicial.destino
-                or self.evaluacion.plan_publicable != self.plan
+                or self.evaluacion.plan_publicable is None
+                or self.reevaluacion_pendiente is None and self.evaluacion.plan_publicable != self.plan
             ):
                 raise ValueError("La decisión inicial requiere una evaluación de la misma orden y revisión")
         elif self.evaluacion:
@@ -166,6 +174,14 @@ class OrdenTrabajo(ContratoOrden):
                 raise ValueError("El borrador requiere evaluación de su propio plan y revisión")
         elif self.plan is not None:
             raise ValueError("El borrador necesita una evaluación para presentar un plan publicable")
+
+        reevaluacion = next((r.comando for r in reversed(self.historial) if r.comando.accion == "reevaluar_pendiente"), None)
+        vigente = self.reevaluacion_pendiente
+        if (reevaluacion is None) != (vigente is None) or vigente is not None and (
+            vigente.identidad != self.identidad.model_copy(update={"revision": reevaluacion.revision_esperada})
+            or vigente.instante != reevaluacion.ts or vigente.plan_publicable != self.plan
+        ):
+            raise ValueError("Reevaluación incompatible con la revisión pendiente")
 
         aprobacion = next((r for r in self.historial if r.destino == EstadoOrden.aprobada), None)
         if not self._respalda(aprobacion, self.liberacion, "liberacion") or (
@@ -226,8 +242,9 @@ def _evaluar_transicion(orden, cmd, evaluacion, destino) -> DecisionAutomatica:
         raise TransicionInvalida("La decisión requiere una evaluación de esta revisión en el instante del comando")
     decision = evaluar_aprobacion(evaluacion)
     if (
-        decision.plan_publicable != orden.plan
-        or cmd.accion != "aprobar" and decision.estado_propuesto != destino
+        decision.plan_publicable is None
+        or cmd.accion != "reevaluar_pendiente" and decision.plan_publicable != orden.plan
+        or cmd.accion not in ("aprobar", "reevaluar_pendiente") and decision.estado_propuesto != destino
     ):
         raise TransicionInvalida("La decisión evaluada no autoriza este plan y transición")
     if destino == EstadoOrden.aprobada and decision.costo_repuestos_usd is None:
@@ -277,8 +294,11 @@ def aplicar_transicion(
         raise TransicionInvalida("La orden todavía carece de un plan publicable")
 
     decision, autorizada = orden.evaluacion, orden.evaluacion_aprobacion
+    reevaluacion = orden.reevaluacion_pendiente
     if origen == EstadoOrden.borrador:
         decision = _evaluar_transicion(orden, comando, evaluacion, destino)
+    if accion == "reevaluar_pendiente":
+        reevaluacion = _evaluar_transicion(orden, comando, evaluacion, destino)
     if destino == EstadoOrden.aprobada:
         autorizada = decision if origen == EstadoOrden.borrador else _evaluar_transicion(orden, comando, evaluacion, destino)
     requiere_motivo = accion in ("rechazar", "observar") or (
@@ -299,7 +319,8 @@ def aplicar_transicion(
     try:
         return OrdenTrabajo(
             identidad=orden.identidad.model_copy(update={"revision": orden.identidad.revision + 1}),
-            ts=comando.ts, estado=destino, plan=orden.plan, evaluacion=decision, historial=(*orden.historial, registro),
+            ts=comando.ts, estado=destino, plan=reevaluacion.plan_publicable if reevaluacion else orden.plan,
+            evaluacion=decision, reevaluacion_pendiente=reevaluacion, historial=(*orden.historial, registro),
             evaluacion_aprobacion=autorizada,
             liberacion=liberacion if destino == EstadoOrden.aprobada else orden.liberacion,
             cierre=cierre if destino == EstadoOrden.ejecutada else orden.cierre,

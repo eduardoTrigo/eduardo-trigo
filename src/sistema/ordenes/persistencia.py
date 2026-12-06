@@ -120,6 +120,15 @@ class RepositorioOrdenes:
         with self.transaccion() as db:
             return self._obtener(db, orden_id, revision)
 
+    def listar(self, despues_de: str = "", *, limite: int = 20) -> tuple[OrdenTrabajo, ...]:
+        with self.transaccion() as db:
+            filas = db.execute("""
+                SELECT r.documento, r.version, r.costo_usd FROM ordenes.orden o
+                JOIN ordenes.revision r ON (r.orden_id, r.revision) = (o.id, o.revision)
+                WHERE o.id > %s ORDER BY o.id LIMIT %s
+            """, (despues_de, limite)).fetchall()
+            return tuple(self._decodificar(fila) for fila in filas)
+
     @staticmethod
     def _obtener(db, orden_id: str, revision: int | None = None) -> OrdenTrabajo | None:
         if revision is None:
@@ -132,14 +141,16 @@ class RepositorioOrdenes:
             fila = db.execute("""
                 SELECT documento, version, costo_usd FROM ordenes.revision WHERE orden_id = %s AND revision = %s
             """, (orden_id, revision)).fetchone()
-        if fila:
-            if fila[1] != VERSION_PERSISTENCIA:
-                raise ConflictoOrden("Versión de persistencia de orden incompatible")
-            orden = desde_jsonb(OrdenTrabajo, fila[0])
-            if orden.costo_repuestos_usd != fila[2]:
-                raise ConflictoOrden("El costo persistido no coincide con la evaluación de la revisión")
-            return orden
-        return None
+        return RepositorioOrdenes._decodificar(fila) if fila else None
+
+    @staticmethod
+    def _decodificar(fila) -> OrdenTrabajo:
+        if fila[1] != VERSION_PERSISTENCIA:
+            raise ConflictoOrden("Versión de persistencia de orden incompatible")
+        orden = desde_jsonb(OrdenTrabajo, fila[0])
+        if orden.costo_repuestos_usd != fila[2]:
+            raise ConflictoOrden("El costo persistido no coincide con la evaluación de la revisión")
+        return orden
 
     @staticmethod
     def _snapshot(db, orden_id: str, revision: int) -> EvaluacionAprobacion:
@@ -154,7 +165,9 @@ class RepositorioOrdenes:
     def _antecedentes_graves(db, orden_id: str, revision: int) -> tuple[EvaluacionAprobacion, ...]:
         filas = db.execute("""
             SELECT snapshot FROM ordenes.revision WHERE orden_id = %s AND revision <= %s
-            AND documento #> '{evaluacion,motivos}' @> '[{"codigo":"danio_estructural_grave"}]'::jsonb
+            AND snapshot IS NOT NULL
+            AND COALESCE(documento #> '{reevaluacion_pendiente,motivos}', documento #> '{evaluacion,motivos}')
+                @> '[{"codigo":"danio_estructural_grave"}]'::jsonb
             ORDER BY revision DESC
         """, (orden_id, revision)).fetchall()
         return tuple(desde_jsonb(EvaluacionAprobacion, snapshot) for (snapshot,) in filas)

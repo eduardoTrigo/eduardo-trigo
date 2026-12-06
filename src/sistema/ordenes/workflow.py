@@ -13,7 +13,7 @@ from sistema.context_builder import ErrorContexto
 from sistema.execution_budget import AisladorLecturas, ConsumoEjecucion, ControlEjecucion, CorteEjecucion, PresupuestoEjecucion
 from sistema.ordenes.acreditacion import AcreditacionObsoleta, AcreditadorOperativo, ResultadoAcreditacion, TrabajoAcreditacion
 from sistema.ordenes.catalogo import consolidar_repuestos
-from sistema.ordenes.checkpoint import CheckpointOrdenes, RepositorioCheckpoints
+from sistema.ordenes.checkpoint import VERSION_WORKFLOW, CheckpointOrdenes, RepositorioCheckpoints
 from sistema.ordenes.configuracion_modelo import CONTROL_HISTORICO, ConfiguracionModeloLocal
 from sistema.ordenes.diagnostico import PROMPT_INSPECCION, PROMPT_REVISOR_BREVE, AdaptadorDiagnostico
 from sistema.ordenes.diagnostico_modelos import ErrorInferencia
@@ -31,8 +31,7 @@ from sistema.postgres import conectar_postgres
 from sistema.vision_evidencia import aplicar_riesgo_visual
 
 
-VERSION_WORKFLOW = "e2-04.v1"
-_QUIETOS = frozenset(("aprobada", "sin_orden", "pendiente", "bloqueado", "espera_evidencia"))
+_QUIETOS = frozenset(("aprobada", "rechazada", "sin_orden", "pendiente", "bloqueado", "espera_evidencia"))
 _ESPERAS = {"pendiente": "planificador", "espera_evidencia": "evidencia"}
 logger = logging.getLogger(__name__)
 
@@ -175,7 +174,7 @@ class WorkflowOrdenes:
         estado = self._restaurar_perfil(desde_jsonb(EstadoWorkflow, previo.estado))
         if estado.acreditacion_operativa != (self.acreditador is not None):
             raise ConflictoOrden("El modo de acreditación del checkpoint no coincide con el de ejecución")
-        if nodo in ("espera_evidencia", "sin_orden"):
+        if nodo in ("espera_evidencia", "sin_orden", "pendiente"):
             try:
                 caso = self._caso(correlation_id)
             except ValidationError:
@@ -196,7 +195,7 @@ class WorkflowOrdenes:
             confirmado = self.repo.recuperar_borrador(estado.preparacion.evaluacion)
             if confirmado is not None:
                 return self._despues_borrador(previo, estado, confirmado)
-        if previo.intentos and nodo in ("decidir", "revision"):
+        if previo.intentos and nodo in ("decidir", "revision", "renovar_pendiente"):
             confirmado = self.servicio.recuperar(estado.solicitud)
             if confirmado is not None:
                 return self._despues_comando(previo, estado, confirmado)
@@ -248,7 +247,7 @@ class WorkflowOrdenes:
                     return self._cerrar(preparado, reservado, "espera_evidencia", "entrada_invalida")
             raise
         except TransicionInvalida:
-            if nodo != "revision":
+            if nodo not in ("revision", "renovar_pendiente"):
                 raise
             return self._cerrar(preparado, reservado, "espera_evidencia", "reevaluacion_no_autoriza_revision")
         except ValidationError:
@@ -314,16 +313,21 @@ class WorkflowOrdenes:
             return self._despues_revisor, RevisionCandidato.model_validate(revision)
         if nodo == "acreditar":
             existente = self.repo.obtener(id_orden(caso.correlation_id))
-            if existente is not None and existente.estado != EstadoOrden.borrador:
+            renovar = (existente is not None and existente.estado == EstadoOrden.pendiente
+                       and existente.identidad.id == estado.orden_id)
+            if existente is not None and existente.estado != EstadoOrden.borrador and not renovar:
                 raise ConflictoOrden("El caso ya tiene una orden decidida")
-            identidad = existente.identidad.model_copy(update={"revision": existente.identidad.revision + 1}) if existente else (
-                IdentidadOrden(id=id_orden(caso.correlation_id), revision=0, correlation_id=caso.correlation_id,
-                               evento_ids=tuple(dict.fromkeys(r.evento_id for r in caso.referencias)),
-                               equipo_observado=caso.observado)
-            )
+            if renovar:
+                identidad = existente.identidad
+            elif existente is not None:
+                identidad = existente.identidad.model_copy(update={"revision": existente.identidad.revision + 1})
+            else:
+                identidad = IdentidadOrden(id=id_orden(caso.correlation_id), revision=0, correlation_id=caso.correlation_id,
+                                           evento_ids=tuple(dict.fromkeys(r.evento_id for r in caso.referencias)),
+                                           equipo_observado=caso.observado)
             contexto = estado.contexto.diagnostico if estado.contexto else None
             if contexto is not None and not self._diagnostico_acreditado(estado):
-                return self._despues_acreditar, (identidad, None)
+                return self._despues_acreditar, (identidad, None, renovar)
             if self.acreditador is None:
                 datos = self._leer(estado, plazo, lambda: self.adaptadores.preparar(
                     caso, estado.diagnostico, identidad, plazo,
@@ -344,7 +348,7 @@ class WorkflowOrdenes:
                     if datos is not None and contexto is not None:
                         entrada = aplicar_riesgo_visual(datos.evaluacion, contexto, exigir_inspeccion_con_fotos=True)
                         datos = Preparacion(evaluacion=entrada, autoridad=datos.autoridad)
-            return self._despues_acreditar, (identidad, Preparacion.model_validate(datos) if datos is not None else None)
+            return self._despues_acreditar, (identidad, Preparacion.model_validate(datos) if datos is not None else None, renovar)
         return self._escribir_nodo(nodo, estado, checkpoint.deadline)
 
     def _diagnostico_acreditado(self, estado):
@@ -380,10 +384,10 @@ class WorkflowOrdenes:
                 raise AcreditacionObsoleta("hechos_operativos_vencidos")
             return ahora
 
-        opciones = {"verificar": verificar} if estado.acreditacion_operativa else {}
+        opciones = {"verificar": verificar} if estado.acreditacion_operativa or nodo == "renovar_pendiente" else {}
         if nodo == "borrador":
             return self._despues_borrador, self.repo.guardar_borrador(datos.evaluacion, **opciones)
-        if nodo in ("decidir", "revision"):
+        if nodo in ("decidir", "revision", "renovar_pendiente"):
             return self._despues_comando, self.servicio.ejecutar(datos, **opciones)
         raise ConflictoOrden("Cursor del workflow desconocido")
 
@@ -435,7 +439,7 @@ class WorkflowOrdenes:
         }), "diagnostico")
 
     def _despues_acreditar(self, previo, estado, resultado):
-        identidad, datos = resultado
+        identidad, datos, renovar = resultado
         if datos is None:
             return self._cerrar(previo, estado, "espera_evidencia", "hechos_operativos_ausentes")
         entrada, propuesta = datos.evaluacion, estado.diagnostico.propuesta
@@ -448,6 +452,9 @@ class WorkflowOrdenes:
         if (entrada.identidad != identidad or entrada.plan.equipo != propuesta.equipo or entrada.plan.tareas != propuesta.tareas
                 or not materiales_compatibles or datos.autoridad.rol != "sistema" or not datos.autoridad.vigente(entrada.instante)):
             return self._cerrar(previo, estado, "espera_evidencia", "acreditacion_incompatible")
+        if renovar:
+            solicitud = preparar_solicitud(datos, "reevaluar_pendiente")
+            return self._guardar(previo, estado.model_copy(update={"solicitud": solicitud}), "renovar_pendiente")
         return self._guardar(previo, estado.model_copy(update={"preparacion": datos, "orden_id": identidad.id}), "borrador")
 
     def _despues_borrador(self, previo, estado, orden):
@@ -466,7 +473,7 @@ class WorkflowOrdenes:
         actual = resultado.orden.estado
         if actual == EstadoOrden.aprobada:
             return self._cerrar(previo, estado, "aprobada", "aprobacion_confirmada", comandos)
-        if actual == EstadoOrden.pendiente:
+        if actual == EstadoOrden.pendiente and resultado.bloqueo is None:
             return self._cerrar(previo, estado, "pendiente", "revision_humana_confirmada", comandos)
         if (previo.nodo == "decidir" and decision is not None and decision.estado_propuesto == EstadoOrden.pendiente
                 and decision.plan_publicable == resultado.orden.plan):

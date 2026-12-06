@@ -5,19 +5,22 @@ from datetime import datetime, timezone
 from typing import Literal
 
 from planta_contrato import EstadoOrden
+from psycopg import Connection
 from psycopg.types.json import Jsonb
 from pydantic import model_validator
 
+from sistema.ordenes.checkpoint import RepositorioCheckpoints
 from sistema.ordenes.estados import (
     Autoridad, CierreVerificado, ComandoTransicion, HabilitaVerificada, LiberacionEjecucion,
-    OrdenTrabajo, TransicionInvalida, aplicar_transicion,
+    OrdenTrabajo, TransicionInvalida, aplicar_transicion, rol_accion,
 )
-from sistema.ordenes.modelos import ContratoOrden, Fuente
+from sistema.ordenes.inbox import InboxOrdenes
+from sistema.ordenes.modelos import ContratoOrden, Fuente, Identificador, Revision, TextoNoVacio
 from sistema.ordenes.persistencia import (
     ConflictoOrden, RepositorioOrdenes, VerificarOperacion, bloquear, desde_jsonb, documento, huella,
 )
 from sistema.ordenes.recursos import Almacen, capturar_recursos
-from sistema.ordenes.reglas_aprobacion import DecisionAutomatica, EvaluacionAprobacion, riesgo_resuelto
+from sistema.ordenes.reglas_aprobacion import DecisionAutomatica, EvaluacionAprobacion, evaluar_aprobacion, riesgo_resuelto
 
 
 logger = logging.getLogger(__name__)
@@ -38,6 +41,14 @@ class SolicitudComando(ContratoOrden):
     coordinacion: Fuente | None = None
     cierre: CierreVerificado | None = None
     habilita: HabilitaVerificada | None = None
+
+
+class DecisionHumana(ContratoOrden):
+    comando_id: Identificador
+    correlation_id: Identificador
+    revision_esperada: Revision
+    accion: Literal["aprobar", "rechazar", "cerrar", "observar"]
+    motivo: TextoNoVacio | None = None
 
 
 class ResultadoComando(ContratoOrden):
@@ -66,6 +77,58 @@ class ServicioOrdenes:
         with self.repositorio.transaccion() as db:
             return self._confirmado(db, solicitud.comando.id, huella(documento(solicitud)))
 
+    def decidir(self, orden_id: str, decision: DecisionHumana, autoridad: Autoridad, *, reloj=None) -> ResultadoComando:
+        """Aplica una decisión de la Central con hechos durables y hora del servidor."""
+        decision = DecisionHumana.model_validate(decision)
+        autoridad = Autoridad.model_validate(autoridad)
+        reloj = reloj or (lambda: datetime.now(timezone.utc))
+        if autoridad.rol != rol_accion(decision.accion) or not autoridad.vigente(reloj()):
+            raise TransicionInvalida("La decisión requiere una autoridad vigente para la acción")
+        comando_id = f"HITL-{huella(decision.comando_id)}"
+        firma = huella({"orden_id": orden_id, "decision": documento(decision),
+                        "actor": autoridad.actor_id, "rol": autoridad.rol})
+
+        def verificar(_db):
+            ahora = reloj()
+            if not autoridad.vigente(ahora):
+                raise TransicionInvalida("La acreditación de identidad venció durante la decisión")
+            return ahora
+
+        with self.repositorio.transaccion() as db:
+            bloquear(db, f"comando:{comando_id}")
+            verificar(db)
+            anterior = self._confirmado(db, comando_id, firma)
+            if anterior is not None:
+                return anterior
+            if autoridad.rol == "planificador":
+                db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 51))", (decision.correlation_id,))
+            actual = self._revisar_actual(db, orden_id, decision.revision_esperada)
+            if actual.identidad.correlation_id != decision.correlation_id:
+                raise ConflictoOrden("La correlación no coincide con la orden")
+            checkpoints = RepositorioCheckpoints(self.repositorio)
+            recibidas = None
+            if decision.accion == "aprobar":
+                recibidas = InboxOrdenes(self.repositorio).fijar_revision(db, decision.correlation_id)
+            espera = checkpoints.espera_planificador(db, actual, aprobar=decision.accion == "aprobar") if (
+                autoridad.rol == "planificador"
+            ) else None
+            if recibidas is not None and espera.estado["caso"]["recibidas"] != recibidas:
+                raise ConflictoOrden("La evidencia del incidente cambió desde la revisión humana")
+            instante = verificar(db)
+            comando = ComandoTransicion(id=comando_id, orden_id=orden_id, ts=instante, accion=decision.accion,
+                                        revision_esperada=decision.revision_esperada, motivo=decision.motivo)
+            entrada = None
+            if decision.accion == "aprobar":
+                snapshot = self.repositorio._snapshot(db, orden_id, decision.revision_esperada)
+                entrada = snapshot.model_copy(update={"identidad": actual.identidad, "instante": instante})
+            solicitud = SolicitudComando(comando=comando, autoridad=autoridad, evaluacion=entrada)
+            resultado = self._aplicar_y_registrar(db, actual, solicitud, firma, verificar)
+            if resultado.bloqueo is None and espera is not None:
+                checkpoints.resolver_planificador(db, espera, comando_id, aprobada=decision.accion == "aprobar")
+                self._verificar_vigencia(resultado, comando, verificar(db))
+        self._registrar_confirmacion(resultado)
+        return resultado
+
     @staticmethod
     def _confirmado(db, comando_id: str, firma: str) -> ResultadoComando | None:
         anterior = db.execute("SELECT huella, resultado FROM ordenes.comando WHERE id = %s", (comando_id,)).fetchone()
@@ -82,6 +145,8 @@ class ServicioOrdenes:
         cmd, autoridad = solicitud.comando, solicitud.autoridad
         if not autoridad.vigente(cmd.ts):
             raise TransicionInvalida("Autoridad no acreditada para el instante del comando")
+        if cmd.accion == "reevaluar_pendiente" and verificar is None:
+            raise TransicionInvalida("La reevaluación requiere un corte de evidencia acreditado")
         firma = huella(documento(solicitud))
         with self.repositorio.transaccion() as db:
             bloquear(db, f"comando:{cmd.id}")
@@ -89,30 +154,46 @@ class ServicioOrdenes:
             if anterior is not None:
                 return anterior
 
-            bloquear(db, f"orden:{cmd.orden_id}")
-            actual = self.repositorio._obtener(db, cmd.orden_id)
-            if actual is None or actual.identidad.revision != cmd.revision_esperada:
-                raise ConflictoOrden("La orden o su revisión esperada ya no está disponible")
-            if cmd.ts.astimezone(timezone.utc) < actual.ts.astimezone(timezone.utc):
-                raise TransicionInvalida("El comando es anterior a la revisión actual")
-            vigente_en = verificar(db) if verificar is not None else None
-            resultado = self._ejecutar(db, actual, solicitud, vigente_en)
-            db.execute("""
-                INSERT INTO ordenes.comando
-                    (id, orden_id, revision_esperada, revision_resultado, accion, actor,
-                     correlation_id, ts, huella, resultado)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-            """, (cmd.id, cmd.orden_id, cmd.revision_esperada, resultado.orden.identidad.revision,
-                  cmd.accion, autoridad.actor_id, actual.identidad.correlation_id, cmd.ts, firma,
-                  Jsonb(documento(resultado))))
-            if verificar is not None:
-                # Los bloqueos de recursos pueden consumir la vigencia del intento.
-                ahora = verificar(db)
-                liberacion = resultado.orden.liberacion
-                if cmd.accion in _APROBACIONES and liberacion is not None and not liberacion.fuente.vigente(ahora):
-                    raise LiberacionVencida
-        logger.info("Comando de orden confirmado", extra={"correlation_id": resultado.orden.identidad.correlation_id})
+            actual = self._revisar_actual(db, cmd.orden_id, cmd.revision_esperada)
+            resultado = self._aplicar_y_registrar(db, actual, solicitud, firma, verificar)
+        self._registrar_confirmacion(resultado)
         return resultado
+
+    def _revisar_actual(self, db, orden_id, revision_esperada):
+        bloquear(db, f"orden:{orden_id}")
+        actual = self.repositorio._obtener(db, orden_id)
+        if actual is None or actual.identidad.revision != revision_esperada:
+            raise ConflictoOrden("La orden o su revisión esperada ya no está disponible")
+        return actual
+
+    def _aplicar_y_registrar(self, db: Connection, actual: OrdenTrabajo, solicitud: SolicitudComando,
+                             firma: str, verificar: VerificarOperacion | None) -> ResultadoComando:
+        cmd = solicitud.comando
+        if cmd.ts.astimezone(timezone.utc) < actual.ts.astimezone(timezone.utc):
+            raise TransicionInvalida("El comando es anterior a la revisión actual")
+        vigente_en = verificar(db) if verificar is not None else None
+        resultado = self._ejecutar(db, actual, solicitud, vigente_en)
+        db.execute("""
+            INSERT INTO ordenes.comando
+                (id, orden_id, revision_esperada, revision_resultado, accion, actor,
+                 correlation_id, ts, huella, resultado)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        """, (cmd.id, cmd.orden_id, cmd.revision_esperada, resultado.orden.identidad.revision,
+              cmd.accion, solicitud.autoridad.actor_id, actual.identidad.correlation_id, cmd.ts, firma,
+              Jsonb(documento(resultado))))
+        if verificar is not None:
+            self._verificar_vigencia(resultado, cmd, verificar(db))
+        return resultado
+
+    @staticmethod
+    def _verificar_vigencia(resultado, cmd, ahora):
+        liberacion = resultado.orden.liberacion
+        if cmd.accion in _APROBACIONES and liberacion is not None and not liberacion.fuente.vigente(ahora):
+            raise LiberacionVencida
+
+    @staticmethod
+    def _registrar_confirmacion(resultado):
+        logger.info("Comando de orden confirmado", extra={"correlation_id": resultado.orden.identidad.correlation_id})
 
     def _ejecutar(self, db, actual: OrdenTrabajo, solicitud: SolicitudComando,
                   vigente_en: datetime | None = None) -> ResultadoComando:
@@ -126,7 +207,8 @@ class ServicioOrdenes:
             )
             if (actual.estado, solicitud.autoridad.rol, solicitud.almacen) != esperado:
                 raise TransicionInvalida("Estado, almacén o autoridad de aprobación inválidos")
-        if aprobacion or cmd.accion == "enviar_revision":
+        reevaluar = cmd.accion == "reevaluar_pendiente"
+        if aprobacion or cmd.accion == "enviar_revision" or reevaluar:
             if (
                 entrada is None or entrada.identidad != actual.identidad
                 or entrada.instante.astimezone(timezone.utc) != cmd.ts.astimezone(timezone.utc)
@@ -136,8 +218,18 @@ class ServicioOrdenes:
             anterior = self.repositorio._snapshot(db, cmd.orden_id, cmd.revision_esperada)
             if not entrada.catalogo.compatible_con(anterior.catalogo):
                 return ResultadoComando(orden=actual, bloqueo="catalogo_incompatible")
-            recursos = capturar_recursos(db, entrada, actual.plan, solicitud.almacen, vigente_en)
+            plan = actual.plan
+            if reevaluar:
+                if actual.estado != EstadoOrden.pendiente or solicitud.autoridad.rol != "sistema":
+                    raise TransicionInvalida("La reevaluación requiere una orden pendiente y autoridad del sistema")
+                preliminar = evaluar_aprobacion(entrada)
+                plan = preliminar.plan_publicable
+                if plan is None:
+                    return ResultadoComando(orden=actual, evaluacion=preliminar, bloqueo="evaluacion_pendiente")
+            recursos = capturar_recursos(db, entrada, plan, solicitud.almacen, vigente_en)
             entrada, decision = recursos.entrada, recursos.decision
+            if reevaluar and decision.plan_publicable is None:
+                return ResultadoComando(orden=actual, evaluacion=decision, bloqueo="evaluacion_pendiente")
         else:
             if entrada is not None:
                 raise TransicionInvalida("Esta transición no admite reevaluación de aprobación")
