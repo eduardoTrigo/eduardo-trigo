@@ -71,7 +71,7 @@ El perfil estándar usa Whisper `small` preparado localmente, procesamiento dete
 
 ## Arquitectura
 
-El agente y PostgreSQL se ejecutan en planta. STT, seguridad y los modelos que se seleccionen para Entrega 2 se ejecutan localmente bajo 4 CPU, 8 GB y sin GPU. El workflow de órdenes, el diagnóstico y el reviewer tienen recorridos de laboratorio. La acreditación operativa, la visión local, la Central y el cierre siguen en el plan. [Arquitectura actual y propuesta](docs/ARQUITECTURA.md) · [Plan E2](docs/PLAN_ENTREGA2.md) · [EA-001](docs/ACLARACIONES_ACADEMICAS.md)
+El agente y PostgreSQL se ejecutan en planta. STT, seguridad y los modelos que se seleccionen para Entrega 2 se ejecutan localmente bajo 4 CPU, 8 GB y sin GPU. El workflow de órdenes, el diagnóstico y el reviewer tienen recorridos de laboratorio. E2-07A incorpora un proveedor visual local experimental con identidad por digest y un arnés de evaluación. Su aceptación con fotografías y la integración operativa E2-08B están pendientes. [Plan E2](docs/PLAN_ENTREGA2.md) · [EA-001](docs/ACLARACIONES_ACADEMICAS.md) · [Validación visual](docs/VALIDACION_VISION_LOCAL.md)
 
 ## Ejecución con Docker
 

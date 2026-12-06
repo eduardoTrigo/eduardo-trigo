@@ -7,7 +7,9 @@ import pytest
 from planta_contrato import EstadoOrden
 from test_vision import ejecutar, respuesta, trabajo
 from test_vision_evidencia import caso_visual, contexto_visual
+from test_vision_ollama import observacion
 
+from sistema.ordenes.configuracion_modelo import CONTROL_HISTORICO
 from sistema.ordenes.modelos import (
     AplicabilidadTareas,
     Ejecutor,
@@ -29,6 +31,7 @@ from sistema.ordenes.reglas_aprobacion import (
 )
 from sistema.ordenes.workflow_modelos import CasoOrdenes, ContextoCaso, EstadoWorkflow, LimitesWorkflow, ReferenciaEvidencia
 from sistema.vision_evidencia import aplicar_riesgo_visual
+from sistema.vision_modelos import ConfiguracionVisionLocal, ConsumoVision, ObservacionVisualLocal, ResultadoVision
 
 
 def con_precio(entrada, valor):
@@ -206,6 +209,32 @@ def test_danio_visual_vigente_impide_aprobar_y_no_traslada_acreditacion(entrada,
     otra_orden = entrada.model_copy(update={"identidad": otra_identidad, "riesgo": Hecho[RiesgoEstructural]()})
     assert aplicar_riesgo_visual(otra_orden, contexto) == otra_orden
     assert motivos(evaluar_aprobacion(otra_orden)) == ("riesgo_estructural_no_verificado",)
+
+
+def test_incertidumbre_local_y_revision_estrictamente_posterior(entrada, instante, fuente):
+    configuracion = ConfiguracionVisionLocal(proveedor="ollama", endpoint="http://127.0.0.1:11434",
+                                             motor=CONTROL_HISTORICO, pesos="b" * 64)
+    t = trabajo(correlation_id=entrada.identidad.correlation_id, evento_id=entrada.identidad.evento_ids[0],
+                equipo=entrada.identidad.equipo_observado, capturada_en=instante - timedelta(minutes=1),
+                corte=instante, configuracion=configuracion)
+    valores = observacion(t, abstencion="Guarda parcialmente ocluida", calidad="insuficiente", evaluacion_estructural={
+        "estado": "indeterminada", "componente": "acople", "zona": None, "evidencia": None,
+    })
+    obs = ObservacionVisualLocal.model_validate(valores | {"hallazgos": (), "incertidumbres": (), "contradicciones": ()})
+    resultado = ResultadoVision(trabajo=t, observacion=obs, consumo=ConsumoVision(latencia_ms=1))
+    contexto = contexto_visual(caso_visual(t), resultado)
+    empate = aplicar_riesgo_visual(entrada, contexto)
+    decision = evaluar_aprobacion(empate)
+    assert estados(decision) == ("cumple",) * 5
+    assert motivos(decision) == ("riesgo_estructural_no_verificado",)
+    assert decision.estado_propuesto == EstadoOrden.pendiente
+
+    posterior = entrada.model_copy(update={"riesgo": entrada.riesgo.model_copy(update={"fuente": fuente(
+        "inspeccion", observada_en=t.capturada_en + timedelta(microseconds=1),
+    )})})
+    assert aplicar_riesgo_visual(posterior, contexto) == posterior
+    grave = posterior.model_copy(update={"riesgo": actualizar_hecho(posterior.riesgo, resultado="grave")})
+    assert aplicar_riesgo_visual(grave, contexto) == grave
 
 
 def _trabajo_riesgo(entrada, capturada_en, *, evento=0, equipo=None, corte=None, ruta="/media/fotos/danio.png"):

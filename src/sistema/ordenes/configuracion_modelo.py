@@ -1,16 +1,27 @@
 """Identidad y política de ejecución del diagnóstico local y su reviewer."""
 
 import json
+import re
 from pathlib import Path
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 
 from pydantic import Field, field_validator, model_validator
 
+from sistema.ollama_contratos import DIGEST, MODELO, VERSION, objeto_sin_duplicados
 from sistema.ordenes.diagnostico_modelos import EtiquetaModeloLocal, NombreModeloLocal, PresupuestoInferencia
 from sistema.ordenes.modelos import ContratoOrden, Identificador
 from sistema.ordenes.persistencia import huella
-from sistema.part_ollama import DIGEST, MODELO, VERSION, _objeto_sin_duplicados
 from sistema.plant_tool_models import Sha256
+
+
+_LOOPBACK = re.compile(r"http://(?:127\.0\.0\.1|\[::1\])(?::[1-9][0-9]{0,4})?/?")
+
+
+def normalizar_endpoint_ollama(url: str) -> str:
+    if not _LOOPBACK.fullmatch(url) or (urlsplit(url).port or 80) > 65_535:
+        raise ValueError("El laboratorio requiere un endpoint HTTP en loopback, sin credenciales")
+    return url.rstrip("/")
 
 
 class ConfiguracionModeloLocal(ContratoOrden):
@@ -79,5 +90,5 @@ def cargar_configuracion(selector: str = "historico") -> ConfiguracionModeloLoca
         datos = archivo.read(16_385)
     if len(datos) > 16_384:
         raise ValueError("Configuración de modelo demasiado grande")
-    json.loads(datos, object_pairs_hook=_objeto_sin_duplicados)
+    json.loads(datos, object_pairs_hook=objeto_sin_duplicados)
     return ConfiguracionModeloLocal.model_validate_json(datos)

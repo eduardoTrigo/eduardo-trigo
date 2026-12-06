@@ -146,6 +146,7 @@ Este registro conserva el motivo y el estado de cada decisión. El seguimiento d
 
 - **Decisión** · Aplicar EA-001. Mantener el límite conjunto de 4 CPU, 8 GB y cero GPU. Elegir artefacto por tarea con digest, configuración y medidas reproducibles. Conservar FTS, Whisper small y Qwen3.5 2B Q8_0 como controles. El alumno decide sobre una eventual sustitución a partir de resultados reproducibles, justificación técnica, impacto, compatibilidad y riesgo académico frente al requisito escrito de continuidad. El transporte NVIDIA queda como antecedente y las fotos permanecen en planta.
 - **Aceptación** · Comparar artefactos por tarea con el pipeline y sus validadores. Para visión, acreditar identidad, abstención y daño grave en reserva. Mantener trabajo durable local y sincronización de enlace con métricas propias. [Política de decisión](ACLARACIONES_ACADEMICAS.md#política-de-decisión-del-alumno) · [Protocolo](PROTOCOLO_MODELOS_LOCALES.md)
+- **Aplicación en #69** · Ollama por loopback permite cotejar los artefactos Qwen disponibles sin ampliar el transporte. La evaluación estructural explícita permite distinguir una vista suficiente de una salida vacía. La selección se mantiene experimental hasta comprobar capacidad, riesgo y cuota con fotografías autorizadas. [Especificación](SPEC_VISION_NVIDIA.md#proveedor-local-e2-07a) · [Inventario](VALIDACION_VISION_LOCAL.md)
 
 ## DT-24 · Componer el núcleo agéntico y conservar el cursor durable como referencia
 

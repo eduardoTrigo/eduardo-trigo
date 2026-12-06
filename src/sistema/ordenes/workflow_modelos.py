@@ -17,7 +17,8 @@ from sistema.ordenes.persistencia import documento, huella
 from sistema.ordenes.reglas_aprobacion import EvaluacionAprobacion
 from sistema.ordenes.servicio import SolicitudComando
 from sistema.plant_tool_models import Codigo, Sha256
-from sistema.vision_evidencia import coincide_vision, trabajos_graves_visuales
+from sistema.vision_evidencia import coincide_vision, resultados_visuales
+from sistema.vision_modelos import ConfiguracionVisionLocal
 
 
 MAX_EVIDENCIAS = 100
@@ -190,8 +191,12 @@ def clasificar_diagnostico(observado: str, contexto: ContextoCaso, diagnostico: 
     hallazgos = (*contexto.hallazgos, *(p.hallazgo for p in contexto.corroboraciones))
     respaldados = {(h.tipo, h.equipo) for h in hallazgos if h.referencia in diagnostico.referencias}
     if ruta == "f10":
-        if contexto.diagnostico and any(t.equipo == observado for t in trabajos_graves_visuales(contexto.diagnostico)):
-            return "espera_evidencia", "danio_estructural_grave"
+        if contexto.diagnostico:
+            visuales = tuple(r for r in resultados_visuales(contexto.diagnostico) if r.trabajo.equipo == observado)
+            if any(r.estado_visual == "grave" for r in visuales):
+                return "espera_evidencia", "danio_estructural_grave"
+            if any(isinstance(r.trabajo.configuracion, ConfiguracionVisionLocal) and r.revision_humana for r in visuales):
+                return "espera_evidencia", "riesgo_estructural_no_verificado"
         sensores = {h.referencia for h in hallazgos if h.tipo == "f10" and h.equipo == observado
                     and h.referencia in diagnostico.referencias}
         if contexto.diagnostico:

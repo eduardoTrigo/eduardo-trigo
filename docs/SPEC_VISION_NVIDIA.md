@@ -2,7 +2,7 @@
 
 El [Issue #57](https://github.com/eduardoTrigo/eduardo-trigo/issues/57) cubre M-01, M-02, C-01, D-06, D-07, DUR-03, E-01 y E-02. El Anexo de Entrega 2 pide analizar empaquetaduras, correas, acoples, manómetros y filtros con un modelo de visión NVIDIA de la lista cerrada. El daño estructural grave exige revisión humana. Las alertas de seguridad se completan localmente durante el corte de enlace. [Plan](PLAN_ENTREGA2.md) · [Trazabilidad](TRAZABILIDAD_ENTREGA2.md) · [Rúbrica oficial](https://github.com/NovitSoftware/academia2026-tp/blob/d361e2d13c64fb1c76e83a1bad54b6003af4f58e/correccion/rubrica.yaml)
 
-**Política vigente** · [EA-001](ACLARACIONES_ACADEMICAS.md#ea-001--modelos-exclusivamente-locales) orienta el despliegue a inferencia exclusivamente local. El adaptador NVIDIA y sus pruebas son evidencia histórica del contrato, la validación y el veto. La opción local se especifica al final de este documento. Su calidad visual todavía requiere ensayos con datos autorizados.
+**Política vigente** · [EA-001](ACLARACIONES_ACADEMICAS.md#ea-001--modelos-exclusivamente-locales) exige inferencia local. El [Issue #69](https://github.com/eduardoTrigo/eduardo-trigo/issues/69) define E2-07A. El adaptador NVIDIA y sus pruebas conservan la evidencia histórica del contrato, la validación y el veto.
 
 ## Modelo y permiso en el diseño histórico
 
@@ -14,7 +14,7 @@ El candidato histórico fue `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning` con 
 flowchart LR
     B1[Evento y foto B1] --> P[Asociación confirmada del parte]
     P --> J[Trabajo visual con huella]
-    J --> V[Adaptador aislado NVIDIA]
+    J --> V[Proveedor local Ollama autorizado]
     V --> R[Resultado o fallo tipado]
     R --> C[Contexto y riesgo conservador]
     C --> S[Reglas y ServicioOrdenes]
@@ -31,7 +31,7 @@ El techo local es 512 KiB por foto, tanto para el original como para el PNG envi
 
 El código histórico conserva la URL fijada, la guarda de permiso y credencial, y el transporte por `enlace:3128` sin redirecciones. La integración operativa propuesta mantiene las fotos en planta y deja este adaptador fuera de las rutas de ejecución y fallback.
 
-El Context Builder acepta resultados que coinciden con la revisión y foto del incidente, los incluye en su presupuesto y preserva la procedencia en el checkpoint. El evento debe estar comprendido entre la fecha de la nota y el corte del trabajo. Cuando dos fotos del mismo equipo discrepan sobre la gravedad del mismo hallazgo localizado se registra una contradicción. Una observación de ausencia de daño grave visible, un fallo o una imagen ajena carecen de autoridad de descarte. El workflow conserva el caso abierto si F10 coexiste con daño visual grave.
+El Context Builder acepta resultados que coinciden con la revisión y foto del incidente, los incluye en su presupuesto y preserva la procedencia en el checkpoint. El evento debe estar comprendido entre la fecha de la nota y el corte del trabajo. Cuando dos fotos del mismo equipo discrepan sobre la gravedad del mismo hallazgo localizado se registra una contradicción. Una observación de ausencia de daño grave visible, un fallo o una imagen ajena carecen de autoridad de descarte. El workflow conserva el caso abierto si F10 coexiste con daño visual grave vinculado, incluidos los antecedentes visuales históricos recuperados del checkpoint. La proyección del riesgo para aprobar tiene su propia ventana de vigencia.
 
 ### Precedencia temporal del riesgo
 
@@ -43,7 +43,7 @@ La proyección cuenta con pruebas focalizadas y recuperación desde el checkpoin
 
 ## Frontera E2-08 y aceptación
 
-E2-08 recibirá un trabajo estable, validará huella y presupuesto y aceptará un resultado correlacionado o un fallo clasificado. Antes de aceptar la respuesta, cotejar `coincide_vision` con el snapshot vigente, volver a acreditar cambios de parte, deduplicar y gestionar reintentos. El adaptador histórico termina cada intento por separado, incluso si recibe HTTP 202 sin observación. La ruta local y sus estados se definen en la siguiente sección.
+E2-08A aporta inbox, checkpoint, outbox y control de revisiones. E2-07A devuelve un resultado correlacionado o fallo tipado y verifica el snapshot y la revisión del parte durante el intento. E2-08B cableará un proveedor promovido al consumidor durable, acreditará fuentes y efectos con el dominio y comprobará reinicio, reintentos y sincronización. El adaptador histórico termina cada intento por separado, incluso si recibe HTTP 202 sin observación.
 
 El conjunto reproducible de desarrollo usa imágenes sintéticas y respuestas de protocolo para empaquetadura, correas, acople, manómetro, filtro, estructura, fotos ambiguas y ajenas. El arnés ejecuta el adaptador y verifica el mismo `ResultadoVision` que consume el contexto. SQLite temporal y la serialización del checkpoint cubren la integración local. [Casos de desarrollo](../tests/test_vision.py) · [Integración](../tests/test_vision_evidencia.py)
 
@@ -51,10 +51,22 @@ El conjunto reproducible de desarrollo usa imágenes sintéticas y respuestas de
 .\.venv\Scripts\python.exe -m pytest tests/test_vision.py tests/test_vision_evidencia.py tests/test_ordenes/test_aprobacion.py -q
 ```
 
-## Frontera propuesta para visión local
+<a name="frontera-propuesta-para-visión-local"></a>
 
-El worker entregará bytes de una foto ya validada y un trabajo ligado a evento, revisión, hash, artefacto y plazo. Un proveedor local devolverá observaciones estructuradas o un fallo tipado compatibles con la semántica de `ResultadoVision`. El límite de autoridad queda en el Context Builder y el dominio. `ConfiguracionVision` fija hoy proveedor y modelo NVIDIA mediante literales. La implementación futura deberá versionar o discriminar esa configuración para aceptar identidad del motor, digest de pesos y proyector local, preservando la lectura de los resultados históricos. Los IDs de trabajo seguirán incluyendo la configuración para que una variante distinta obtenga identidad propia. [Contratos actuales](../src/sistema/vision_modelos.py)
+## Proveedor local E2-07A
 
-Reutilizar JPEG/PNG, SHA-256, verificación del parte, precedencia, clasificación de fallos y checkpoint. Motor ocupado, reinicio o cuota insuficiente dejan trabajo recuperable mientras quede presupuesto. Un cambio de revisión invalida respuestas previas. Con foto, motor local, presupuesto y capacidad disponibles, ejecutar también durante un corte de Internet. Si persiste incertidumbre sobre daño estructural relevante, impedir la aprobación automática. Una salida vacía conserva esa incertidumbre salvo que exista evidencia suficiente y vigente según el dominio. El circuito S1–S4 mantiene el plazo de alerta y aviso de menos de 30 segundos reales. [Casos de aceptación](SPEC_WORKFLOW_ORDENES.md#seguridad-pruebas-y-aceptación)
+`ConfiguracionVision` conserva los campos y valores del perfil NVIDIA `e2-07.v1`. `ConfiguracionVisionLocal` usa `vision-local.v1`, incrusta `modelo-local.v1` y fija el digest del manifiesto, los pesos y el proyector, el runtime y runner, revisión de prompt, cupo de CPU, residencia y endpoint HTTP en loopback literal. Los perfiles históricos mantienen su serialización y sus IDs UTC. Un cambio en la configuración efectiva local genera otro ID. El consumidor se construye explícitamente con el perfil y el almacén cotejado por SHA-256. El operador monta ese mismo almacén como solo lectura, da acceso al motor aislado mediante un endpoint local autorizado y limita todos los servicios activos a 4 CPU y 8 GB sin GPU. El proveedor inicia desactivado en el runtime estándar. Su ruta no selecciona el adaptador hospedado. [Contratos](../src/sistema/vision_modelos.py)
+
+El proveedor usa el cliente local de Ollama, deshabilita proxies de entorno y redirecciones y coteja versión, etiqueta, digest, GGUF, runner y capacidades antes de enviar la foto recodificada a `/api/chat`. Exige `vision` y `completion`, entrega el esquema estricto en `format` y verifica el modelo cargado y la residencia en CPU. La capacidad anunciada y el archivo de proyección requieren además un ensayo efectivo de imagen y JSON. El plazo de pared incluye preparación, comprobaciones HTTP, inferencia y aceptación. Se registra consumo acotado, fases informadas por el motor y bytes residentes disponibles. Los fallos tipados distinguen configuración, identidad, modalidad, carga o ejecución, transporte, plazo, presupuesto y respuesta inválida. El cupo se libera al cancelar la espera y el laboratorio limita a una ejecución paralela en el motor. [API de visión de Ollama](https://docs.ollama.com/capabilities/vision) · [Salida estructurada](https://docs.ollama.com/capabilities/structured-outputs)
+
+El resultado local exige una evaluación estructural explícita. `sin_grave_visible` exige foto pertinente y suficiente, componente y zona visibles fundamentados, y ausencia de abstención, contradicción, indicio grave o incertidumbre. Una lista vacía por sí sola conserva incertidumbre. Una lectura de manómetro sigue siendo provisional. El texto impreso se trata como dato no confiable. El validador local exige localización para los hallazgos y conserva la abstención cuando falta respaldo. El resultado expresa evidencia de una vista y carece de autoridad para resolver antecedentes. Solo la inspección pertinente, vigente y estrictamente posterior puede resolver el riesgo. El Context Builder y el dominio conservan el veto por graves e incertidumbre estructural relevante. La vigencia local se limita a tres horas desde la captura acreditada.
+
+`vision-local.v1` sigue siendo el prompt predeterminado. El perfil optativo `vision-local.breve.v1` selecciona un prompt de sistema condensado. La ficha del arnés fija el texto que selecciona el proveedor. La petición incluye el ID y el equipo de trabajo y la imagen saneada. Las etiquetas de evaluación se usan después de la inferencia. La variante conserva el esquema `vision-local.v1`, los validadores, los presupuestos, la preparación de la imagen y la autoridad del dominio. El piloto exige una observación válida y oportuna de la primera imagen antes de ensayar la segunda. El contraste acredita influencia visual solo si las observaciones concuerdan con los rasgos contrastantes de ambas fotos.
+
+La elegibilidad depende de foto, motor local, plazo y capacidad. Durante un corte de Internet se aplica el mismo recorrido con esos insumos. El circuito S1–S4 se ejecuta de forma independiente y conserva el plazo de alerta y aviso dentro de 30 segundos reales. [Seguridad y aceptación](SPEC_WORKFLOW_ORDENES.md#seguridad-pruebas-y-aceptación)
 
 La aceptación técnica exige procedencia, integridad, plazos, negativos adversariales y veto. La aceptación semántica requiere fotografías representativas autorizadas **para uso local**, separadas por incidente entre desarrollo y reserva. Medir falsos positivos y descartes, abstenciones, recursos y costo local. Quedan pendientes la ejecución de `fuga-sin-enlace`, la Central y la medición D2. [Protocolo](PROTOCOLO_MODELOS_LOCALES.md) · [Escenario oficial](https://github.com/NovitSoftware/academia2026-tp/blob/d361e2d13c64fb1c76e83a1bad54b6003af4f58e/escenarios/fuga-sin-enlace.yaml)
+
+E2-07A conserva el proveedor para uso experimental, deshabilitado en el runtime estándar. Los ensayos cerrados de Qwen3.5 2B Q4_K_M y Q8_0 no produjeron observaciones válidas. El plazo de uso operativo sigue en 15 s. Los 60 s diagnósticos solo permitieron caracterizar el truncamiento del Q4_K_M y la cancelación del Q8_0. La aptitud del diff para commit se comprueba por revisión y CI. La aceptación funcional y la promoción requieren evidencia propia de reconocimiento visual y convivencia, y siguen abiertas y deshabilitadas, respectivamente. [Resultado de los ensayos](VALIDACION_VISION_LOCAL.md#cierre-de-los-ensayos-y-alcance-de-publicación)
+
+Antes de activar el proveedor, verificar la proyección a antecedente duradero cuando una observación pertinente declara `indicios_graves` solo en la evaluación estructural, sin un hallazgo de severidad grave. El resultado actual requiere revisión humana y conserva el veto por incertidumbre en ese caso. El antecedente grave se registra cuando el hallazgo pertinente tiene severidad `grave`.
