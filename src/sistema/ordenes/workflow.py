@@ -15,7 +15,7 @@ from sistema.ordenes.acreditacion import AcreditacionObsoleta, AcreditadorOperat
 from sistema.ordenes.catalogo import consolidar_repuestos
 from sistema.ordenes.checkpoint import CheckpointOrdenes, RepositorioCheckpoints
 from sistema.ordenes.configuracion_modelo import CONTROL_HISTORICO, ConfiguracionModeloLocal
-from sistema.ordenes.diagnostico import PROMPT_INSPECCION, PROMPT_REVISOR_BREVE
+from sistema.ordenes.diagnostico import PROMPT_INSPECCION, PROMPT_REVISOR_BREVE, AdaptadorDiagnostico
 from sistema.ordenes.diagnostico_modelos import ErrorInferencia
 from sistema.ordenes.estados import ComandoTransicion, TransicionInvalida
 from sistema.ordenes.inbox import InboxOrdenes
@@ -28,6 +28,7 @@ from sistema.ordenes.workflow_modelos import (
     enrutar_diagnostico, huella_diagnostico,
 )
 from sistema.postgres import conectar_postgres
+from sistema.vision_evidencia import aplicar_riesgo_visual
 
 
 VERSION_WORKFLOW = "e2-04.v1"
@@ -51,13 +52,21 @@ def preparar_solicitud(preparacion: Preparacion, accion: str) -> SolicitudComand
 class WorkflowOrdenes:
     def __init__(self, repositorio: RepositorioOrdenes, adaptadores: AdaptadoresWorkflow, *,
                  limites: LimitesWorkflow = LimitesWorkflow(), reloj=monotonic, utc=None,
-                 acreditador: AcreditadorOperativo | None = None):
+                 acreditador: AcreditadorOperativo | None = None, solo_contexto: bool = False,
+                 modelo_acreditado: ConfiguracionModeloLocal | None = None):
         self.repo = repositorio
         self.inbox = InboxOrdenes(repositorio)
         self.checkpoints = RepositorioCheckpoints(repositorio)
         self.servicio = ServicioOrdenes(repositorio)
         self.adaptadores, self.reloj = adaptadores, reloj
         self.configuracion_modelo = self._configuracion_activa()
+        if solo_contexto and (acreditador is not None or self.configuracion_modelo is not None):
+            raise ValueError("La preparación de contexto se ejecuta sin acreditador ni modelo")
+        if modelo_acreditado is not None and (not isinstance(adaptadores, AdaptadorDiagnostico)
+                or modelo_acreditado != self.configuracion_modelo or acreditador is None):
+            raise ValueError("La composición operativa requiere el perfil acreditado y su lector de hechos")
+        self.solo_contexto = solo_contexto
+        self.modelo_acreditado = modelo_acreditado
         self.huella_modelo = self._huella_modelo(self.configuracion_modelo)
         if self.configuracion_modelo is not None and limites.inferencia is None:
             limites = limites.model_copy(update={
@@ -110,7 +119,8 @@ class WorkflowOrdenes:
 
     def procesar(self, *, limite: int = 20) -> None:
         observar = self._observar_cola if self.acreditador is not None else None
-        for incidente in self.inbox.incidentes_listos(VERSION_WORKFLOW, limite=limite, observar=observar):
+        for incidente in self.inbox.incidentes_listos(VERSION_WORKFLOW, limite=limite, observar=observar,
+                                                     solo_contexto=self.solo_contexto):
             while (actual := self.avanzar(incidente)) is not None and actual.nodo not in _QUIETOS and actual.intentos == 0:
                 pass  # Cada paso durable consume presupuesto o alcanza una espera.
 
@@ -159,6 +169,9 @@ class WorkflowOrdenes:
         nodo = previo.nodo
         if nodo == "bloqueado" and previo.estado.get("motivo") == "entrada_invalida" and "caso" not in previo.estado:
             return previo
+        if self.solo_contexto and (nodo not in ("contexto", "espera_evidencia", "sin_orden")
+                                  or previo.estado.get("huella_modelo") or previo.estado.get("acreditacion_operativa")):
+            return None
         estado = self._restaurar_perfil(desde_jsonb(EstadoWorkflow, previo.estado))
         if estado.acreditacion_operativa != (self.acreditador is not None):
             raise ConflictoOrden("El modo de acreditación del checkpoint no coincide con el de ejecución")
@@ -308,7 +321,8 @@ class WorkflowOrdenes:
                                evento_ids=tuple(dict.fromkeys(r.evento_id for r in caso.referencias)),
                                equipo_observado=caso.observado)
             )
-            if estado.contexto and estado.contexto.diagnostico is not None:
+            contexto = estado.contexto.diagnostico if estado.contexto else None
+            if contexto is not None and not self._diagnostico_acreditado(estado):
                 return self._despues_acreditar, (identidad, None)
             if self.acreditador is None:
                 datos = self._leer(estado, plazo, lambda: self.adaptadores.preparar(
@@ -327,14 +341,32 @@ class WorkflowOrdenes:
                 with self.repo.transaccion() as db:
                     self._confirmar_evidencia(db, caso)
                     datos = self.acreditador.preparar(trabajo, resultado, self.utc())
+                    if datos is not None and contexto is not None:
+                        entrada = aplicar_riesgo_visual(datos.evaluacion, contexto, exigir_inspeccion_con_fotos=True)
+                        datos = Preparacion(evaluacion=entrada, autoridad=datos.autoridad)
             return self._despues_acreditar, (identidad, Preparacion.model_validate(datos) if datos is not None else None)
         return self._escribir_nodo(nodo, estado, checkpoint.deadline)
+
+    def _diagnostico_acreditado(self, estado):
+        perfil = self.modelo_acreditado
+        revision = estado.revision_agente
+        diagnostico = estado.diagnostico
+        if perfil is None or diagnostico is None or diagnostico.analisis is None or revision is None:
+            return False
+        if not revision.favorable or revision.capa != "semantica" or revision.veredicto != "favorable":
+            return False
+        return all(t is not None and t.etapa in etapas and t.huella_configuracion == perfil.huella
+                   and t.artefacto == perfil.digest and t.modelo_verificado == perfil.referencia_ollama
+                   and t.estado_verificacion == "manifiesto_http" and t.resultado == "ok"
+                   for t, etapas in ((diagnostico.traza, ("diagnostico", "correccion")), (revision.traza, ("revisor",))))
 
     def _confirmar_evidencia(self, db, caso):
         if self.inbox.fijar_revision(db, caso.correlation_id) != caso.recibidas:
             raise AcreditacionObsoleta("evidencia_acreditacion_obsoleta")
 
     def _escribir_nodo(self, nodo, estado, deadline):
+        if estado.contexto and estado.contexto.diagnostico is not None and not self._diagnostico_acreditado(estado):
+            raise AcreditacionObsoleta("diagnostico_operativo_no_acreditado")
         datos = estado.preparacion if nodo == "borrador" else estado.solicitud
 
         def verificar(db):
@@ -375,7 +407,10 @@ class WorkflowOrdenes:
                 caso.correlation_id, caso.evento_id, caso.observado
             ) or entrada.corte != max((caso.instante_evento, *(e.ts for e in entrada.evidencias))):
                 return self._cerrar(previo, estado, "espera_evidencia", "contexto_fuera_del_caso")
-        return self._guardar(previo, estado.model_copy(update={"contexto": contexto}), "diagnostico")
+        estado = estado.model_copy(update={"contexto": contexto})
+        if self.solo_contexto:
+            return self._cerrar(previo, estado, "espera_evidencia", "diagnostico_operativo_no_acreditado")
+        return self._guardar(previo, estado, "diagnostico")
 
     def _despues_diagnostico(self, previo, estado, diagnostico):
         firma = huella_diagnostico(diagnostico)

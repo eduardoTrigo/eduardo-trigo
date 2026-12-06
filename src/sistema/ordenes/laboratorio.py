@@ -135,10 +135,7 @@ def ejecutar_laboratorio(ruta: Path, guion: GuionLaboratorio, config: Configurac
         if guion.saldos:
             InventarioOrdenes(repo).registrar_aperturas(guion.saldos)
     flujo = WorkflowOrdenes(repo, adaptador, limites=limites, acreditador=acreditador)
-    relay = TraspasoB1(ruta, flujo.inbox.recibir)
-    for _ in range(limite):
-        if not relay.transferir_siguiente():
-            break
+    TraspasoB1(ruta, flujo.inbox.recibir).transferir_lote(limite)
     flujo.procesar(limite=limite)
 
 

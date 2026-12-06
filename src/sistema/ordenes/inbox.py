@@ -39,7 +39,8 @@ class InboxOrdenes:
         self.repositorio = repositorio
 
     def incidentes_listos(self, version_workflow: str, *, limite: int,
-                          observar: Callable[[int, float | None], None] | None = None) -> tuple[str, ...]:
+                          observar: Callable[[int, float | None], None] | None = None,
+                          solo_contexto: bool = False) -> tuple[str, ...]:
         """Incluye commits de inbox sin checkpoint y esperas con evidencia nueva."""
         with self.repositorio.transaccion() as db:
             filas = db.execute("""
@@ -50,12 +51,16 @@ class InboxOrdenes:
                 SELECT e.correlation_id, count(*) OVER (),
                     GREATEST(0, EXTRACT(EPOCH FROM clock_timestamp() - min(e.primera) OVER ()))::float8
                 FROM entradas e LEFT JOIN ordenes.checkpoint c ON c.thread_id = e.correlation_id
-                WHERE c.thread_id IS NULL OR (c.documento->>'version_workflow' = %s AND (
+                WHERE (c.thread_id IS NULL OR (c.documento->>'version_workflow' = %s AND (
                     c.documento->>'espera' IS NULL AND c.documento->>'nodo' NOT IN ('aprobada', 'sin_orden', 'bloqueado')
                     OR c.documento->>'nodo' IN ('espera_evidencia', 'sin_orden')
                        AND e.recibidas > (c.documento #>> '{estado,caso,recibidas}')::bigint
+                ))) AND (NOT %s OR c.thread_id IS NULL OR (
+                    c.documento->>'nodo' IN ('contexto', 'espera_evidencia', 'sin_orden')
+                    AND c.documento #>> '{estado,huella_modelo}' IS NULL
+                    AND c.documento #>> '{estado,acreditacion_operativa}' IS DISTINCT FROM 'true'
                 )) ORDER BY e.primera, e.correlation_id LIMIT %s
-            """, (version_workflow, limite)).fetchall()
+            """, (version_workflow, solo_contexto, limite)).fetchall()
         if observar is not None:
             cantidad, edad = filas[0][1:] if filas else (0, None)
             observar(cantidad, edad)
@@ -136,6 +141,11 @@ class TraspasoB1:
                     PRIMARY KEY (evento_id, revision)
                 )
             """)
+
+    def transferir_lote(self, limite: int) -> None:
+        for _ in range(limite):
+            if not self.transferir_siguiente():
+                break
 
     def transferir_siguiente(self) -> bool:
         with closing(sqlite3.connect(self.ruta)) as db:

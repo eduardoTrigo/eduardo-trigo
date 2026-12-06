@@ -4,17 +4,27 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from pathlib import Path
 from threading import Event
 from uuid import uuid4
 
 import pytest
-from planta_contrato import EventoSistema, TipoEvento
+from planta_contrato import EventoSistema, OrdenSistema, TipoEvento, Topicos
 
+from sistema.context_builder_models import Lectura
+from sistema.contexto_diagnostico import CANTIDAD_CHUNKS, CORPUS_DIAGNOSTICO
+from sistema.contexto_diagnostico_lecturas import LecturasDiagnostico
+from sistema.ordenes.acreditacion import AcreditadorOperativo, HechosOperativos, ResultadoAcreditacion
+from sistema.ordenes.configuracion_modelo import CONTROL_HISTORICO
+from sistema.ordenes.diagnostico import AdaptadorDiagnostico, _cita_elegible
+from sistema.ordenes.diagnostico_modelos import AnalisisMantenimiento, CausaProbable, JuicioSemantico, TrazaInferencia
 from sistema.ordenes.estados import Autoridad
 from sistema.ordenes.inbox import CapturaEscalado
+from sistema.ordenes.laboratorio import transporte_fixture
 from sistema.ordenes.modelos import ContinuidadVerificada, Hecho, Intervalo, MaterialNecesario, PrecioUSD, PropuestaOrden
+from sistema.ordenes.outbox import OutboxOrdenes, RelayOrdenes
 from sistema.ordenes.persistencia import RepositorioOrdenes, desde_jsonb
 from sistema.ordenes.recursos import InventarioOrdenes, SaldoApertura
 from sistema.ordenes.reglas_aprobacion import RiesgoEstructural
@@ -23,9 +33,132 @@ from sistema.ordenes.workflow_modelos import (
     ContextoCaso, Diagnostico, EstadoWorkflow, Hallazgo, LimitesWorkflow, Preparacion, RevisionCandidato,
 )
 from sistema.postgres import ConfiguracionPostgres, ErrorConexionPostgres
+from sistema.rag_corpus import SHA_SIMULADOR
+from sistema.rag_retrieval import ConsultaManuales, FiltrosManuales, RecuperadorPostgres, ResultadoManuales
 
 
 pytestmark = pytest.mark.skipif(os.getenv("PIA3_WORKFLOW_INTEGRATION") != "1", reason="Requiere PostgreSQL E2-04 aislado")
+
+
+@pytest.mark.skipif(os.getenv("PIA3_OPERATIVO_INTEGRATION") != "1", reason="Requiere el corpus FTS en PostgreSQL aislado")
+@pytest.mark.parametrize(("escenario", "nodo", "motivo"), [
+    ("grave", "pendiente", "danio_estructural_grave"),
+    ("incierta", "pendiente", "riesgo_estructural_no_verificado"),
+    ("foto_pendiente", "pendiente", "riesgo_estructural_no_verificado"),
+    ("sin_hechos", "espera_evidencia", "hechos_operativos_ausentes"),
+    ("sin_admision", "espera_evidencia", "hechos_operativos_ausentes"),
+    ("traza_invalida", "espera_evidencia", "hechos_operativos_ausentes"),
+    ("aprobada", "aprobada", None),  # La única aprobación reserva las bombas compartidas del fixture.
+])
+def test_e208b_contexto_fts_y_decision_del_dominio(entorno_workflow, entrada, fuente, escenario, nodo, motivo):
+    modelo = CONTROL_HISTORICO
+    config = ConfiguracionPostgres.desde_entorno()
+    repo = RepositorioOrdenes(config)
+    control = Path(__file__).resolve().parents[2] / "scripts/datos/planta_contexto_diagnostico.json"
+    foto_pendiente = escenario == "foto_pendiente"
+    evento = EventoSistema(id=f"E208B-{uuid4().hex}", tipo=TipoEvento.escalado, equipo=entrada.plan.equipo,
+                           ts=entrada.instante, origen="parte" if foto_pendiente else "sensor", resumen="Vibración de acople",
+                           parte_id="PARTE-FOTO" if foto_pendiente else None, nota_ids=["NOTA-FOTO"] if foto_pendiente else [])
+    propuesta = PropuestaOrden(equipo=evento.equipo, tareas=entrada.plan.tareas, materiales=entrada.plan.materiales)
+
+    class MotorDoble:
+        configuracion = modelo
+
+        def inferir(self, correlacion, etapa, prompt, instrucciones, datos, contrato, plazo):
+            diagnostico = contrato is AnalisisMantenimiento
+            if diagnostico:
+                causa = CausaProbable(equipo=evento.equipo, descripcion="Inspección de acople de ensayo",
+                                      respaldo="respaldada", evidencias=(self.ref,), citas=(self.cita,))
+                salida = contrato(ruta="candidato", observado=evento.equipo, causas=(causa,), motivo="Ensayo local",
+                                  referencias=(self.ref,), propuesta=propuesta)
+            else:
+                assert contrato is JuicioSemantico
+                salida = contrato(veredicto="favorable", motivo="Revisión controlada")
+            return salida, TrazaInferencia(
+                etapa=etapa, modelo=modelo.etiqueta, version=modelo.version_runtime, artefacto=modelo.digest,
+                prompt=prompt, huella_prompt="a" * 64, tokens_estimados=100, huella_configuracion=modelo.huella,
+                modelo_verificado=modelo.referencia_ollama, resultado="ok",
+                estado_verificacion="sin_verificar" if escenario == "traza_invalida" and not diagnostico else "manifiesto_http",
+            )
+
+    class Adaptador(AdaptadorDiagnostico):
+        def contextualizar(self, caso, evidencia, plazo):
+            contexto = super().contextualizar(caso, evidencia, plazo)
+            documentos = contexto.diagnostico.contexto.documentos
+            citas = [d.resultado.cita for d in documentos if _cita_elegible(d, caso.observado)]
+            assert citas, [(d.resultado.cita, d.resolucion) for d in documentos]
+            self.modelo.cita, self.modelo.ref = citas[0], contexto.referencias[-1]
+            return contexto
+
+    class LecturasEnsayo(LecturasDiagnostico):
+        def _documentos(self, corte, fecha_planta, equipos, pares, terminos, definiciones, ordenes, fallos, plazo, top_k):
+            lector = RecuperadorPostgres(self.config, CORPUS_DIAGNOSTICO, plazo=plazo, revision=SHA_SIMULADOR,
+                                         cantidad_chunks=CANTIDAD_CHUNKS, fecha_corte=fecha_planta)
+            lote = lector.buscar(ConsultaManuales(consulta="MBP-4 §1.1", top_k=1, filtros=FiltrosManuales(
+                equipo=evento.equipo, vigencia="vigente", aplicabilidad="confirmada", tipo_documento="manual_operadora",
+            )))
+            return (Lectura[ResultadoManuales](obtenida_en=datetime.now(timezone.utc), dato=lote),
+                    lector.resolver_citas(lote, evento.equipo))
+
+    def consultar(trabajo, plazo):
+        consultas.append(trabajo.id)
+        riesgo = entrada.riesgo
+        if escenario == "grave":
+            riesgo = riesgo.model_copy(update={"valor": RiesgoEstructural(equipo=evento.equipo, resultado="grave")})
+        elif escenario == "incierta":
+            riesgo = Hecho[RiesgoEstructural]()
+        hechos = HechosOperativos(continuidad=entrada.continuidad, ejecutor=entrada.ejecutor, riesgo=riesgo)
+        return ResultadoAcreditacion(trabajo_id=trabajo.id, revision_intento=trabajo.revision_intento,
+                                     hechos=None if escenario == "sin_hechos" else hechos)
+
+    consultas = []
+    acreditador = AcreditadorOperativo(consultar, Autoridad(actor_id="lab", rol="sistema", acreditacion=fuente("identidad")),
+                                      entrada.catalogo)
+
+    def crear():
+        lecturas = LecturasEnsayo(config, transporte_fixture(control))
+        return WorkflowOrdenes(repo, Adaptador(lecturas, MotorDoble()), utc=lambda: entrada.instante,
+                               acreditador=acreditador, modelo_acreditado=None if escenario == "sin_admision" else modelo)
+
+    flujo = crear()
+    cid = flujo.inbox.recibir(CapturaEscalado(evento=evento, revision=0))
+    detalle = {"equipo": evento.equipo, "origen": evento.origen, "ts": evento.ts.isoformat(),
+               "variable": "vibracion", "nota_ids": evento.nota_ids, "parte_id": evento.parte_id}
+    if foto_pendiente:
+        detalle["fotos"] = [{"ruta": "/media/fotos/acople.jpg", "nota_id": "NOTA-FOTO",
+                            "asociacion": "nota", "estado": "pendiente"}]
+    revision = CapturaEscalado(evento=evento, revision=1, evidencia={"detalle": detalle, "contexto": "registrado"})
+    flujo.inbox.recibir(revision)
+    flujo.procesar()
+    cp = flujo.checkpoints.obtener(cid)
+    estado = desde_jsonb(EstadoWorkflow, cp.estado)
+    assert cp.nodo == nodo and estado.revision_agente.veredicto == "favorable"
+    if foto_pendiente:
+        assert estado.contexto.diagnostico.contexto.entrada_actual.caso.evidencias[0].fotos[0].estado == "pendiente"
+    if motivo:
+        assert motivo in (*estado.motivos_dominio, estado.motivo)
+    assert len(consultas) == (0 if escenario in ("sin_admision", "traza_invalida") else 1)
+    if nodo == "espera_evidencia":
+        assert repo.obtener(id_orden(cid)) is None and cp.comandos_confirmados == ()
+    else:
+        capturados = []
+        rele = RelayOrdenes(OutboxOrdenes(repo), lambda p: capturados.append(p) or "ack")
+        for _ in range(3):
+            if not rele.publicar_siguiente(entrada.instante):
+                break
+        propios = [p for p in capturados if p.reclamo.orden_id == estado.orden_id]
+        assert propios and all(p.topico == Topicos.ORDENES for p in propios)
+        assert all(OrdenSistema.model_validate_json(p.payload.model_dump_json(), strict=True) == p.payload for p in propios)
+        assert len({p.reclamo.revision for p in propios}) == len(propios) and cp.comandos_confirmados
+        orden = repo.obtener(estado.orden_id)
+        assert orden.estado.value == ("Aprobada" if nodo == "aprobada" else "PendienteAprobacion")
+
+    nuevo = crear()
+    nuevo.inbox.recibir(revision)
+    nuevo.procesar()
+    assert nuevo.checkpoints.obtener(cid) == cp
+    if nodo != "espera_evidencia":
+        assert repo.obtener(estado.orden_id) == orden and not rele.publicar_siguiente(entrada.instante)
 
 
 class Dobles:
