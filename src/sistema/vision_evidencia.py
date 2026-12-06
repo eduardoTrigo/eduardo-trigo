@@ -159,7 +159,8 @@ def contradiccion_visual(resultados):
                for (a, foto_a, gravedad_a), (b, foto_b, gravedad_b) in combinations(hallazgos, 2))
 
 
-def aplicar_riesgo_visual(entrada: EvaluacionAprobacion, contexto: "ResultadoContexto") -> EvaluacionAprobacion:
+def aplicar_riesgo_visual(entrada: EvaluacionAprobacion, contexto: "ResultadoContexto", *,
+                          exigir_inspeccion_con_fotos: bool = False) -> EvaluacionAprobacion:
     """Aporta un veto. La evaluación y las transiciones siguen en el dominio."""
     caso = getattr(contexto.contexto.entrada_actual, "caso", None)
     if caso is None or (caso.correlation_id, caso.equipo_observado) != (
@@ -170,7 +171,12 @@ def aplicar_riesgo_visual(entrada: EvaluacionAprobacion, contexto: "ResultadoCon
     vigente = riesgo_acreditado(entrada)
     grave = vigente if vigente and vigente.resultado == "grave" and vigente.equipo in equipos else None
     candidatos = []
-    incertidumbre_local = False
+    incertidumbre_local = exigir_inspeccion_con_fotos and any(
+        e.evento_id in entrada.identidad.evento_ids and e.equipo in equipos
+        and (e.fotos or e.detalle.get("estado_fotos") == "con_referencias")
+        and not inspeccion_descarta_riesgo(entrada, e.equipo, caso.corte)
+        for e in caso.evidencias
+    )
     for resultado in resultados_visuales(contexto, entrada.instante):
         trabajo = resultado.trabajo
         observada = trabajo.capturada_en.astimezone(timezone.utc)

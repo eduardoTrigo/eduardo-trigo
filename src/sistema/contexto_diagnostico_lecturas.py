@@ -1,4 +1,4 @@
-"""Lecturas acotadas para el contexto de diagnóstico del workflow de laboratorio."""
+"""Lecturas acotadas para el contexto de diagnóstico del workflow."""
 
 import json
 import logging
@@ -14,6 +14,7 @@ from sistema.contexto_diagnostico import (
     CANTIDAD_CHUNKS, CORPUS_DIAGNOSTICO, _fecha, consultas_documentales, seleccionar_evidencia, terminos_tecnicos,
 )
 from sistema.ordenes.workflow_modelos import ContextoCaso, ReferenciaEvidencia
+from sistema.plant_tool_http import DESTINOS
 from sistema.plant_tool_models import (
     Equipo, ErrorTool, HistorialSensores, ListaMateriales, Orden, Pagina, PaginaReferencia, Stock, Tarea,
 )
@@ -64,13 +65,16 @@ class _BusquedaExperimental:
 
 class LecturasDiagnostico:
     def __init__(self, config, transport, *, presupuesto=Presupuesto(), evidencia_visual=(),
-                 modo_documental="textual", proveedor_embedding=None):
+                 modo_documental="textual", proveedor_embedding=None, destino_planta="http://sim:8100"):
+        if destino_planta not in DESTINOS:
+            raise ValueError("Destino de tools no autorizado")
         if (modo_documental not in _MODOS_DOCUMENTALES or
                 modo_documental != "textual" and (
                     proveedor_embedding is None or proveedor_embedding.modelo.ambito != "prueba"
                 )):
             raise ValueError("La lectura vectorial de diagnóstico requiere un proveedor experimental")
         self.config, self.transport, self.presupuesto = config, transport, presupuesto
+        self.destino_planta = destino_planta
         self.evidencia_visual = tuple(evidencia_visual)
         self.modo_documental, self.proveedor_embedding = modo_documental, proveedor_embedding
 
@@ -115,7 +119,7 @@ class LecturasDiagnostico:
 
         def leer(fuente, argumentos, modelo):
             limite = min(plazo, monotonic() + 0.45)
-            catalogo = CatalogoToolsPlanta(transport=self.transport, plazo=limite)
+            catalogo = CatalogoToolsPlanta(self.destino_planta, transport=self.transport, plazo=limite)
             try:
                 if monotonic() >= limite:
                     raise ErrorTool("tiempo_agotado", "Presupuesto de consulta agotado")

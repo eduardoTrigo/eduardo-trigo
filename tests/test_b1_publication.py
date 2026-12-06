@@ -45,6 +45,49 @@ def entorno(tmp_path):
     return notas, seguridad, tablet, partes, worker, sensores, salida, eventos
 
 
+@pytest.mark.skipif(os.getenv("PIA3_WORKFLOW_INTEGRATION") != "1", reason="Requiere PostgreSQL aislado")
+@pytest.mark.parametrize("origen", ("parte", "sensor"))
+def test_ingreso_operativo_persiste_contexto_y_replay_sin_efectos(tmp_path, origen):
+    from pathlib import Path
+
+    from sistema.ordenes.inbox import correlacion_de
+    from sistema.ordenes.laboratorio import transporte_fixture
+    from sistema.ordenes.operativo import ejecutar
+    from sistema.ordenes.persistencia import RepositorioOrdenes, desde_jsonb
+    from sistema.ordenes.checkpoint import RepositorioCheckpoints
+    from sistema.ordenes.workflow import id_orden
+    from sistema.ordenes.workflow_modelos import EstadoWorkflow
+    from sistema.postgres import ConfiguracionPostgres
+
+    notas, _, _, partes, worker, sensores, salida, eventos = entorno(tmp_path)
+    if origen == "parte":
+        clasificar(notas, partes, worker, [descarga(130)])
+    else:
+        for tiempo in (0, 60, 120):
+            persistir(sensores, tiempo)
+    assert eventos.encolar_siguiente()
+    fila, = pendiente(salida)
+    evento = EventoSistema.model_validate_json(fila["payload"])
+    cid = correlacion_de(evento.id)
+    config = ConfiguracionPostgres.desde_entorno()
+    assert config.host == "127.0.0.1" and config.base.startswith("pia3_i51_") and not config.usuario.endswith("_admin")
+    repo = RepositorioOrdenes(config)
+    control = Path(__file__).resolve().parents[1] / "scripts/datos/planta_contexto_diagnostico.json"
+    opciones = {"limite": 100, "destino_planta": "http://sim:8100", "transporte": transporte_fixture(control)}
+    ejecutar(Path(notas.ruta), config, **opciones)
+    cursor = RepositorioCheckpoints(repo).obtener(cid)
+    estado = desde_jsonb(EstadoWorkflow, cursor.estado)
+    assert (cursor.nodo, estado.motivo, estado.caso.correlation_id, estado.caso.origen) == (
+        "espera_evidencia", "diagnostico_operativo_no_acreditado", cid, origen,
+    )
+    assert estado.contexto.diagnostico is not None
+    assert estado.diagnostico is None and cursor.comandos_confirmados == ()
+    assert eventos.estado_publicacion(evento.id) == "encolado"
+    ejecutar(Path(notas.ruta), config, **opciones)
+    assert RepositorioCheckpoints(repo).obtener(cid) == cursor
+    assert repo.obtener(id_orden(cid)) is None
+
+
 def clasificar(notas, partes, worker, filas, fotos=(), *, confirmar_parte=True, nota_id=None):
     original = crear_nota()
     nota = original.model_copy(update={"fotos": list(fotos), "id": nota_id or original.id})

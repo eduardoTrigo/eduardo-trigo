@@ -47,6 +47,8 @@ Los adaptadores deben construir la evidencia desde fuentes acreditadas. Un objet
 
 ## Fuentes y validación
 
+En E2-08B el catálogo versionado y el inventario transaccional conservan funciones separadas. Una lectura referencial de stock o el estado de una bomba por sí solo no acredita una reserva, su cobertura ni el ejecutor del plan. Los hechos de continuidad, ejecutor y riesgo se entregan al cursor mediante el acreditador confiable. El resultado del modelo aporta una propuesta y su revisión, y `ServicioOrdenes` revalida hechos, vigencia y reservas al decidir. Sin fuentes autorizadas para el caso se conserva la espera o revisión que determine el dominio. [Integración local](SPEC_WORKFLOW_ORDENES.md#integración-local-e2-08b)
+
 | Hecho | Fuente que se propone aceptar | Tratamiento |
 | --- | --- | --- |
 | Identidad, tareas, detención y ejecutor | TAG y capacidades de `planta.yaml`/ `GET /api/planta`. Catálogo versionado `tareas_estandar` y `tareas_no_estandar` de `materiales.yaml`. | Validar por equipo y código, incluidos `T-F-CAR` específico de F-201A/B y el material y cantidad asociados. Una tarea explícita `NO-ESTANDAR` requiere planificador. Un código desconocido se deriva a corrección y jamás dispara ejecución. |

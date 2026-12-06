@@ -1,9 +1,12 @@
 import pytest
 from pydantic import ValidationError
+from unittest.mock import Mock
 
 from sistema.ordenes.modelos import PropuestaOrden
+from sistema.ordenes.workflow import WorkflowOrdenes
 from sistema.ordenes.workflow_modelos import (
-    ContextoCaso, Diagnostico, Hallazgo, ReferenciaEvidencia, clasificar_diagnostico,
+    CasoOrdenes, ContextoCaso, Diagnostico, EstadoWorkflow, Hallazgo, LimitesWorkflow, ReferenciaEvidencia,
+    clasificar_diagnostico,
 )
 
 
@@ -37,9 +40,22 @@ def test_diagnostico_carece_de_campos_de_autoridad(campo):
         Diagnostico(ruta="insuficiente", observado="B-102", motivo="Falta evidencia", **{campo: True})
 
 
-def test_entrypoint_e1_por_defecto_y_laboratorio_explicito(monkeypatch):
-    from unittest.mock import Mock
+def test_contexto_operativo_espera_un_diagnostico_acreditado(instante, monkeypatch):
+    flujo = WorkflowOrdenes(Mock(), Mock(), solo_contexto=True)
+    ref = ReferenciaEvidencia(evento_id="EV-1", revision=0)
+    caso = CasoOrdenes(correlation_id="INC-1", evento_id=ref.evento_id, observado="B-102",
+                       origen="sensor", instante_evento=instante, recibidas=1, referencias=(ref,))
+    estado = EstadoWorkflow(caso=caso, limites=LimitesWorkflow())
+    contexto = ContextoCaso(referencias=(ref,))
+    cerrar = Mock()
+    monkeypatch.setattr(flujo, "_cerrar", cerrar)
+    flujo._despues_contexto(Mock(), estado, contexto)
+    _, guardado, nodo, motivo = cerrar.call_args.args
+    assert (nodo, motivo) == ("espera_evidencia", "diagnostico_operativo_no_acreditado")
+    assert guardado.contexto == contexto and guardado.diagnostico is None and guardado.orden_id is None
 
+
+def test_entrypoint_e1_por_defecto_y_laboratorio_explicito(monkeypatch):
     from sistema import security_integrated
     from sistema.ordenes import laboratorio
 
