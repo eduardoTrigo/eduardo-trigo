@@ -61,7 +61,13 @@ La consulta abre una conexión mediante `ConfiguracionPostgres` y `conectar_post
 
 ## Estado semántico
 
+FTS, coseno y RRF aplican el mismo corte temporal y los filtros de consulta antes de recortar. El plazo absoluto del consumidor limita la verificación de espacio, el lote de embeddings, el ranking SQL y cualquier contingencia textual. Una respuesta posterior al plazo se descarta. El evaluador puede seleccionar recuperación experimental en el adaptador de mantenimiento mediante la misma tool y el mismo recuperador. El ámbito de prueba queda fuera del recorrido operativo ordinario.
+
+Para promover una variante se exige cero admisiones prohibidas, cero fallos y consultas dentro del presupuesto del consumidor. Se comparan Recall@5 y MRR temáticos, citas elegibles incluidas y distractores frente a FTS con los mismos corpus, filtros y cortes. Una pérdida en diagnóstico, códigos técnicos o cita exacta conserva FTS para esa tarea. Las pruebas históricas se usan como regresión y la generalización requiere una evaluación separada.
+
 El Issue #35 incorpora búsqueda vectorial exacta por coseno en pgvector y recuperación híbrida por Reciprocal Rank Fusion. Se verifica la identidad, configuración, dimensión, ámbito y cobertura del espacio más el corpus antes de consultar. Las dos ramas del ranking comparten los filtros de metadatos previos al recorte. Las citas y el texto provienen de las filas originales. Se conserva la selección explícita de revisiones históricas dentro de los filtros actuales.
+
+Dentro de un lote de lectura, las consultas con el mismo texto de embeddings pueden reutilizar el vector validado y la comprobación de su espacio en la misma instantánea de PostgreSQL. La clave incluye el corpus, la identidad del espacio (modelo, revisión, configuración, dimensión y ámbito) y el texto exacto. El proveedor debe conservar esa identidad. Cada carril vuelve a ejecutar su ranking con sus propios filtros y `top_k`. La reutilización caduca al cerrar el lote y solo guarda vectores válidos recibidos a tiempo.
 
 RRF suma `1 / (60 + posición)` por rama y considera hasta 100 candidatos de cada una, con posiciones desde 1. Fusiona por ID de chunk, desempata por ID y aplica el `top_k` al final. La rama FTS conserva los códigos y referencias técnicas. Una rama sin coincidencias aporta cero a la fusión.
 

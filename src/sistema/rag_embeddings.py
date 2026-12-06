@@ -65,6 +65,7 @@ class ProveedorEmbedding(Protocol):
 def generar_vectores(
     proveedor: ProveedorEmbedding, esperado: ModeloEmbedding, textos: Sequence[str],
     *, para_consultas: bool = False, presupuesto: PresupuestoEmbeddings = PresupuestoEmbeddings(),
+    plazo: float | None = None,
 ) -> list[list[float]]:
     identidad = esperado.identidad
     if proveedor.modelo.identidad != identidad:
@@ -75,6 +76,8 @@ def generar_vectores(
 
     vectores = []
     vence = monotonic() + presupuesto.total_s
+    if plazo is not None:
+        vence = min(vence, plazo)
     generar = proveedor.consultas if para_consultas else proveedor.documentos
     for inicio in range(0, len(textos), presupuesto.lote):
         lote = textos[inicio:inicio + presupuesto.lote]
@@ -101,6 +104,8 @@ def generar_vectores(
         if not isinstance(respuesta, Sequence) or len(respuesta) != len(lote):
             raise ErrorEmbedding("El proveedor devolvió una cantidad de vectores incorrecta")
         vectores.extend(_vector_float32(vector, esperado.dimensiones) for vector in respuesta)
+        if monotonic() >= vence:
+            raise TiempoEmbeddingAgotado("Se agotó el plazo de embeddings")
     return vectores
 
 

@@ -1,6 +1,51 @@
 # Evaluación oficial de recuperación · Issue #25
 
+## Issue #67 · Reutilización del índice y decisión de ranking
+
+Se exportaron las cuatro fuentes del commit oficial `ab65b95e911731351dba395817a74a8cc60da2b2`. El exportador reprodujo el corpus `83cfec46e9d62b88fcf0ee2767f794fa0fd64ce7277ad41e1d0ccfd20991d1a2` y sus 701 chunks. PostgreSQL 16.16 con pgvector 0.8.7 verificó documentos, metadatos y hashes en una copia del volumen del #35. Se aplicaron las migraciones 001–004 en la copia y coincidió la huella de órdenes. Se mantuvieron ambos espacios de prueba y cero embeddings operativos para el corpus evaluado.
+
+El espacio histórico `aceb09a6382c1af4d59e50284d7f74a51324770433d245402a3171cabd2633f2` conserva 701 vectores por 701 chunks, con dimensión 1024 y norma L2 entre 0,99999921 y 1,00000073. La huella ordenada de vectores binarios por chunk fue `bc22003da17742e084004cebd3b34de2d65e238926c5a512d572b523e20c1dcb`. Se regeneraron tres vectores de verificación de fuentes distintas y los tres dieron distancia coseno 0 frente a sus filas. La ingesta con el mismo proveedor devolvió `cambios=false` en 46,16 ms sin volver a generar el índice.
+
+Ollama 0.9.6 ejecutó BGE-M3 GGUF F16, 1024 dimensiones, ventana 8192, un hilo CPU y cero VRAM. El manifiesto `7907646426070047a77226ac3e684fbbe8410524f7b4a74d02837e43f2146bab` y sus tres blobs se comprobaron por tamaño y SHA-256. `/api/embed` rechazó `sha256:<digest>` con 404 y confirmó el nombre `sha256-<digest>:latest` al usar el manifiesto de esa referencia en el almacén de solo lectura. La red interna del laboratorio carecía de ruta por defecto y de puertos publicados. Se mantuvo el límite `truncate=false`. [Configuración](SPEC_RAG_INDEXACION.md#diseño-del-proveedor-bge-m3)
+
+Las 71 preguntas, con citas esperadas, se usaron como regresión. Se reprodujeron los valores del #35. Cada fila muestra los cortes 1, 3, 5 y 10, en ese orden. Las latencias incluyen cliente, embedding cuando aplica y PostgreSQL. BM25 usa únicamente el evaluador en memoria.
+
+| Variante | Hit@k | Recall@k | MRR | Distractor@5 | Latencia p50/p95 |
+| --- | --- | --- | ---: | ---: | ---: |
+| BM25 oficial | 0,352 / 0,775 / 0,845 / 0,930 | 0,251 / 0,601 / 0,664 / 0,772 | 0,573 | 0,099 | 0,52 / 0,78 ms |
+| FTS operativo | 0,549 / 0,746 / 0,831 / 0,901 | 0,385 / 0,592 / 0,697 / 0,789 | 0,665 | 0,028 | 41,20 / 94,34 ms |
+| Coseno | 0,634 / 0,817 / 0,845 / 0,915 | 0,418 / 0,622 / 0,681 / 0,770 | 0,733 | 0,014 | 635,01 / 747,82 ms |
+| RRF | 0,606 / 0,746 / 0,859 / 0,944 | 0,406 / 0,577 / 0,704 / 0,810 | 0,709 | 0,042 | 710,51 / 822,75 ms |
+
+Las cuatro variantes completaron las 71 consultas sin fallos ni resultados vacíos. BM25 mostró Rev. C antes de D en 59 consultas. Los tres rankings filtrados tuvieron cero casos. El embedding p50/p95 fue 564,39/654,60 ms con coseno y 566,52/672,37 ms con RRF. El tramo PostgreSQL y ranking p50/p95 fue 59,86/97,21 ms y 147,90/178,36 ms. Recall@5 de FTS en diagnóstico, operación y seguridad fue 0,821, 0,909 y 1,000. Coseno y RRF obtuvieron 0,690, 0,697 y 0,875 en esas tareas y 0,812 en procedimiento frente a 0,438 de FTS. Para códigos, TAG y cita exacta se conserva la prioridad léxica del recuperador operativo. RRF queda como referencia experimental para procedimientos e historial y coseno para la calidad temprana del ranking fuera del carril de diagnóstico.
+
+El control FTS vigente resolvió 9 citas verificadas y 61 indeterminadas en los top 10 de los ocho casos E2-05. Refleja la regla posterior de MBP-4 y conserva la trazabilidad por equipo. El ensamblador con prioridad de citas verificadas incluyó 5, frente a 4 antes del ajuste, y conservó 8 de las 20 citas esperadas. El máximo fue 4.145 tokens estimados y 14.132 bytes. La abstención adversarial sin citas esperadas quedó fuera del denominador de calidad, con los 7 casos restantes. Coseno y RRF registraron ocho vencimientos cada uno en siete casos, con dos en F09 por sus dos equipos. La abstención adversarial carecía de consulta. Los vencimientos quedaron visibles como faltantes. FTS quedó operativo y los espacios vectoriales siguieron en ámbito de prueba.
+
+El laboratorio limitó Ollama, PostgreSQL y cliente a una CPU por servicio. Los picos de cgroup fueron 1.684.180.992, 43.995.136 y 122.662.912 bytes. El consumo acumulado fue 89,64, 12,70 y 20,09 s de CPU respectivamente. No se cargó un modelo generativo durante esta evaluación. La aceptación semántica de E2-06B y la promoción vectorial al flujo operativo permanecen pendientes.
+
+En el clon también se comprobó el rechazo del espacio de prueba por la tool ordinaria, un digest incompatible, una entrada superior a la ventana y las pérdidas de conexión a PostgreSQL y al proveedor. Solo la solicitud con contingencia explícita devolvió FTS y registró `embedding_no_disponible`. Dos consultas concurrentes de RRF devolvieron el mismo orden. FTS ubicó primero la cita exacta solicitada. El workflow durable recibió B1, guardó un contexto FTS de cuatro citas, una verificada, y avanzó hasta el nodo `diagnostico` sin inferencia generativa ni orden.
+
+Evidencias locales de regresión en `tmp/i67-lab/` (`comparativo.json`, `fts-contexto-base.json` y `recursos.json`). El informe por pregunta conserva latencias, fallos, citas, distractores y resoluciones. La evaluación usa el recorrido existente de `RecuperadorPostgres` y `LecturasDiagnostico`. El evaluador de contexto acepta `--modo` para seleccionar una variante experimental desde un laboratorio de diagnóstico.
+
 Este documento conserva los ensayos históricos de recuperación. FTS sigue como referencia y la decisión de promover un espacio semántico local requiere el protocolo actualizado. [EA-001](ACLARACIONES_ACADEMICAS.md) · [Protocolo](PROTOCOLO_MODELOS_LOCALES.md)
+
+### Reutilización del vector en los carriles de mantenimiento
+
+Se comparó el diff anterior con el actual en el mismo clon PostgreSQL y con BGE-M3 F16 en Ollama 0.9.6. Se usaron los ocho casos conocidos como regresión de desarrollo, siete con citas esperadas, con idéntico corte. Cada caso ejecutó la lectura top 10 y el contexto real top 4 por equipo. Los dos filtros documentales de un equipo reutilizan el vector del texto exacto dentro de su instantánea de lectura. El límite de 850 ms ahora es único para todo el contexto. En el diff anterior F09 podía agotar hasta 850 ms por equipo.
+
+| Variante | Llamadas top 10 antes → después | Vencimientos top 10 antes → después | Lectura top 10 p50/p95 antes → después | Recall@5/@10 temático | Recall@5/@10 elegible | Citas verificadas top 10 / en contexto |
+| --- | ---: | ---: | --- | --- | --- | ---: |
+| FTS | 0 → 0 | 0 → 0 | 107,2/190,0 → 93,5/183,5 ms | 0,548 / 0,905 | 0,214 / 0,214 | 9 / 5 |
+| Coseno | 16 → 8 | 8 → 1 | 859,8/1729,0 → 632,3/862,1 ms | 0,690 / 0,857 | 0,214 / 0,214 | 9 / 6 |
+| RRF | 16 → 8 | 8 → 3 | 862,1/1718,1 → 821,6/901,5 ms | 0,476 / 0,619 | 0,095 / 0,095 | 5 / 6 |
+
+En caliente, los p50/p95 documentales top 10 fueron 87,8/176,4 ms para FTS, 626,7/852,7 ms para coseno y 816,5/894,9 ms para RRF. Para coseno y RRF, la verificación del espacio midió 3,1/40,5 y 3,2/7,2 ms, y el tramo del proveedor 514,2/676,5 y 536,7/648,6 ms. Por carril, SQL de coseno midió 5,7/24,7 ms solo y 46,7/54,2 ms al ampliar candidatos para RRF. La rama FTS de RRF midió 54,7/66,7 ms y FTS solo 9,6/17,7 ms. Resolver citas midió 47,1/50,3 ms en FTS, 48,3/52,7 ms en coseno y 48,1/53,6 ms en RRF. Los p50/p95 del contexto completo fueron 57,0/97,0, 583,5/868,0 y 790,0/914,0 ms respectivamente. El tiempo de pared incluye la devolución del error y el cierre de la lectura. Se descartaron respuestas tardías y hubo cero contingencias textuales.
+
+El caso en frío fue la primera lectura de reincidencia por acople, con Ollama reiniciado y `/api/ps` vacío, una muestra por variante y diff. Ambos modos vectoriales vencieron al cargar el modelo. En caliente, F09 requirió dos textos distintos y venció en la raíz con ambos modos. F10 venció en el contexto top 4 con coseno. El contexto FTS incluyó 8 de 20 citas esperadas, coseno 7 y RRF 11. Las citas verificadas en contexto se cuentan sobre la ejecución top 4 independiente. Top 10 devolvió 61 citas indeterminadas tanto en FTS como en coseno y 45 en RRF, conservando su incertidumbre. Las métricas de citas reflejan en conjunto el ranking y los vencimientos del consumidor.
+
+Cada servicio tuvo una CPU asignada, con 3 CPU y 5 GiB de límites agregados y cero VRAM. En las dos pasadas calientes del diff actual, Ollama consumió 9,69 s de CPU para coseno y 9,66 s para RRF, PostgreSQL 0,38 y 0,70 s, y el cliente 2,85 y 2,96 s. La suma de picos observados por servicio fue hasta 1,91 GB. Ollama 0.9.6 identifica el espacio BGE-M3 de este laboratorio. El control generativo usa Ollama 0.40.19 con otra configuración. Un cambio de motor exige comprobar identidad y compatibilidad del espacio. La convivencia, la transición y el presupuesto agregado con el generativo requieren medición propia. [Control generativo](VALIDACION_LLM_LOCAL.md)
+
+Se conserva FTS para diagnóstico y se cierran los ensayos de promoción de esta etapa. El Anexo de Entrega 1, p. 4, pide indexar en pgvector con metadatos y medir el retrieval contra el control BM25. El Anexo de Entrega 2, p. 2, pide razonamiento con citas vigentes y verificables. Los textos no fijan coseno ni RRF para el ranking de diagnóstico. Se acredita la indexación y la recuperación vectorial experimental con el corpus real. La recuperación vectorial operativa y la aceptación académica integral siguen pendientes. No se abre una evaluación reservada de recuperación con ninguna variante. Las mediciones por caso y por tramo se conservan en `tmp/i67-lab/carriles-*.json`. [Trazabilidad académica](TRAZABILIDAD_ENTREGA2.md)
 
 ## Evaluación diagnóstica E2-05
 

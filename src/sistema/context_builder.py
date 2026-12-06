@@ -408,6 +408,8 @@ class _Seleccion:
                         resolucion=verificacion,
                     ))
                     self.marcar(fuente, "seleccionada")
+        if self.diagnostico:
+            self.documentos.sort(key=lambda d: d.resolucion.estado != "verificada")
 
     def _resolver_documento(self, item, corpus, resoluciones):
         decision = {"fuera_del_corte": "fuera_de_alcance", "obsoleta": "obsoleta",
@@ -431,9 +433,9 @@ class _Seleccion:
                 self.marcar("buscar_manuales", decision.get(estado, "invalida"))
             if estado in {"verificada", "indeterminada"}:
                 elegibles.append(verificacion)
-        # El alcance del equipo observado prevalece para un extracto compartido.
+        # Una cita verificada conserva el TAG al que aplica.
         observado = self.diagnostico.caso.equipo_observado
-        return min(elegibles, key=lambda c: (c.equipo != observado, c.equipo, c.estado), default=None)
+        return min(elegibles, key=lambda c: (c.estado != "verificada", c.equipo != observado, c.equipo), default=None)
 
     def contradicciones(self):
         citas = {d.resultado.cita: d for d in self.documentos if d.resultado.tipo_documento != "historial"}

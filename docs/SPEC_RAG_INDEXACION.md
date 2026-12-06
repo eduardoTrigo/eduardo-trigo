@@ -6,6 +6,15 @@ El Issue #23 importa el corpus oficial a PostgreSQL 16. El Issue #35 agrega la i
 
 ## Diseño del proveedor BGE-M3
 
+El laboratorio del #67 identifica BGE-M3 con el manifiesto SHA-256 y coteja sus blobs y las dos referencias publicadas en el almacén de solo lectura. Ollama 0.9.6 resuelve una referencia cuyo nombre contiene el digest mediante una entrada de manifiesto local. Las peticiones de metadatos e inferencia usan esa referencia y el proveedor comprueba su asociación al digest y la identidad de la respuesta. El campo `nombre` del espacio conserva la etiqueta histórica y `revision` conserva el SHA-256. La versión y configuración efectiva deben coincidir con el espacio que se consulta.
+
+En la copia aislada, colocar los bytes del manifiesto original en `manifests/registry.ollama.ai/library/sha256-<digest>/latest` y conservar el manifiesto bajo `bge-m3/latest`. Verificar ambos nombres y los blobs antes de montar el almacén. La carpeta de la herramienta corresponde a `OLLAMA_MODELS`.
+
+```bash
+python -m sistema.rag_ingest verificar-modelo --almacen <almacen-aislado> \
+  --digest 7907646426070047a77226ac3e684fbbe8410524f7b4a74d02837e43f2146bab
+```
+
 El adaptador Ollama usa `POST /api/embed` y envía los textos preparados y las consultas sin prefijos añadidos. La configuración fija CPU, 8192 tokens de contexto y 1024 dimensiones. El motor efectúa la tokenización del artefacto y rechaza entradas excedidas con `truncate=false`. El contrato conserva el conteo previo para proveedores que lo implementan y admite delegar la validación al motor cuando este garantiza el rechazo sin truncamiento. La telemetría `prompt_eval_count` se registra por respuesta cuando está disponible. [API de embeddings](https://docs.ollama.com/api/embed) · [BGE-M3](https://ollama.com/library/bge-m3)
 
 Se exige el digest SHA-256 del manifiesto instalado. La identidad también incorpora la versión de Ollama, el formato, la cuantización y la configuración de inferencia. Se comprueba que la etiqueta local conserve el digest al solicitar vectores. Se validan modelo devuelto, cardinalidad, dimensión, finitud y norma distinta de cero en float32. El cliente ignora proxies del host y requiere un endpoint HTTP local configurado explícitamente.

@@ -216,15 +216,21 @@ def _vigencia(vigente):
 
 def _estado_espacios(db, identidad, total_chunks, verificar):
     espacios = []
-    for espacio, ambito, dimensiones, modelo, cantidad in db.execute(
+    for espacio, ambito, dimensiones, modelo, cantidad, validos in db.execute(
         """
-        SELECT i.espacio, i.ambito, i.dimensiones, i.modelo, count(e.chunk_id)
+        SELECT i.espacio, i.ambito, i.dimensiones, i.modelo, count(e.chunk_id),
+               bool_and(public.vector_dims(e.vector) = i.dimensiones
+                        AND public.vector_norm(e.vector) > 0
+                        AND public.vector_norm(e.vector) < 'Infinity'::float8)
         FROM rag.indice i LEFT JOIN rag.embedding e USING (corpus_id, espacio, dimensiones)
         WHERE i.corpus_id = %s GROUP BY i.corpus_id, i.espacio ORDER BY i.espacio
         """, (identidad,),
     ):
-        if verificar and (cantidad != total_chunks or espacio != ModeloEmbedding.model_validate(modelo).identidad):
-            raise ErrorCorpus("El espacio vectorial persistido es incompleto o incompatible")
+        if verificar:
+            efectivo = ModeloEmbedding.model_validate(modelo)
+            if (espacio != efectivo.identidad or (ambito, dimensiones) != (efectivo.ambito, efectivo.dimensiones)
+                    or cantidad != total_chunks or validos is not True):
+                raise ErrorCorpus("El espacio vectorial persistido es incompleto o incompatible")
         espacios.append({
             "espacio": espacio, "ambito": ambito, "dimensiones": dimensiones, "modelo": modelo,
             "embeddings": cantidad, "completo": cantidad == total_chunks,

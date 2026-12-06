@@ -200,6 +200,16 @@ def test_diagnostico_conserva_aplicabilidad_y_equipo_por_resolucion():
     }
 
 
+def test_diagnostico_prioriza_extractos_verificados_sin_promover_los_indeterminados():
+    primero = documento(estado="indeterminada")
+    segundo = documento(cita="MBP-4 §6.10", estado="confirmada", posicion=2)
+    incierta = _cita_resuelta(primero, estado="indeterminada")
+    verificada = _cita_resuelta(segundo)
+    resultado = construir_contexto(_solicitud_diagnostico(DatosDiagnostico(
+        documentos=documentos(primero, segundo), citas=(incierta, verificada),
+    )))
+    assert resultado.contexto.citas_resueltas == (verificada, incierta)
+
 @pytest.mark.parametrize("tope", ["tope_tools", "tope_documentos"])
 def test_contradiccion_recortada_no_queda_sin_una_de_sus_fuentes(tope):
     doc = documento()

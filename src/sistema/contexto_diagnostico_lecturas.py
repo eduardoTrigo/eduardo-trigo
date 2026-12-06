@@ -27,6 +27,7 @@ _BOMBAS = {"B-101", "B-102", "B-103"}
 _AGUAS_ARRIBA = {"F-201A": "presion_diferencial", "F-201B": "presion_diferencial", "TK-301": "nivel"}
 _ZONA_PLANTA = timezone(timedelta(hours=-3))
 _VIGENCIA_TOPOLOGIA = date(2025, 7, 1)
+_MODOS_DOCUMENTALES = {"textual": "textual_postgresql", "semantica": "semantica_pgvector", "hibrida": "hibrida_rrf"}
 
 
 def _indicios(entrada):
@@ -50,15 +51,28 @@ def _raiz_candidata(entrada, pares, terminos, fecha_planta):
 
 
 def _estado(error):
-    if error.codigo in {"corpus_no_disponible", "fuente_no_disponible"}:
+    if error.codigo in {"corpus_no_disponible", "fuente_no_disponible", "espacio_no_disponible",
+                        "embedding_no_disponible"}:
         return "no_disponible"
-    return "tiempo_agotado" if error.codigo == "tiempo_agotado" else "invalida"
+    return "tiempo_agotado" if error.codigo in {"tiempo_agotado", "tiempo_embedding_agotado"} else "invalida"
+
+
+class _BusquedaExperimental:
+    def __init__(self, lector):
+        self.buscar = lector.buscar_experimental
 
 
 class LecturasDiagnostico:
-    def __init__(self, config, transport, *, presupuesto=Presupuesto(), evidencia_visual=()):
+    def __init__(self, config, transport, *, presupuesto=Presupuesto(), evidencia_visual=(),
+                 modo_documental="textual", proveedor_embedding=None):
+        if (modo_documental not in _MODOS_DOCUMENTALES or
+                modo_documental != "textual" and (
+                    proveedor_embedding is None or proveedor_embedding.modelo.ambito != "prueba"
+                )):
+            raise ValueError("La lectura vectorial de diagnóstico requiere un proveedor experimental")
         self.config, self.transport, self.presupuesto = config, transport, presupuesto
         self.evidencia_visual = tuple(evidencia_visual)
+        self.modo_documental, self.proveedor_embedding = modo_documental, proveedor_embedding
 
     def contextualizar(self, caso, evidencia, plazo) -> ContextoCaso:
         entrada = seleccionar_evidencia(caso, evidencia)
@@ -183,6 +197,7 @@ class LecturasDiagnostico:
     def _documentos(self, corte, fecha_planta, equipos, pares, terminos, definiciones, ordenes, fallos, plazo, top_k):
         documentos, resoluciones = [], []
         obtenida_en = None
+        plazo_documental = min(plazo, monotonic() + 0.85)
         for equipo, lectura in zip(equipos, definiciones, strict=True):
             definicion = lectura.dato.items[0] if lectura and lectura.dato.items else None
             variables = tuple(v for tag, v in pares if tag == equipo)
@@ -194,9 +209,9 @@ class LecturasDiagnostico:
                 if not consultas:
                     continue
                 recuperador = RecuperadorPostgres(
-                    self.config, CORPUS_DIAGNOSTICO, plazo=min(plazo, monotonic() + 0.85),
+                    self.config, CORPUS_DIAGNOSTICO, plazo=plazo_documental,
                     revision=SHA_SIMULADOR, cantidad_chunks=CANTIDAD_CHUNKS,
-                    fecha_corte=fecha_planta,
+                    fecha_corte=fecha_planta, proveedor=self.proveedor_embedding,
                 )
                 with recuperador.lote_lectura() as lector:
                     lote = self._buscar_lote(lector, consultas)
@@ -211,21 +226,23 @@ class LecturasDiagnostico:
         lote = None
         if obtenida_en:
             lote = Lectura[ResultadoManuales](obtenida_en=obtenida_en, dato=ResultadoManuales(
-                corpus=CORPUS_DIAGNOSTICO, modo="textual_postgresql", resultados=documentos,
+                corpus=CORPUS_DIAGNOSTICO, modo=_MODOS_DOCUMENTALES[self.modo_documental], resultados=documentos,
             ))
         return lote, tuple(resoluciones)
 
-    @staticmethod
-    def _buscar_lote(lector, consultas):
-        catalogo = CatalogoToolsPlanta(retriever=lector)
+    def _buscar_lote(self, lector, consultas):
+        modo = self.modo_documental
+        efectivo = _MODOS_DOCUMENTALES[modo]
+        buscador = lector if modo == "textual" else _BusquedaExperimental(lector)
+        catalogo = CatalogoToolsPlanta(retriever=buscador)
         resultados = []
         for consulta in consultas:
-            bruto = catalogo.ejecutar("buscar_manuales", consulta.model_dump())
+            bruto = catalogo.ejecutar("buscar_manuales", consulta.model_dump() | {"modo": modo})
             paginas = ResultadoManuales.model_validate_json(json.dumps(bruto))
-            if paginas.corpus != CORPUS_DIAGNOSTICO or paginas.modo != "textual_postgresql":
+            if paginas.corpus != CORPUS_DIAGNOSTICO or paginas.modo != efectivo or paginas.motivo_fallback is not None:
                 raise ErrorTool("respuesta_invalida", "El corpus o el modo de lectura no coincide")
             resultados.extend(paginas.resultados)
         candidatos = sorted(resultados, key=lambda item: item.posicion)
-        return ResultadoManuales(corpus=CORPUS_DIAGNOSTICO, modo="textual_postgresql", resultados=[
+        return ResultadoManuales(corpus=CORPUS_DIAGNOSTICO, modo=efectivo, resultados=[
             item.model_copy(update={"posicion": rank}) for rank, item in enumerate(candidatos, 1)
         ])

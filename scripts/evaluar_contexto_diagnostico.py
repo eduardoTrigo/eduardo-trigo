@@ -17,6 +17,7 @@ from sistema.ordenes.laboratorio import transporte_fixture
 from sistema.ordenes.workflow_modelos import CasoOrdenes, ReferenciaEvidencia
 from sistema.postgres import ConfiguracionPostgres
 from sistema.rag_corpus import SHA_SIMULADOR
+from sistema.rag_ollama import EmbeddingOllama
 from sistema.rag_store import consultar_estado
 
 
@@ -91,6 +92,10 @@ def evaluar_caso(adaptador, datos):
             "evidencias": len(salida.contexto.entrada_actual.caso.evidencias),
             "equipos": solicitud.alcance.equipos, "paginas": len(salida.contexto.paginas_fuente),
             "citas": [d.resultado.cita for d in salida.contexto.documentos],
+            "elegibles_incluidas": [d.resultado.cita for d in salida.contexto.documentos
+                                   if d.resolucion and d.resolucion.estado == "verificada"],
+            "contradicciones": len(salida.contexto.contradicciones),
+            "contradicciones_omitidas": len(salida.contradicciones_omitidas),
             "auditoria_retrieval": [r.model_dump(mode="json") for r in salida.auditoria_retrieval],
             "esperadas_incluidas": sorted(esperadas.intersection(d.resultado.cita for d in salida.contexto.documentos)),
             "uso": salida.uso.model_dump(),
@@ -116,21 +121,27 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--grupo", choices=("desarrollo", "reservado", "todos"), required=True)
     parser.add_argument("--salida", type=Path, required=True)
+    parser.add_argument("--modo", choices=("textual", "semantica", "hibrida"), default="textual")
     args = parser.parse_args()
     config = ConfiguracionPostgres.desde_entorno()
-    if config.host not in {"127.0.0.1", "::1"} or not config.base.startswith("pia3_i53_"):
-        parser.error("Se requiere PostgreSQL E2-05 en loopback")
+    if config.host not in {"127.0.0.1", "::1"} or not config.base.startswith(("pia3_i53_", "pia3_i67_")):
+        parser.error("Se requiere PostgreSQL de diagnóstico en loopback")
     suite = json.loads((DATOS / "evaluacion_contexto_diagnostico.json").read_text(encoding="utf-8"))
     (estado,) = consultar_estado(config, CORPUS_DIAGNOSTICO, verificar=True)
     if (suite["corpus"], suite["revision"], estado["manifiesto"]["sha_simulador"]) != (
         CORPUS_DIAGNOSTICO, SHA_SIMULADOR, SHA_SIMULADOR,
     ):
         parser.error("La suite y la revisión del corpus deben coincidir")
-    adaptador = LecturasDiagnostico(config, transporte_fixture(DATOS / "planta_contexto_diagnostico.json"))
+    proveedor = EmbeddingOllama.desde_entorno() if args.modo != "textual" else None
+    adaptador = LecturasDiagnostico(
+        config, transporte_fixture(DATOS / "planta_contexto_diagnostico.json"),
+        modo_documental=args.modo, proveedor_embedding=proveedor,
+    )
     filas = [evaluar_caso(adaptador, c) for c in suite["casos"] if args.grupo in (c["grupo"], "todos")]
     grupos = {g: agregado([f for f in filas if f["grupo"] == g]) for g in sorted({f["grupo"] for f in filas})}
     with args.salida.open("x", encoding="utf-8") as archivo:
-        json.dump({"corpus": suite["corpus"], "revision": suite["revision"], "variante": "fts",
+        json.dump({"corpus": suite["corpus"], "revision": suite["revision"],
+                   "variante": "fts" if args.modo == "textual" else args.modo,
                    "espacios": estado["espacios"], "grupos": grupos, "casos": filas},
                   archivo, ensure_ascii=False, indent=2)
     print(json.dumps(grupos, ensure_ascii=False, indent=2))

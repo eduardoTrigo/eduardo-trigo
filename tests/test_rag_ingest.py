@@ -1,5 +1,6 @@
 import os
 from dataclasses import replace
+from datetime import date
 from io import BytesIO
 from pathlib import Path
 from zipfile import ZipFile
@@ -117,6 +118,20 @@ def test_proveedor_fallido_no_expone_detalles(monkeypatch):
         generar_vectores(proveedor, proveedor.modelo, ["documento"])
     assert "sensible" not in str(error.value)
 
+
+def test_plazo_del_consumidor_acota_el_lote_y_descarta_la_respuesta_tardia(monkeypatch):
+    proveedor = ProveedorPrueba()
+    ahora = [10.0]
+    monkeypatch.setattr("sistema.rag_embeddings.monotonic", lambda: ahora[0])
+
+    def tarde(textos, *, timeout_s):
+        assert timeout_s == pytest.approx(0.25)
+        ahora[0] = 10.3
+        return [[1, 2, 3]]
+
+    monkeypatch.setattr(proveedor, "consultas", tarde)
+    with pytest.raises(TiempoEmbeddingAgotado):
+        generar_vectores(proveedor, proveedor.modelo, ["consulta"], para_consultas=True, plazo=10.25)
 
 def test_proveedor_no_puede_cambiar_configuracion_durante_un_lote(monkeypatch):
     proveedor = ProveedorPrueba()
@@ -285,6 +300,10 @@ def test_coseno_y_rrf_aplican_filtros_antes_del_recorte(postgres_rag, corpus_ofi
     assert resultado.resultados[0].puntaje == pytest.approx(0.995037, abs=1e-6)
     hibrida = buscador.buscar_experimental(consulta.model_copy(update={"modo": "hibrida"}))
     assert hibrida.modo == "hibrida_rrf" and hibrida.resultados[0].cita == "TX350-D §3.2"
+    temprano = RecuperadorPostgres(postgres_rag, corpus.identidad, proveedor=proveedor,
+                                   fecha_corte=date(2000, 1, 1))
+    for modo in ("textual", "semantica", "hibrida"):
+        assert not temprano.buscar_experimental(consulta.model_copy(update={"modo": modo})).resultados
     with pytest.raises(ErrorTool) as error:
         buscador.buscar(consulta)
     assert error.value.codigo == "espacio_no_disponible"
