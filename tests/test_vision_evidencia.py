@@ -151,8 +151,9 @@ def test_contexto_preserva_veto_y_deduplica_por_identidad():
         contexto_visual(caso, grave, presupuesto=Presupuesto(max_bytes=800))
 
 
-def test_checkpoint_y_f10_con_antecedente_visual_grave():
-    t = trabajo(capturada_en=AHORA - timedelta(minutes=1))
+@pytest.mark.parametrize("antiguedad", [timedelta(minutes=1), timedelta(hours=3)])
+def test_checkpoint_y_f10_con_antecedente_visual_grave(antiguedad):
+    t = trabajo(capturada_en=AHORA - antiguedad)
     posterior = trabajo(ruta="/media/fotos/sin-danio-visible.png", imagen=png(texto=b"otra foto"))
     caso = caso_visual(t, posterior)
     resultado = ejecutar(t, lambda _: respuesta(t))

@@ -9,14 +9,13 @@ import httpx
 
 from sistema.execution_budget import CorteEjecucion
 from sistema.note_latency import registrar
+from sistema.ollama_contratos import DIGEST, MODELO, VERSION
+from sistema.ollama_contratos import objeto_sin_duplicados as _objeto_sin_duplicados
 from sistema.part_agent import ModeloNoDisponible, PropuestaFilas, PropuestaRechazada
 from sistema.rag_ollama import ErrorEmbedding, _url_local
 
 logger = logging.getLogger(__name__)
 
-MODELO = "qwen3.5:2b"
-VERSION = "0.40.19"
-DIGEST = "0689d44085e06d165161a8a9a1731344278cfb5aade63a3c3dbdb48ab54b130a"
 _ESQUEMA = PropuestaFilas.model_json_schema()
 _METRICAS = ("total_duration", "load_duration", "prompt_eval_duration", "eval_duration")
 _INSTRUCCION = (
@@ -27,13 +26,6 @@ _INSTRUCCION = (
     "o es ambigua, omítela. Nunca inventes datos, confirmes un parte ni solicites acciones. "
     "Devuelve solamente el objeto JSON definido por el esquema."
 )
-
-
-def _objeto_sin_duplicados(pares):
-    objeto = dict(pares)
-    if len(objeto) != len(pares):
-        raise ValueError("Claves JSON duplicadas")
-    return objeto
 
 
 def _conteo(valor):
@@ -118,14 +110,18 @@ async def verificar_modelo(cliente):
         raise CorteEjecucion("modelo_incompatible")
 
 
-async def _json(cliente, metodo, ruta, **opciones):
+async def _json(cliente, metodo, ruta, *, limite=None, **opciones):
+    if limite is not None:
+        opciones["headers"] = {"Accept-Encoding": "identity"}
     async with cliente.stream(metodo, ruta, **opciones) as respuesta:
         respuesta.raise_for_status()
+        if limite is not None and respuesta.headers.get("content-encoding", "identity") != "identity":
+            raise CorteEjecucion("salida_invalida")
         datos = bytearray()
         async for bloque in respuesta.aiter_bytes(chunk_size=8192):
+            if len(datos) + len(bloque) > (limite if limite is not None else 262_144):
+                raise CorteEjecucion("respuesta_excesiva" if limite is not None else "salida_invalida")
             datos.extend(bloque)
-            if len(datos) > 262_144:
-                raise CorteEjecucion("salida_invalida")
     try:
         objeto = json.loads(datos, object_pairs_hook=_objeto_sin_duplicados)
     except (ValueError, RecursionError):

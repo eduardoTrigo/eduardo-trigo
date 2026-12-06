@@ -2,6 +2,8 @@
 
 **Estado de Entrega 2** · El informe siguiente conserva los resultados de Entrega 1. La auditoría E2 clasifica qué está integrado en código, qué se probó en laboratorio y qué queda por medir. La política de modelos locales y el protocolo fijan los insumos para el informe final E2 de acierto, tokens, latencia, memoria y costo por tarea. [Auditoría E2](docs/AUDITORIA_ENTREGA2.md) · [Protocolo local](docs/PROTOCOLO_MODELOS_LOCALES.md)
 
+El Issue #69 incorpora un proveedor visual local experimental, vinculado a B1 y deshabilitado en el runtime estándar. Qwen3.5 2B Q4_K_M y Q8_0 procesaron la imagen de control sin producir una observación válida. La aceptación funcional sigue abierta y la promoción operativa permanece deshabilitada. El reconocimiento de daños y de las cinco clases, la operación durante el corte y la convivencia bajo cuota quedan pendientes. [Contrato visual](docs/SPEC_VISION_NVIDIA.md) · [Cierre de los ensayos](docs/VALIDACION_VISION_LOCAL.md#cierre-de-los-ensayos-y-alcance-de-publicación)
+
 ## 1. Resumen y objetivos
 
 PIA-3 asiste al operador de recorrida. Convierte notas habladas en partes revisables, detecta desvíos de proceso y emite alertas de seguridad en la planta aunque falle el enlace. La entrega reúne un sistema reproducible con Docker Compose, evaluación de aciertos y latencias, consultas tipadas, memoria, recuperación documental y un flujo de validación en GitHub Actions. [Matriz de requisitos y evidencias](docs/TRAZABILIDAD_ENTREGA1.md)

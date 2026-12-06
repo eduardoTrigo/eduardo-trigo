@@ -5,24 +5,23 @@ import json
 import logging
 import re
 from dataclasses import dataclass
+from functools import partial
 from hashlib import file_digest, sha256
 from math import ceil
 from pathlib import Path
 from time import monotonic
-from urllib.parse import urlsplit
 
 import httpx
 
 from sistema.context_builder import _SENSIBLE, _estimar_tokens
 from sistema.execution_budget import CorteEjecucion
-from sistema.ordenes.configuracion_modelo import CONTROL_HISTORICO, ConfiguracionModeloLocal
+from sistema.ordenes.configuracion_modelo import CONTROL_HISTORICO, ConfiguracionModeloLocal, normalizar_endpoint_ollama
 from sistema.ordenes.diagnostico_modelos import ErrorInferencia, HipotesisBreve, JuicioBreve, TrazaInferencia
 from sistema.ordenes.persistencia import huella
 from sistema.part_ollama import _conteo, _json, _objeto_sin_duplicados
 
 
 logger = logging.getLogger(__name__)
-_LOOPBACK = re.compile(r"http://(?:127\.0\.0\.1|\[::1\])(?::[1-9][0-9]{0,4})?/?")
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 _METRICAS_NS = ("total_duration", "load_duration", "prompt_eval_duration", "eval_duration")
 
@@ -51,7 +50,7 @@ def _leer_manifiesto(ruta: Path, raiz: Path, digest: str):
     return objeto
 
 
-def verificar_almacen(configuracion: ConfiguracionModeloLocal, raiz: Path) -> IntegridadAlmacen:
+def verificar_almacen(configuracion: ConfiguracionModeloLocal, raiz: Path, *, pesos: str | None = None) -> IntegridadAlmacen:
     """Comprobar bytes del almacén de Ollama sin cargar el modelo."""
     raiz = raiz.resolve()
     fijado = raiz / "blobs" / configuracion.referencia_ollama
@@ -62,15 +61,20 @@ def verificar_almacen(configuracion: ConfiguracionModeloLocal, raiz: Path) -> In
                  raiz / "manifests" / "ollama.com" / Path(*sufijo))
     etiqueta = next((ruta for ruta in etiquetas if ruta.exists() or ruta.is_symlink()), None)
     por_digest = fijado.exists() or fijado.is_symlink()
+    if pesos is not None and (not por_digest or etiqueta is None):
+        raise ValueError("manifiesto_inconsistente")
     manifiesto = _leer_manifiesto(fijado if por_digest or etiqueta is None else etiqueta, raiz, configuracion.digest)
-    if por_digest and etiqueta is not None and etiqueta.resolve() != fijado.resolve():
-        _leer_manifiesto(etiqueta, raiz, configuracion.digest)
+    if por_digest and etiqueta is not None:
+        for alias in (etiquetas if pesos is not None else (etiqueta,)):
+            if (alias.exists() or alias.is_symlink()) and alias.resolve() != fijado.resolve():
+                _leer_manifiesto(alias, raiz, configuracion.digest)
     descriptores = (manifiesto["config"], *manifiesto["layers"])
     if any(not isinstance(d, dict) or not isinstance(d.get("digest"), str) or not _DIGEST.fullmatch(d["digest"])
            or type(d.get("size")) is not int or d["size"] <= 0 for d in descriptores):
         raise ValueError("manifiesto_inconsistente")
     capas = manifiesto["layers"]
-    if sum(c.get("mediaType") == "application/vnd.ollama.image.model" for c in capas) != 1:
+    modelos = [c["digest"][7:] for c in capas if c.get("mediaType") == "application/vnd.ollama.image.model"]
+    if len(modelos) != 1 or (pesos is not None and modelos != [pesos]):
         raise ValueError("manifiesto_inconsistente")
     proyectores = [c["digest"][7:] for c in capas if c.get("mediaType") == "application/vnd.ollama.image.projector"]
     if proyectores != ([configuracion.proyector] if configuracion.proyector else []):
@@ -93,9 +97,7 @@ class DiagnosticoOllama:
     transporte: httpx.AsyncBaseTransport | None
 
     def __init__(self, url: str, *, configuracion: ConfiguracionModeloLocal = CONTROL_HISTORICO, transporte=None):
-        if not _LOOPBACK.fullmatch(url) or (urlsplit(url).port or 80) > 65_535:
-            raise ValueError("El laboratorio requiere un endpoint HTTP en loopback, sin credenciales")
-        object.__setattr__(self, "url", url.rstrip("/"))
+        object.__setattr__(self, "url", normalizar_endpoint_ollama(url))
         object.__setattr__(self, "configuracion", ConfiguracionModeloLocal.model_validate(configuracion))
         object.__setattr__(self, "transporte", transporte)
 
@@ -103,19 +105,20 @@ class DiagnosticoOllama:
         return httpx.AsyncClient(base_url=self.url, transport=self.transporte, timeout=restante,
                                  trust_env=False, follow_redirects=False)
 
-    async def _verificar(self, cliente):
+    async def _verificar(self, cliente, *, capacidad_adicional=None, limite=None):
         cfg = self.configuracion
-        version = (await _json(cliente, "GET", "/api/version")).get("version")
+        leer = partial(_json, cliente, limite=limite)
+        version = (await leer("GET", "/api/version")).get("version")
         if version != cfg.version_runtime:
             raise CorteEjecucion("modelo_incompatible")
-        etiquetas = (await _json(cliente, "GET", "/api/tags")).get("models")
+        etiquetas = (await leer("GET", "/api/tags")).get("models")
         if not isinstance(etiquetas, list):
             raise CorteEjecucion("modelo_incompatible")
         digests = [m.get("digest") for m in etiquetas if isinstance(m, dict) and m.get("name") == cfg.etiqueta]
         if digests not in ([cfg.digest], [f"sha256:{cfg.digest}"]):
             raise CorteEjecucion("modelo_incompatible")
         try:
-            datos = await _json(cliente, "POST", "/api/show", json={"model": cfg.referencia_ollama, "runner": cfg.runner})
+            datos = await leer("POST", "/api/show", json={"model": cfg.referencia_ollama, "runner": cfg.runner})
         except httpx.HTTPStatusError as error:
             if error.response.status_code in (400, 404):
                 raise CorteEjecucion("modelo_incompatible") from None
@@ -130,10 +133,12 @@ class DiagnosticoOllama:
         contexto = info.get(f"{arquitectura}.context_length") if isinstance(arquitectura, str) else None
         if type(contexto) is not int or contexto < cfg.ventana:
             raise CorteEjecucion("modelo_incompatible")
+        if capacidad_adicional and capacidad_adicional not in capacidades:
+            raise CorteEjecucion("capacidad_incompatible")
         return {"modelo": cfg.referencia_ollama, "etiqueta": cfg.etiqueta, "digest": cfg.digest,
                 "version": version, "runner": detalles["runner"], "formato": detalles["format"],
                 "cuantizacion": detalles["quantization_level"],
-                "capacidades": tuple(c for c in ("completion", "thinking") if c in capacidades),
+                "capacidades": tuple(c for c in ("completion", "thinking", capacidad_adicional) if c and c in capacidades),
                 "ventana_anunciada": contexto, "estado": "manifiesto_http", "huella_configuracion": cfg.huella}
 
     @staticmethod

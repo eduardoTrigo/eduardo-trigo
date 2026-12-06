@@ -21,7 +21,8 @@ from sistema.plant_tool_models import (
     ConsultaListaMateriales, ConsultaStock, ConsultaTareas,
 )
 from sistema.rag_retrieval import ConsultaManuales
-from sistema.vision_evidencia import coincide_vision, contradiccion_visual, seleccionar_visuales
+from sistema.vision_evidencia import coincide_vision, contradiccion_visual, seleccionar_visuales, trabajo_visual_vigente
+from sistema.vision_modelos import ConfiguracionVisionLocal
 
 
 _REGLAS = (
@@ -619,7 +620,9 @@ def construir_contexto(
     if diagnostico and solicitud.datos.evidencia_visual:
         aplicables = []
         for resultado in solicitud.datos.evidencia_visual:
-            if not coincide_vision(solicitud.caso, resultado.trabajo):
+            trabajo = resultado.trabajo
+            if (not coincide_vision(solicitud.caso, trabajo) or isinstance(trabajo.configuracion, ConfiguracionVisionLocal)
+                    and not trabajo_visual_vigente(trabajo, solicitud.evaluado_en)):
                 seleccion.marcar("vision", "fuera_de_alcance")
             elif _SENSIBLE.search(resultado.model_dump_json()):
                 seleccion.marcar("vision", "sensible")

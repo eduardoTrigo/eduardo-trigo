@@ -14,13 +14,14 @@ from sistema.ordenes.reglas_aprobacion import (
 )
 from sistema.part_context import MAX_BYTES_FOTO_B1
 from sistema.part_photos import FotoParte, identidad_foto
-from sistema.vision_modelos import ConfiguracionVision, PresupuestoVision, TrabajoVision
+from sistema.vision_modelos import ConfiguracionVision, ConfiguracionVisionLocal, PresupuestoVision, TrabajoVision
 
 
 VIGENCIA_VISUAL = timedelta(hours=3)
 
 if TYPE_CHECKING:
     from sistema.context_builder_models import CasoDiagnostico, ResultadoContexto
+    from sistema.vision_ollama import OllamaVision
 
 
 class ErrorFotoVision(ValueError):
@@ -29,7 +30,8 @@ class ErrorFotoVision(ValueError):
 
 def preparar_trabajo_visual(
     caso: "CasoDiagnostico", evento_id: str, ruta: str, partes, eventos, *,
-    configuracion: ConfiguracionVision = ConfiguracionVision(), presupuesto: PresupuestoVision = PresupuestoVision(),
+    configuracion: ConfiguracionVisionLocal | ConfiguracionVision = ConfiguracionVision(),
+    presupuesto: PresupuestoVision = PresupuestoVision(),
 ) -> tuple[TrabajoVision, bytes]:
     """Lee el parte confirmado y los bytes existentes. Carece de acceso HTTP."""
     evidencia = next((e for e in caso.evidencias if e.evento_id == evento_id), None)
@@ -78,12 +80,39 @@ def preparar_trabajo_visual(
     return trabajo, contenido
 
 
+async def analizar_foto_local(
+    proveedor: "OllamaVision", caso: "CasoDiagnostico", evento_id: str, ruta: str, partes, eventos, *,
+    obtener_caso_vigente, presupuesto: PresupuestoVision = PresupuestoVision(), plazo=None,
+):
+    """Consumidor local para la frontera durable. Revalida el estado antes de aceptar el intento."""
+    plazo = proveedor.plazo(presupuesto, plazo)
+    trabajo, imagen = preparar_trabajo_visual(caso, evento_id, ruta, partes, eventos,
+                                             configuracion=proveedor.configuracion, presupuesto=presupuesto)
+
+    def vigente(actual):
+        snapshot = obtener_caso_vigente()
+        if snapshot is None or not coincide_vision(snapshot, actual):
+            return False
+        parte = partes.obtener(actual.nota_id)
+        return parte is not None and parte.estado == "confirmado" and parte.version == actual.revision_parte
+
+    return await proveedor.analizar(trabajo, imagen, plazo=plazo, vigente=vigente)
+
+
+def trabajo_visual_vigente(trabajo, instante):
+    instante = instante.astimezone(timezone.utc)
+    captura = trabajo.capturada_en.astimezone(timezone.utc)
+    return trabajo.corte.astimezone(timezone.utc) <= instante < captura + VIGENCIA_VISUAL
+
+
 def coincide_vision(caso, trabajo):
     captura = trabajo.capturada_en.astimezone(timezone.utc)
     corte = trabajo.corte.astimezone(timezone.utc)
     if (trabajo.correlation_id != caso.correlation_id or corte > caso.corte.astimezone(timezone.utc)
             or trabajo.foto_id != identidad_foto(trabajo.nota_id, trabajo.ruta)
             or trabajo.asociacion != "verificada"):
+        return False
+    if isinstance(trabajo.configuracion, ConfiguracionVisionLocal) and not trabajo_visual_vigente(trabajo, caso.corte):
         return False
     return any(
         (e.evento_id, e.revision, e.huella, e.equipo) == (
@@ -109,12 +138,15 @@ def seleccionar_visuales(caso, resultados):
     return tuple(elegidos.values())
 
 
-def trabajos_graves_visuales(contexto):
+def resultados_visuales(contexto, instante=None):
+    """Selecciona evidencia vinculada y aplica la vigencia de aprobación si se indica el instante."""
     caso = getattr(contexto.contexto.entrada_actual, "caso", None)
     if caso is None:
         return ()
-    return tuple(r.trabajo for r in seleccionar_visuales(caso, contexto.contexto.evidencia_visual)
-                 if r.estado_visual == "grave")
+    resultados = seleccionar_visuales(caso, contexto.contexto.evidencia_visual)
+    if instante is None:
+        return resultados
+    return tuple(r for r in resultados if trabajo_visual_vigente(r.trabajo, instante))
 
 
 def contradiccion_visual(resultados):
@@ -134,16 +166,20 @@ def aplicar_riesgo_visual(entrada: EvaluacionAprobacion, contexto: "ResultadoCon
         entrada.identidad.correlation_id, entrada.identidad.equipo_observado,
     ):
         return entrada
-    instante = entrada.instante.astimezone(timezone.utc)
     equipos = (entrada.plan.equipo, entrada.identidad.equipo_observado)
     vigente = riesgo_acreditado(entrada)
     grave = vigente if vigente and vigente.resultado == "grave" and vigente.equipo in equipos else None
     candidatos = []
-    for trabajo in trabajos_graves_visuales(contexto):
+    incertidumbre_local = False
+    for resultado in resultados_visuales(contexto, entrada.instante):
+        trabajo = resultado.trabajo
         observada = trabajo.capturada_en.astimezone(timezone.utc)
         if (trabajo.evento_id not in entrada.identidad.evento_ids or trabajo.equipo not in equipos
-                or not observada <= trabajo.corte.astimezone(timezone.utc) <= instante < observada + VIGENCIA_VISUAL
                 or inspeccion_descarta_riesgo(entrada, trabajo.equipo, observada)):
+            continue
+        if resultado.estado_visual != "grave":
+            if isinstance(trabajo.configuracion, ConfiguracionVisionLocal) and resultado.revision_humana:
+                incertidumbre_local = True
             continue
         # Mantener el antecedente vigente si el único hecho disponible pertenece a otro equipo.
         if grave and (trabajo.equipo != grave.equipo
@@ -151,6 +187,8 @@ def aplicar_riesgo_visual(entrada: EvaluacionAprobacion, contexto: "ResultadoCon
             continue
         candidatos.append((observada, trabajo))
     if not candidatos:
+        if incertidumbre_local and not grave:
+            return entrada.model_copy(update={"riesgo": Hecho[RiesgoEstructural]()})
         return entrada
     observada, trabajo = max(candidatos, key=lambda candidato: (candidato[0], candidato[1].id))
     riesgo = Hecho[RiesgoEstructural](
