@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from time import monotonic
@@ -10,6 +11,7 @@ import httpx
 import pytest
 from planta_contrato import EventoSistema, TipoEvento
 
+from sistema import contexto_diagnostico_lecturas
 from sistema.context_builder import ErrorContexto
 from sistema.context_builder_models import Presupuesto
 from sistema.contexto_diagnostico import CANTIDAD_CHUNKS, CORPUS_DIAGNOSTICO, seleccionar_evidencia
@@ -79,6 +81,34 @@ def _tendencia(hasta=CORTE, *, variable="vibracion", unidad="mm/s", minutos=10):
         "muestras": [{"ts": (desde + timedelta(minutes=i)).isoformat(), "valor": float(i)}
                      for i in range(minutos + 1)],
     }
+
+
+def test_un_plazo_documental_para_observado_y_raiz(monkeypatch):
+    plazos = []
+    ahora = 10.0
+
+    class Buscador:
+        def __init__(self, *args, plazo, **kwargs):
+            plazos.append(plazo)
+
+        @contextmanager
+        def lote_lectura(self):
+            nonlocal ahora
+            ahora += 0.5
+            raise ErrorTool("tiempo_agotado", "Lectura documental agotada")
+            yield
+
+    monkeypatch.setattr(contexto_diagnostico_lecturas, "monotonic", lambda: ahora)
+    monkeypatch.setattr(contexto_diagnostico_lecturas, "RecuperadorPostgres", Buscador)
+    adaptador = LecturasDiagnostico(CONFIG_SIN_POSTGRES, transporte_fixture(FIXTURE))
+    fallos = []
+    documentos, citas = adaptador._documentos(
+        CORTE, CORTE.date(), ("B-101", "F-201B"), (("B-101", "presion_succion"), ("F-201B", "presion_diferencial")),
+        (), (None, None), (), fallos, 12.0, 4,
+    )
+    assert plazos == [10.85, 10.85]
+    assert documentos is None and not citas
+    assert [f.estado for f in fallos] == ["tiempo_agotado", "tiempo_agotado"]
 
 
 @pytest.fixture

@@ -16,6 +16,8 @@ Cada check falla cuando uno de sus controles falla. En el job de Python, los con
 
 Un Issue documental valida su diff, fuentes, rutas, coherencia, tag y ausencia de cambios funcionales. El éxito de CI de una base registrada es evidencia de esa base. Los checks del PR y su revisión independiente corresponden al diff que se publique. [Auditoría #59](AUDITORIA_ENTREGA2.md)
 
+Antes del commit de un Issue funcional, validar el diff final en un entorno equivalente a CI con las constraints vigentes. Ejecutar `tests/` con el corpus oficial, las integraciones que correspondan al cambio y `pip-audit` con los mismos parámetros y omisiones documentadas del workflow. Conservar el inventario, el JUnit y los resultados de los checks. Identificar omisiones adicionales, fallos y diferencias respecto de GitHub Actions antes del veredicto.
+
 Para evaluaciones futuras, conservar el SHA del código, la imagen realmente usada, el pin instalado, la migración efectiva, el corpus y las huellas de modelos. El Compose resuelto y el estado de los contenedores se registran por separado. Controlar permisos de roles, montajes de solo lectura, límites, secretos redactados y aislamiento. Probar restauración sobre copias antes de pruebas disruptivas. El corrector exige un motor Docker dedicado, aislado y descartable para las corridas que pueden afectar contenedores o datos. Verificar endpoint, socket del simulador, alcance por etiqueta y destinos de `down -v` antes de una ejecución autorizada. [Preflight del corrector](AUDITORIA_ENTREGA2.md#preflight-del-corrector-oficial)
 
 ## Dependencias y herramientas

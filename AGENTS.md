@@ -17,5 +17,6 @@
 ## Antes de entregar
 
 - Revisar el diff, las referencias, la coherencia y el alcance. Ejecutar `git diff --check` y los [controles DevSecOps](docs/DEVSECOPS.md) pertinentes. Con código Python, ejecutar las pruebas focalizadas y Ruff. Para documentación, validar sus fuentes y referencias.
+- Antes del commit de un Issue funcional, ejecutar sobre el diff final la regresión completa con el corpus oficial, las integraciones pertinentes y `pip-audit` con las condiciones de CI. Registrar los resultados, las omisiones y las diferencias del entorno.
 - Someter el diff a revisión independiente antes del commit. Informar archivos, resultados, omisiones y riesgos. Distinguir inspección, dobles, laboratorio y simulador. Preservar artefactos históricos y evidencia privada. Está prohibido falsear resultados o declarar cumplimiento sin evidencia.
 - Obtener autorización humana antes de stage, commit, push, merge, cambios en GitHub, eliminación de datos o uso del corrector. Verificar aislamiento, rutas y volúmenes antes de cualquier operación que pueda afectar datos de planta.

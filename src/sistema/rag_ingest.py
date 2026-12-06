@@ -13,7 +13,7 @@ import psycopg
 from sistema.postgres import ConfiguracionPostgres, ErrorConexionPostgres
 from sistema.rag_corpus import MAX_ARCHIVO, ErrorCorpus, leer_corpus, preparar_corpus
 from sistema.rag_embeddings import ErrorEmbedding, PresupuestoEmbeddings
-from sistema.rag_ollama import EmbeddingOllama
+from sistema.rag_ollama import EmbeddingOllama, verificar_almacen_bge
 from sistema.rag_store import consultar_estado, ingestar
 
 
@@ -34,11 +34,18 @@ def main() -> int:
     carga.add_argument("--plazo-total", type=int, default=1800, help="Segundos totales para los embeddings")
     verificacion = comandos.add_parser("verificar", help="Recalcular huellas y comprobar integridad")
     verificacion.add_argument("--id", type=_id_corpus, required=True)
+    artefacto = comandos.add_parser("verificar-modelo", help="Cotejar manifiestos y blobs locales de BGE-M3")
+    artefacto.add_argument("--almacen", type=Path, required=True)
+    artefacto.add_argument("--digest", type=_id_corpus, required=True)
     estadisticas = comandos.add_parser("stats", help="Consultar estadísticas por corpus y espacio")
     estadisticas.add_argument("--id", type=_id_corpus)
     args = parser.parse_args()
     inicio = monotonic()
     try:
+        if args.comando == "verificar-modelo":
+            blobs = verificar_almacen_bge(args.almacen, args.digest)
+            print(json.dumps({"digest": args.digest, "blobs_verificados": blobs}))
+            return 0
         config = ConfiguracionPostgres.desde_entorno()
         if args.comando == "ingestar":
             if args.corpus == "-":

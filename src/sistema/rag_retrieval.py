@@ -1,6 +1,7 @@
 """Recuperación documental de solo lectura sobre un corpus PIA-3 identificado."""
 
 import json
+import logging
 import os
 import re
 import unicodedata
@@ -31,6 +32,7 @@ MAX_TEXTO = 3000
 TIMEOUT_SQL_MS = 2500
 K_RRF = 60
 PRESUPUESTO_CONSULTA = PresupuestoEmbeddings(lote=1, lote_s=8, total_s=8)
+logger = logging.getLogger(__name__)
 _CORPUS_ID = re.compile(r"[0-9a-f]{64}")
 _CODIGOS = re.compile(r"(?<![\w-])(?:[a-z0-9]+(?:-[a-z0-9]+)+|f(?:0[1-9]|10))(?![\w-])", re.I | re.ASCII)
 _CITAS = re.compile(r"\b([a-z0-9]+(?:-[a-z0-9]+)+)\s*§\s*((?:[a-z]|[0-9]+)(?:\.[0-9]+)*)(?!\w|\.[0-9])",
@@ -260,7 +262,7 @@ WHERE i.corpus_id = %s AND i.espacio = %s AND i.ambito = %s
 """
 
 
-def _parametros(consulta: ConsultaManuales, corpus: str, n: int) -> dict:
+def _parametros(consulta: ConsultaManuales, corpus: str, n: int, fecha_corte: date | None = None) -> dict:
     texto = consulta.consulta
     codigos = sorted({m.group().upper() for m in _CODIGOS.finditer(texto)})
     citas = {f"{doc.lower()} §{numero.lower()}" for doc, numero in _CITAS.findall(texto)}
@@ -272,7 +274,7 @@ def _parametros(consulta: ConsultaManuales, corpus: str, n: int) -> dict:
         "texto": f"{texto} {sin_tildes} {expansion}", "codigos": codigos,
         "citas": sorted(citas), "codigos_min": [c.lower() for c in codigos],
         "patrones": [f"(?<![[:alnum:]_-]){c.lower()}(?![[:alnum:]_-])" for c in codigos],
-        "candidatos": MAX_CANDIDATOS, "top_k": consulta.top_k, "max_texto": MAX_TEXTO, "fecha_corte": None,
+        "candidatos": MAX_CANDIDATOS, "top_k": consulta.top_k, "max_texto": MAX_TEXTO, "fecha_corte": fecha_corte,
     }
 
 
@@ -291,6 +293,7 @@ class RecuperadorPostgres:
         self._cantidad_chunks = cantidad_chunks
         self._fecha_corte = fecha_corte
         self._db_en_lote = None
+        self._vectores_en_lote: dict[tuple[str, str, str], tuple[int, str]] | None = None
 
     @classmethod
     def desde_entorno(cls) -> "RecuperadorPostgres":
@@ -305,10 +308,10 @@ class RecuperadorPostgres:
 
     @contextmanager
     def _lectura(self) -> Iterator[psycopg.Connection]:
+        timeout = self._restante()
         if self._db_en_lote is not None:
             yield self._db_en_lote
             return
-        timeout = self._restante()
         opciones = {} if self._plazo is None else {"plazo": self._plazo}
         try:
             with conectar_postgres(self._config, timeout_sentencia_ms=timeout, **opciones) as db:
@@ -325,10 +328,13 @@ class RecuperadorPostgres:
             with self._lectura() as db:
                 buscador = copy(self)
                 buscador._db_en_lote = db
+                buscador._vectores_en_lote = {}
                 try:
                     yield buscador
                 finally:
                     buscador._db_en_lote = None
+                    buscador._vectores_en_lote = None
+            self._restante()
         except (psycopg.Error, ErrorConexionPostgres) as error:
             raise _error_postgres(error) from None
 
@@ -381,7 +387,9 @@ class RecuperadorPostgres:
             seccion = _resultado(ancla[:13], 1)
             alcance = (seccion.revision == "4" and ALCANCE_MBP in seccion.texto
                        and self._resolver(seccion, ancla, equipo).estado == "verificada")
-        return tuple(self._resolver(r, por_cita.get(r.cita), equipo, alcance=alcance) for r in lote.resultados)
+        resoluciones = tuple(self._resolver(r, por_cita.get(r.cita), equipo, alcance=alcance) for r in lote.resultados)
+        self._restante()
+        return resoluciones
 
     def _resolver(self, resultado, fila, equipo, *, alcance=False):
         estado, sha, huella = "inexistente", None, None
@@ -426,15 +434,16 @@ class RecuperadorPostgres:
         for intento in range(2):
             try:
                 with self._lectura() as db:
-                    parametros = _parametros(consulta, self.corpus, self._comprobar_corpus(db))
-                    parametros["fecha_corte"] = self._fecha_corte
+                    parametros = _parametros(consulta, self.corpus, self._comprobar_corpus(db), self._fecha_corte)
                     if base:
                         parametros["texto"] = consulta.consulta
                     self._acotar_sql(db)
                     filas = db.execute(_FTS_BASE if base else _FTS_OPERATIVA, parametros).fetchall()
                 self._restante()
                 resultados = [_resultado(fila, pos) for pos, fila in enumerate(filas, 1)]
-                return ResultadoManuales(modo="textual_postgresql", corpus=self.corpus, resultados=resultados)
+                lote = ResultadoManuales(modo="textual_postgresql", corpus=self.corpus, resultados=resultados)
+                self._restante()
+                return lote
             except (psycopg.errors.SerializationFailure, psycopg.errors.DeadlockDetected):
                 if intento == 1 or self._db_en_lote is not None:
                     raise ErrorTool("fuente_no_disponible", "PostgreSQL no pudo completar la lectura") from None
@@ -451,10 +460,12 @@ class RecuperadorPostgres:
         try:
             with self._lectura() as db:
                 self._chunks_espacio(db, modelo, ambito)
+            self._restante()
         except (psycopg.Error, ErrorConexionPostgres) as error:
             raise _error_postgres(error) from None
 
     def _chunks_espacio(self, db, modelo, ambito):
+        self._acotar_sql(db)
         fila = db.execute(_ESPACIO, (self.corpus, modelo.identidad, ambito, modelo.dimensiones,
                                     Jsonb(modelo.model_dump(mode="json")))).fetchone()
         if fila is None:
@@ -469,40 +480,74 @@ class RecuperadorPostgres:
                 "espacio_no_disponible", "embedding_no_disponible", "tiempo_embedding_agotado",
             ):
                 raise
+            self._restante()
             return self._buscar(consulta, base=False).model_copy(update={"motivo_fallback": error.codigo})
 
-    def _buscar_vectorial(self, consulta, ambito):
-        modelo = self._modelo
-        self._verificar_espacio(modelo, ambito)
+    def _vector_consulta(self, db, modelo, ambito, texto):
+        try:
+            identidad = modelo.identidad
+            compatible = self._proveedor.modelo.identidad == identidad
+        except ErrorEmbedding:
+            compatible = False
+        if not compatible:
+            raise ErrorTool("embedding_no_disponible", "El proveedor cambió de espacio vectorial")
+        clave = (self.corpus, identidad, texto)
+        vectores = self._vectores_en_lote
+        if vectores is not None and clave in vectores:
+            cantidad, vector = vectores[clave]
+            return cantidad, vector, 0.0
+
+        cantidad = self._chunks_espacio(db, modelo, ambito)
+        self._restante()
+        inicia_embedding = monotonic()
         try:
             (vector,) = generar_vectores(
-                self._proveedor, modelo, [consulta.consulta], para_consultas=True, presupuesto=PRESUPUESTO_CONSULTA,
+                self._proveedor, modelo, [texto], para_consultas=True, presupuesto=PRESUPUESTO_CONSULTA,
+                plazo=self._plazo,
             )
         except TiempoEmbeddingAgotado:
             raise ErrorTool("tiempo_embedding_agotado", "El proveedor de embeddings excedió el plazo") from None
         except ErrorEmbedding:
             raise ErrorTool("embedding_no_disponible", "El proveedor de embeddings no completó la consulta") from None
+        embedding_ms = (monotonic() - inicia_embedding) * 1000
+        serializado = json.dumps(vector)
+        self._restante()
+        if vectores is not None:
+            vectores[clave] = (cantidad, serializado)
+        return cantidad, serializado, embedding_ms
 
+    def _buscar_vectorial(self, consulta, ambito):
+        modelo = self._modelo
+        if modelo is None or modelo.ambito != ambito:
+            raise _error_espacio(ambito)
+        inicio = monotonic()
         hibrida = consulta.modo == "hibrida"
         try:
             with self._lectura() as db:
-                cantidad = self._chunks_espacio(db, modelo, ambito)
-                parametros = _parametros(consulta, self.corpus, cantidad)
-                parametros.update(espacio=modelo.identidad, vector=json.dumps(vector), dimensiones=modelo.dimensiones)
+                cantidad, vector, embedding_ms = self._vector_consulta(db, modelo, ambito, consulta.consulta)
+                parametros = _parametros(consulta, self.corpus, cantidad, self._fecha_corte)
+                parametros.update(espacio=modelo.identidad, vector=vector, dimensiones=modelo.dimensiones)
                 if hibrida:
                     parametros["top_k"] = MAX_CANDIDATOS
+                self._acotar_sql(db)
                 vectoriales = db.execute(_COSENO, parametros).fetchall()
                 if hibrida:
+                    self._acotar_sql(db)
                     textuales = db.execute(_FTS_OPERATIVA, parametros).fetchall()
                     filas = _fusion_rrf(textuales, vectoriales)[:consulta.top_k]
                 else:
                     filas = vectoriales
         except (psycopg.Error, ErrorConexionPostgres) as error:
             raise _error_postgres(error) from None
-        return ResultadoManuales(
+        self._restante()
+        logger.debug("Recuperación vectorial | embedding_ms=%.3f postgres_ms=%.3f",
+                     embedding_ms, (monotonic() - inicio) * 1000 - embedding_ms)
+        lote = ResultadoManuales(
             modo="hibrida_rrf" if hibrida else "semantica_pgvector", corpus=self.corpus,
             resultados=[_resultado(fila, pos) for pos, fila in enumerate(filas, 1)],
         )
+        self._restante()
+        return lote
 
 
 def _error_espacio(ambito):

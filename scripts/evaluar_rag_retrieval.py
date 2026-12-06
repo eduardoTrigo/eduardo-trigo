@@ -86,6 +86,8 @@ def evaluar_variante(evaluar: Callable, buscar: Callable, suite: list[dict], *, 
         sin_acierto_10=[f["id"] for f in informe["preguntas"] if not f["hit@10"]],
         sin_acierto_20=[f["id"] for f in informe["preguntas"] if not f["mrr"]],
         fallos=[{"id": f["id"], "codigo": f["error"]} for f in informe["preguntas"] if "error" in f],
+        consultas_vacias=[f["id"] for f in informe["preguntas"] if not f["citas"] and "error" not in f],
+        sin_citas_esperadas=[p["id"] for p in suite if not p["relevantes"]],
         latencias_ms={
             "p50": round(statistics.median(latencias), 3),
             "p95": round(sorted(latencias)[math.ceil(0.95 * len(latencias)) - 1], 3),

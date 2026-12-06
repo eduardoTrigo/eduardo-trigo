@@ -1,7 +1,9 @@
+import json
 import os
 from contextlib import contextmanager
 from datetime import date
 from hashlib import sha256
+from types import SimpleNamespace
 
 import psycopg
 import pytest
@@ -9,6 +11,7 @@ from psycopg.types.json import Jsonb
 from pydantic import ValidationError
 
 from scripts.evaluar_rag_retrieval import _adaptar, evaluar_variante
+from sistema import rag_embeddings, rag_retrieval
 from sistema.plant_tool_models import ErrorTool
 from sistema.plant_tools import CatalogoToolsPlanta
 from sistema.postgres import ConfiguracionPostgres, ErrorConexionPostgres
@@ -137,6 +140,147 @@ def test_espacio_sintetico_se_rechaza_antes_de_conectar(monkeypatch):
     with pytest.raises(ErrorTool) as error:
         RecuperadorPostgres(CONFIG, CORPUS).verificar_espacio_semantico(modelo)
     assert error.value.codigo == "espacio_no_disponible"
+
+
+@pytest.fixture
+def carriles_vectoriales(monkeypatch):
+    class Proveedor:
+        modelo = ModeloEmbedding(nombre="prueba", revision="1", dimensiones=3, ambito="prueba", configuracion={})
+        max_tokens = 40
+
+        def __init__(self):
+            self.llamadas = []
+
+        def contar_tokens(self, texto):
+            return len(texto.split())
+
+        def consultas(self, textos, *, timeout_s):
+            self.llamadas.extend(textos)
+            return [(len(self.llamadas), 2, 3)]
+
+    class Base:
+        def __init__(self):
+            self.espacios = []
+            self.carriles = []
+
+        def execute(self, sql, parametros=None):
+            if sql == rag_retrieval._ESPACIO:
+                self.espacios.append(parametros)
+            if sql == rag_retrieval._COSENO:
+                self.carriles.append(parametros)
+            return self
+
+        def fetchone(self):
+            return (701,)
+
+        def fetchall(self):
+            return []
+
+    proveedor, db = Proveedor(), Base()
+
+    @contextmanager
+    def conectar(*args, **kwargs):
+        yield db
+
+    monkeypatch.setattr(rag_retrieval, "conectar_postgres", conectar)
+    return RecuperadorPostgres(CONFIG, CORPUS, proveedor=proveedor), proveedor, db
+
+
+@pytest.mark.parametrize("modo", ["semantica", "hibrida"])
+def test_reutiliza_el_vector_entre_carriles_con_filtros_independientes(carriles_vectoriales, modo):
+    recuperador, proveedor, db = carriles_vectoriales
+    with recuperador.lote_lectura() as lector:
+        catalogo = CatalogoToolsPlanta(retriever=SimpleNamespace(buscar=lector.buscar_experimental))
+        for tipo, k in (("manual_fabricante", 2), ("manual_operadora", 3)):
+            catalogo.ejecutar("buscar_manuales", {
+                "consulta": "cavitación", "modo": modo, "top_k": k,
+                "filtros": {"tipo_documento": tipo, "vigencia": "vigente", "equipo": "B-101"},
+            })
+    assert proveedor.llamadas == ["cavitación"]
+    assert len(db.espacios) == 1
+    assert [p["tipo_documento"] for p in db.carriles] == ["manual_fabricante", "manual_operadora"]
+    assert all(p["equipo"] == "B-101" and p["vigencia"] == "vigente" for p in db.carriles)
+    assert all(p["espacio"] == proveedor.modelo.identidad and p["dimensiones"] == 3 for p in db.carriles)
+    assert [json.loads(p["vector"]) for p in db.carriles] == [[1, 2, 3], [1, 2, 3]]
+    if modo == "semantica":
+        assert [p["top_k"] for p in db.carriles] == [2, 3]
+
+
+def test_el_vector_depende_del_texto_exacto_y_no_sale_del_lote(carriles_vectoriales):
+    recuperador, proveedor, db = carriles_vectoriales
+    consulta = ConsultaManuales(consulta="cavitación", modo="semantica")
+    with recuperador.lote_lectura() as lector:
+        lector.buscar_experimental(consulta)
+        lector.buscar_experimental(consulta.model_copy(update={"consulta": "Cavitación"}))
+    with recuperador.lote_lectura() as lector:
+        lector.buscar_experimental(consulta)
+    assert proveedor.llamadas == ["cavitación", "Cavitación", "cavitación"]
+    assert [json.loads(p["vector"])[0] for p in db.carriles] == [1, 2, 3]
+
+
+@pytest.mark.parametrize("cambio", [{"revision": "2"}, {"configuracion": {"prefijo": "otro"}}, {"dimensiones": 4}])
+def test_el_vector_del_lote_no_se_reutiliza_si_cambia_el_proveedor(carriles_vectoriales, cambio):
+    recuperador, proveedor, db = carriles_vectoriales
+    consulta = ConsultaManuales(consulta="cavitación", modo="semantica")
+    with recuperador.lote_lectura() as lector:
+        lector.buscar_experimental(consulta)
+        proveedor.modelo = proveedor.modelo.model_copy(update=cambio)
+        with pytest.raises(ErrorTool) as error:
+            lector.buscar_experimental(consulta)
+    assert error.value.codigo == "embedding_no_disponible"
+    assert proveedor.llamadas == ["cavitación"]
+    assert len(db.carriles) == 1
+
+
+@pytest.mark.parametrize("etapa", ["embedding", "sql"])
+def test_un_resultado_tardio_no_causa_ranking_ni_fallback_fuera_del_plazo(carriles_vectoriales, monkeypatch, etapa):
+    recuperador, proveedor, db = carriles_vectoriales
+    ahora = 10.0
+    recuperador._plazo = 10.85
+    monkeypatch.setattr(rag_embeddings, "monotonic", lambda: ahora)
+    monkeypatch.setattr(rag_retrieval, "monotonic", lambda: ahora)
+
+    def embed(textos, *, timeout_s):
+        nonlocal ahora
+        assert 0 < timeout_s <= 0.85
+        if etapa == "embedding":
+            ahora = 10.9
+        return [(1, 2, 3)]
+
+    execute = db.execute
+
+    def sql(sentencia, parametros=None):
+        nonlocal ahora
+        if sentencia == rag_retrieval._COSENO:
+            ahora = 10.9
+        return execute(sentencia, parametros)
+
+    def fallback(*args, **kwargs):
+        pytest.fail("Se inició el fallback con el plazo agotado")
+
+    monkeypatch.setattr(proveedor, "consultas", embed)
+    monkeypatch.setattr(db, "execute", sql)
+    monkeypatch.setattr(recuperador, "_buscar", fallback)
+    consulta = ConsultaManuales(consulta="cavitación", modo="semantica", fallback_textual=True)
+    with pytest.raises(ErrorTool) as error, recuperador.lote_lectura() as lector:
+        lector.buscar_experimental(consulta)
+    assert error.value.codigo == "tiempo_agotado"
+    assert len(db.carriles) == (1 if etapa == "sql" else 0)
+
+
+def test_vector_con_dimension_invalida_no_entra_en_el_lote(carriles_vectoriales, monkeypatch):
+    recuperador, proveedor, db = carriles_vectoriales
+    consulta = ConsultaManuales(consulta="cavitación", modo="semantica")
+    consultas = proveedor.consultas
+    with recuperador.lote_lectura() as lector:
+        monkeypatch.setattr(proveedor, "consultas", lambda *_, **__: [(1, 2)])
+        with pytest.raises(ErrorTool) as error:
+            lector.buscar_experimental(consulta)
+        assert error.value.codigo == "embedding_no_disponible"
+        assert not db.carriles
+        monkeypatch.setattr(proveedor, "consultas", consultas)
+        lector.buscar_experimental(consulta)
+    assert proveedor.llamadas == ["cavitación"] and len(db.carriles) == 1
 
 
 def test_rrf_fusiona_por_id_con_puntajes_por_posicion_y_empates_estables():
