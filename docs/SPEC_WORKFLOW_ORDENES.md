@@ -22,6 +22,44 @@ La invocación separada `python -m sistema.ordenes.operativo --sqlite <SQLite ex
 
 La composición del workflow con diagnóstico estructurado solo puede avanzar a hechos mediante una admisión explícita del perfil local acreditado y un `AcreditadorOperativo` confiable. Comprueba las trazas de diagnóstico y reviewer semántico favorable contra el perfil. La invocación operativa actual carece de la admisión y de las fuentes necesarias para habilitar decisiones. Las fotos pertinentes exigen una inspección vigente estrictamente posterior al corte de la evidencia para descartar riesgo. Los hallazgos graves vinculados conservan su veto. E2-06B y E2-07A mantienen sus propias puertas de aceptación. El borrador, las reservas, la decisión y la proyección MQTT usan los contratos existentes de E2-08A. [Fuentes de aprobación](SPEC_APROBACION_ORDENES.md#fuentes-y-validación)
 
+### Central local E2-09
+
+La API de la Central escucha en loopback y reutiliza Starlette y Uvicorn de la instalación existente. Cada credencial Bearer identifica un actor y un rol con vigencia. El servidor carga las huellas de los tokens y las acreditaciones desde un archivo local al arrancar. Los tres roles consultan el listado paginado (`GET /api/ordenes?despues_de=<id>`) y el detalle (`GET /api/ordenes/{id}`), con revisión, motivos, evidencias y referencias del workflow asociado.
+
+`POST /api/ordenes/{id}/decisiones` recibe `comando_id`, `correlation_id`, `revision_esperada`, `accion` y, si corresponde, `motivo`. El planificador usa `aprobar` o `rechazar`, el supervisor usa `cerrar` para trabajo propio ejecutado y el inspector usa `observar` para trabajo contratado ejecutado. El servicio toma el cierre de la orden persistida y, para aprobar, reevalúa al instante del servidor el snapshot acreditado de la revisión y los recursos de PostgreSQL. Las guardas de evidencia, stock, vigencia, riesgo y motivo siguen en el dominio. La coordinación para reducir inyección o usar stock central depende de una fuente acreditada aún sin conectar a la Central. La certificación queda pendiente de la fuente de habilitas verificadas de E2-11.
+
+El servicio aplica y audita la transición, registra el resultado idempotente y encola su proyección en una sola transacción. Una aprobación requiere una espera `planificador` cuyo comando confirmado sea el de la revisión pendiente actual y cuyo corte coincida con el inbox. El rechazo sigue disponible si falta ese corte o si la evidencia está en reevaluación. El rechazo consume el cursor asociado en la misma transacción y termina en `rechazada`. Las órdenes anteriores sin un corte verificable quedan bloqueadas para aprobar. Repetir una decisión registrada con el mismo actor, rol y contenido devuelve su resultado almacenado. Reutilizar su ID con otro contenido o enviar una revisión obsoleta devuelve `409`.
+
+Evidencia nueva despierta una orden pendiente y reutiliza el carril de contexto, diagnóstico, revisión y acreditación con su presupuesto, identidad e historial. `ServicioOrdenes` revalida el corte del inbox y registra una nueva revisión `PendienteAprobacion`, aun si las reglas resultan favorables. El snapshot y la publicación se confirman con el comando. El cursor recupera ese resultado si hubo un corte después del commit. Sin acreditación vigente se conserva la orden anterior y se bloquea su aprobación. El detalle de la Central muestra las referencias del caso como pares de evento y revisión.
+
+El responsable provisiona un token aleatorio por actor con `secrets.token_hex(32)` y entrega el token por un canal privado. El archivo local de acceso restringido contiene un arreglo de objetos con esta estructura. `huella` es el SHA-256 hexadecimal de los 64 caracteres del token. Ajustar las fechas a la ventana autorizada y reiniciar la Central al rotar o revocar una credencial.
+
+```json
+[{"huella":"<sha256>","autoridad":{"actor_id":"planificador-turno-a","rol":"planificador","acreditacion":{
+  "origen":"identidad","referencia":"central-turno-a","revision":"1",
+  "observada_en":"2026-12-06T15:00:00Z","vence_en":"2026-12-06T23:00:00Z"
+}}}]
+```
+
+Con `POSTGRES_*` de la instancia autorizada y su migración 004 aplicada, iniciar `python -m sistema.ordenes.central --credenciales <archivo>`. El siguiente ejemplo PowerShell usa una orden pendiente obtenida del listado y `$token` suministrado por el responsable de identidad.
+
+```powershell
+$central = 'http://127.0.0.1:8183/api/ordenes'
+$cabecera = @{ Authorization = "Bearer $token" }
+Invoke-RestMethod $central -Headers $cabecera
+$detalle = Invoke-RestMethod "$central/$ordenId" -Headers $cabecera
+$decision = @{
+    comando_id = [guid]::NewGuid().ToString()
+    correlation_id = $detalle.orden.identidad.correlation_id
+    revision_esperada = $detalle.orden.identidad.revision
+    accion = 'rechazar'
+    motivo = 'Se requiere revisar la ventana de intervención'
+} | ConvertTo-Json
+Invoke-RestMethod "$central/$ordenId/decisiones" -Headers $cabecera -Method Post -ContentType 'application/json' -Body $decision
+```
+
+El recorrido reproducible `test_central_decision_y_checkpoint_tras_reinicio` utiliza HTTP ASGI en proceso, dominio y PostgreSQL reales, con dobles de diagnóstico y hechos. Incluye un fallo antes del commit, reconstrucción de clientes y lectura del cursor desde un proceso nuevo. Ejecutar las pruebas `-k central` de `tests/test_ordenes/test_workflow_postgres.py` con `PIA3_WORKFLOW_INTEGRATION=1` y una base aislada `pia3_i51_*` preparada según la especificación de persistencia.
+
 La integración aislada prueba escalados B1 en SQLite y la espera del contexto en PostgreSQL. En la frontera de decisión usa FTS sobre el corpus oficial, LangChain y el dominio reales, con dobles para las lecturas HTTP, la inferencia, los hechos operativos y el ACK MQTT. Verifica revisión por riesgo, rechazo de trazas y hechos insuficientes y replay sin duplicar efectos. La prueba valida `OrdenSistema` y el tópico del outbox. El despacho con un broker real y la aceptación funcional permanecen pendientes. [Ingreso B1](../tests/test_b1_publication.py) · [Workflow y proyección](../tests/test_ordenes/test_workflow_postgres.py)
 
 ## Integración de E2-05 en laboratorio
@@ -66,7 +104,7 @@ El entrypoint de Docker `sistema.security_integrated` mantiene el flujo E1 en su
 
 `thread_id` conserva el `correlation_id` persistido. IDs de evento distintos permanecen separados aunque coincida el TAG, salvo una correlación suministrada explícitamente al inbox. La orden tiene un ID determinista por incidente en E2-04. Antes de escribir, el cursor guarda la entrada exacta del borrador o el `SolicitudComando` completo. El ID de comando deriva del contenido canónico que se va a ejecutar. Si hubo un corte, el orquestador consulta revisión y huella confirmadas antes de invocar de nuevo el efecto. Una sesión PostgreSQL independiente excluye pasos simultáneos sobre ese incidente. Checkpoint, borrador y comando conservan sus propios commits.
 
-El contador de capturas únicas descubre incidentes sin checkpoint y despierta esperas cuando llega evidencia nueva. Las revisiones recibidas tarde se agregan al mismo incidente. Un borrador bloqueado se puede reanudar bajo el mismo ID y una revisión nueva. Una aprobación o una espera de planificador ya confirmadas conservan su resultado. El fin sin orden por F10 se reevalúa al recibir evidencia nueva del mismo incidente para no perder una anomalía posterior.
+El contador de capturas únicas descubre incidentes sin checkpoint y despierta esperas cuando llega evidencia nueva. Las revisiones recibidas tarde se agregan al mismo incidente. Un borrador bloqueado o una orden pendiente se pueden reevaluar bajo el mismo ID y una revisión nueva. Una aprobación ya confirmada conserva su resultado. El fin sin orden por F10 se reevalúa al recibir evidencia nueva del mismo incidente para no perder una anomalía posterior.
 
 Cada intento reserva consumo en PostgreSQL antes de ejecutar. Un corte consume la cuota reservada y un paso completado guarda la medición monotónica. Por defecto cada caso dispone de 32 pasos, 96 s activos, una cuota de hasta 3 s por paso, tres intentos por nodo y un plazo UTC de 24 h. Los adaptadores de solo lectura usan el aislador del runtime de partes. Las escrituras utilizan los timeouts de Psycopg y recuperan primero un resultado incierto. El checkpoint está limitado a 120 KiB y 100 referencias, con límites configurables en el guion. La espera se procesa por invocación explícita y evidencia nueva. No consume trabajo continuo.
 

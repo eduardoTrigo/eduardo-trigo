@@ -52,8 +52,8 @@ class InboxOrdenes:
                     GREATEST(0, EXTRACT(EPOCH FROM clock_timestamp() - min(e.primera) OVER ()))::float8
                 FROM entradas e LEFT JOIN ordenes.checkpoint c ON c.thread_id = e.correlation_id
                 WHERE (c.thread_id IS NULL OR (c.documento->>'version_workflow' = %s AND (
-                    c.documento->>'espera' IS NULL AND c.documento->>'nodo' NOT IN ('aprobada', 'sin_orden', 'bloqueado')
-                    OR c.documento->>'nodo' IN ('espera_evidencia', 'sin_orden')
+                    c.documento->>'espera' IS NULL AND c.documento->>'nodo' NOT IN ('aprobada', 'rechazada', 'sin_orden', 'bloqueado')
+                    OR c.documento->>'nodo' IN ('espera_evidencia', 'sin_orden', 'pendiente')
                        AND e.recibidas > (c.documento #>> '{estado,caso,recibidas}')::bigint
                 ))) AND (NOT %s OR c.thread_id IS NULL OR (
                     c.documento->>'nodo' IN ('contexto', 'espera_evidencia', 'sin_orden')

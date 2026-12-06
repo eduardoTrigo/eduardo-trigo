@@ -1,3 +1,4 @@
+import json
 import os
 import socket
 import subprocess
@@ -12,6 +13,7 @@ from uuid import uuid4
 
 import pytest
 from planta_contrato import EventoSistema, OrdenSistema, TipoEvento, Topicos
+from starlette.testclient import TestClient
 
 from sistema.context_builder_models import Lectura
 from sistema.contexto_diagnostico import CANTIDAD_CHUNKS, CORPUS_DIAGNOSTICO
@@ -20,14 +22,19 @@ from sistema.ordenes.acreditacion import AcreditadorOperativo, HechosOperativos,
 from sistema.ordenes.configuracion_modelo import CONTROL_HISTORICO
 from sistema.ordenes.diagnostico import AdaptadorDiagnostico, _cita_elegible
 from sistema.ordenes.diagnostico_modelos import AnalisisMantenimiento, CausaProbable, JuicioSemantico, TrazaInferencia
-from sistema.ordenes.estados import Autoridad
+from sistema.ordenes.central import crear_app
+from sistema.ordenes.checkpoint import RepositorioCheckpoints
+from sistema.ordenes.estados import Autoridad, CierreVerificado
 from sistema.ordenes.inbox import CapturaEscalado
 from sistema.ordenes.laboratorio import transporte_fixture
-from sistema.ordenes.modelos import ContinuidadVerificada, Hecho, Intervalo, MaterialNecesario, PrecioUSD, PropuestaOrden
+from sistema.ordenes.modelos import (
+    AplicabilidadTareas, ContinuidadVerificada, Ejecutor, Hecho, Intervalo, MaterialNecesario, PrecioUSD, PropuestaOrden,
+)
 from sistema.ordenes.outbox import OutboxOrdenes, RelayOrdenes
 from sistema.ordenes.persistencia import RepositorioOrdenes, desde_jsonb
 from sistema.ordenes.recursos import InventarioOrdenes, SaldoApertura
 from sistema.ordenes.reglas_aprobacion import RiesgoEstructural
+from sistema.ordenes.servicio import ServicioOrdenes
 from sistema.ordenes.workflow import VERSION_WORKFLOW, WorkflowOrdenes, id_orden
 from sistema.ordenes.workflow_modelos import (
     ContextoCaso, Diagnostico, EstadoWorkflow, Hallazgo, LimitesWorkflow, Preparacion, RevisionCandidato,
@@ -35,6 +42,8 @@ from sistema.ordenes.workflow_modelos import (
 from sistema.postgres import ConfiguracionPostgres, ErrorConexionPostgres
 from sistema.rag_corpus import SHA_SIMULADOR
 from sistema.rag_retrieval import ConsultaManuales, FiltrosManuales, RecuperadorPostgres, ResultadoManuales
+from test_central import credencial
+from test_postgres_durable import ajustar_continuidad, nueva_orden, solicitud
 
 
 pytestmark = pytest.mark.skipif(os.getenv("PIA3_WORKFLOW_INTEGRATION") != "1", reason="Requiere PostgreSQL E2-04 aislado")
@@ -269,6 +278,210 @@ def alcanzar(flujo, cid, *nodos):
         if checkpoint.nodo in nodos:
             return checkpoint
     pytest.fail(f"El caso quedó en {checkpoint.nodo}")
+
+
+@pytest.mark.parametrize(("accion", "destino"), [("aprobar", "Aprobada"), ("rechazar", "Rechazada")])
+def test_central_decision_y_checkpoint_tras_reinicio(entorno_workflow, fuente, instante, monkeypatch, accion, destino):
+    repo, doble, flujo, cid, _ = entorno_workflow("grave")
+    espera = alcanzar(flujo, cid, "pendiente")
+    orden_id = id_orden(cid)
+    operador, headers = credencial("planificador", 1, fuente)
+    body = {"comando_id": f"H-{uuid4().hex}", "correlation_id": cid, "revision_esperada": 1,
+            "accion": accion, "motivo": "Revisión de la evidencia estructural de ensayo"}
+    ruta = f"/api/ordenes/{orden_id}"
+    resolver = RepositorioCheckpoints.resolver_planificador
+
+    def interrumpir(checkpoints, *args, **kwargs):
+        resolver(checkpoints, *args, **kwargs)
+        raise RuntimeError("corte antes del commit")
+
+    with TestClient(crear_app(ServicioOrdenes(repo), (operador,), utc=lambda: instante)) as cliente:
+        detalle = cliente.get(ruta, headers=headers).json()
+        assert detalle["workflow"]["espera"] == "planificador" and detalle["motivo"]
+        with monkeypatch.context() as parche:
+            parche.setattr(RepositorioCheckpoints, "resolver_planificador", interrumpir)
+            with pytest.raises(RuntimeError, match="corte antes del commit"):
+                cliente.post(ruta + "/decisiones", headers=headers, json=body)
+        assert flujo.checkpoints.obtener(cid) == espera and repo.obtener(orden_id).identidad.revision == 1
+        with ThreadPoolExecutor(max_workers=2) as ejecutor:
+            respuesta, duplicada = ejecutor.map(
+                lambda _: cliente.post(ruta + "/decisiones", headers=headers, json=body), range(2),
+            )
+        assert respuesta.status_code == 200, respuesta.text
+        assert duplicada.json() == respuesta.json()
+        assert respuesta.json()["orden"]["estado"] == destino
+
+    reiniciado = RepositorioOrdenes(repo.config)
+    nuevo = WorkflowOrdenes(reiniciado, doble)
+    final = nuevo.avanzar(cid)
+    assert final.nodo == destino.lower() and final.espera is None and final.revision == espera.revision + 1
+    assert final.estado["pasos"] == espera.estado["pasos"] and final.evidencias == espera.evidencias
+    assert final.comandos_confirmados[:-1] == espera.comandos_confirmados
+    with TestClient(crear_app(ServicioOrdenes(reiniciado), (operador,), utc=lambda: instante + timedelta(seconds=1))) as cliente:
+        assert cliente.post(ruta + "/decisiones", headers=headers, json=body).json() == respuesta.json()
+        for cambio in ({"motivo": "Otra decisión"}, {"comando_id": f"H-{uuid4().hex}"}):
+            assert cliente.post(ruta + "/decisiones", headers=headers, json=body | cambio).status_code == 409
+
+    codigo = """
+import sys
+from sistema.ordenes.checkpoint import RepositorioCheckpoints
+from sistema.ordenes.persistencia import RepositorioOrdenes
+from sistema.postgres import ConfiguracionPostgres
+print(RepositorioCheckpoints(RepositorioOrdenes(ConfiguracionPostgres.desde_entorno())).obtener(sys.argv[1]).model_dump_json())
+"""
+    proceso = subprocess.run([sys.executable, "-B", "-c", codigo, cid], timeout=25, capture_output=True, check=True)
+    assert json.loads(proceso.stdout)["comandos_confirmados"][-1] == final.comandos_confirmados[-1]
+    with repo.transaccion() as db:
+        assert db.execute("SELECT actor, correlation_id FROM ordenes.comando WHERE id = %s",
+                          (final.comandos_confirmados[-1],)).fetchall() == [(operador.autoridad.actor_id, cid)]
+        assert db.execute("SELECT count(*) FROM ordenes.outbox WHERE (orden_id, revision) = (%s, 2)",
+                          (orden_id,)).fetchone() == (1,)
+
+
+def test_central_aprobacion_bloqueada_preserva_espera(entorno_workflow, fuente, instante):
+    repo, _, flujo, cid, captura = entorno_workflow("precio")
+    espera = alcanzar(flujo, cid, "pendiente")
+    operador, headers = credencial("planificador", 1, fuente)
+    supervisor, otros = credencial("supervisor", 2, fuente)
+    inspector, inspeccion = credencial("inspector", 3, fuente)
+    ruta = f"/api/ordenes/{id_orden(cid)}/decisiones"
+    body = {"comando_id": f"H-{uuid4().hex}", "correlation_id": cid, "revision_esperada": 1,
+            "accion": "aprobar", "motivo": "Revisión de ensayo"}
+    with TestClient(crear_app(ServicioOrdenes(repo), (operador, supervisor, inspector), utc=lambda: instante)) as cliente:
+        assert cliente.post(ruta, headers=headers, json=body | {"correlation_id": "INC-AJENO"}).status_code == 409
+        for identidad, accion in ((otros, "cerrar"), (inspeccion, "observar")):
+            assert cliente.post(ruta, headers=identidad, json=body | {"accion": accion}).status_code == 409
+        respuesta = cliente.post(ruta, headers=headers, json=body)
+        assert respuesta.status_code == 409 and respuesta.json()["bloqueo"] == "precio_no_acreditado"
+        assert cliente.post(ruta, headers=headers, json=body).json() == respuesta.json()
+        flujo.inbox.recibir(captura.model_copy(update={"revision": 1, "evidencia": {"nueva": True}}))
+        nueva = cliente.post(ruta, headers=headers, json=body | {"comando_id": f"H-{uuid4().hex}"})
+        assert nueva.status_code == 409 and "evidencia del incidente cambió" in nueva.json()["error"]
+    assert flujo.checkpoints.obtener(cid) == espera and repo.obtener(id_orden(cid)).identidad.revision == 1
+
+
+def test_central_reevalua_pendiente_y_recupera_confirmacion(entorno_workflow, fuente, instante, monkeypatch):
+    repo, doble, flujo, cid, captura = entorno_workflow("grave", utc=lambda: instante)
+    alcanzar(flujo, cid, "pendiente")
+    anterior = repo.obtener(id_orden(cid))
+    flujo.inbox.recibir(captura.model_copy(update={"revision": 1, "evidencia": {"inspeccion": "revisada"}}))
+    assert cid in flujo.inbox.incidentes_listos(VERSION_WORKFLOW, limite=100)
+    doble.modo = "normal"
+    doble.fuente = lambda origen: fuente(origen, observada_en=instante) if origen == "inspeccion" else fuente(origen)
+    alcanzar(flujo, cid, "renovar_pendiente")
+    operador, headers = credencial("planificador", 1, fuente)
+    ruta = f"/api/ordenes/{anterior.identidad.id}"
+    body = {"comando_id": f"H-{uuid4().hex}", "correlation_id": cid, "revision_esperada": 1,
+            "accion": "aprobar", "motivo": "Revisión de inspección posterior"}
+
+    with TestClient(crear_app(ServicioOrdenes(repo), (operador,), utc=lambda: instante)) as cliente:
+        assert cliente.post(ruta + "/decisiones", headers=headers, json=body).status_code == 409
+        with monkeypatch.context() as parche:
+            def corte(*_):
+                raise RuntimeError("corte después del commit")
+            parche.setattr(flujo, "_despues_comando", corte)
+            with pytest.raises(RuntimeError, match="después del commit"):
+                flujo.avanzar(cid)
+        renovada = repo.obtener(anterior.identidad.id)
+        assert renovada.identidad == anterior.identidad.model_copy(update={"revision": 2})
+        assert renovada.historial[:-1] == anterior.historial and renovada.evaluacion == anterior.evaluacion
+        assert renovada.estado.value == "PendienteAprobacion"
+        assert renovada.reevaluacion_pendiente.estado_propuesto.value == "Aprobada"
+
+        otros = [WorkflowOrdenes(RepositorioOrdenes(repo.config), doble, utc=lambda: instante) for _ in range(2)]
+        with ThreadPoolExecutor(max_workers=2) as ejecutor:
+            list(ejecutor.map(lambda nuevo: nuevo.avanzar(cid), otros))
+        final = otros[0].avanzar(cid)
+        assert final.nodo == "pendiente" and final.comandos_confirmados.count(renovada.ultima_transicion.comando.id) == 1
+        with repo.transaccion() as db:
+            assert db.execute("SELECT count(*) FROM ordenes.outbox WHERE (orden_id, revision) = (%s, 2)",
+                              (anterior.identidad.id,)).fetchone() == (1,)
+        assert cliente.post(ruta + "/decisiones", headers=headers, json=body).status_code == 409
+        detalle = cliente.get(ruta, headers=headers).json()
+        assert [e["revision"] for e in detalle["workflow"]["evidencias"]] == [0, 1]
+        nueva = cliente.post(ruta + "/decisiones", headers=headers, json=body | {"revision_esperada": 2})
+        assert nueva.status_code == 200, nueva.text
+
+
+@pytest.mark.parametrize("con_cursor", [False, True])
+def test_central_sin_corte_acreditado_bloquea_aprobacion_pero_admite_rechazo(
+    entorno_workflow, entrada, fuente, instante, monkeypatch, con_cursor,
+):
+    repo, doble, flujo, cid, captura = entorno_workflow("grave", utc=lambda: instante)
+    servicio = ServicioOrdenes(repo)
+    if con_cursor:
+        alcanzar(flujo, cid, "pendiente")
+        flujo.inbox.recibir(captura.model_copy(update={"revision": 1, "evidencia": {"inspeccion": "sin acreditar"}}))
+        monkeypatch.setattr(doble, "preparar", lambda *_: None)
+        alcanzar(flujo, cid, "espera_evidencia")
+        pendiente = repo.obtener(id_orden(cid))
+    else:
+        base = nueva_orden(repo, entrada.model_copy(update={"riesgo": Hecho[RiesgoEstructural](
+            valor=RiesgoEstructural(equipo="B-102", resultado="grave"), fuente=fuente("inspeccion"),
+        )}), inicio=instante + timedelta(hours=120000))
+        repo.guardar_borrador(base)
+        pendiente = servicio.ejecutar(solicitud(base, fuente, "enviar_revision")).orden
+        with repo.transaccion() as db:
+            evento = db.execute("SELECT payload FROM ordenes.evento WHERE id = %s",
+                                (base.identidad.evento_ids[0],)).fetchone()[0]
+        flujo.inbox.recibir(CapturaEscalado(evento=desde_jsonb(EventoSistema, evento), revision=1,
+                                           evidencia={"inspeccion": "sin acreditar"}))
+    operador, headers = credencial("planificador", 1, fuente)
+    ruta = f"/api/ordenes/{pendiente.identidad.id}/decisiones"
+    body = {"comando_id": f"H-{uuid4().hex}", "correlation_id": pendiente.identidad.correlation_id,
+            "revision_esperada": 1, "accion": "aprobar", "motivo": "Sin corte acreditado"}
+    with TestClient(crear_app(servicio, (operador,), utc=lambda: instante)) as cliente:
+        bloqueada = cliente.post(ruta, headers=headers, json=body)
+        assert bloqueada.status_code == 409 and "corte de evidencia acreditado" in bloqueada.json()["error"]
+        assert repo.obtener(pendiente.identidad.id) == pendiente
+        rechazada = cliente.post(ruta, headers=headers, json=body | {"accion": "rechazar"})
+        assert rechazada.status_code == 200 and rechazada.json()["orden"]["estado"] == "Rechazada"
+    final = flujo.checkpoints.obtener(pendiente.identidad.correlation_id)
+    assert (final.nodo if final else None) == ("rechazada" if con_cursor else None)
+
+
+@pytest.mark.parametrize(("rol", "accion", "destino"), [
+    ("supervisor", "cerrar", "Cerrada"), ("inspector", "observar", "Observada"),
+])
+def test_central_actua_sobre_cierre_acreditado(entorno_workflow, entrada, requisito_materiales, fuente,
+                                              instante, rol, accion, destino):
+    repo, _, _, _, _ = entorno_workflow("normal")
+    base = nueva_orden(repo, entrada, inicio=instante + timedelta(hours=110000))
+    servicio = ServicioOrdenes(repo)
+    contratista = rol == "inspector"
+    if contratista:
+        tareas = ("I-VIB",)
+        base = ajustar_continuidad(base, tareas=tareas, detiene_equipo=False).model_copy(update={
+            "plan": base.plan.model_copy(update={"tareas": tareas, "materiales": (),
+                "requisitos_materiales": (requisito_materiales("I-VIB", ()),),
+                "aplicabilidad": Hecho[AplicabilidadTareas](valor=AplicabilidadTareas(equipo="B-102", tareas=tareas),
+                                                           fuente=fuente("planificacion"))}),
+            "ejecutor": Hecho[Ejecutor](valor=Ejecutor(tipo="contratista", nombre="Servipat"), fuente=fuente("planificacion")),
+        })
+    repo.guardar_borrador(base)
+    if contratista:
+        pendiente = servicio.ejecutar(solicitud(base, fuente, "enviar_revision")).orden
+        base = base.model_copy(update={"identidad": pendiente.identidad})
+    aprobada = servicio.ejecutar(solicitud(base, fuente, "aprobar", rol="planificador") if contratista
+                                 else solicitud(base, fuente)).orden
+    # El ensayo parte de una publicación conciliada y de un cierre acreditado de fixture.
+    with repo.transaccion() as db:
+        db.execute("UPDATE ordenes.outbox SET estado = 'enviado', enviado_en = clock_timestamp() WHERE orden_id = %s",
+                   (aprobada.identidad.id,))
+    ejecutar_cierre = solicitud(base.model_copy(update={"identidad": aprobada.identidad}), fuente, "registrar_ejecucion")
+    ejecutada = servicio.ejecutar(ejecutar_cierre.model_copy(update={"cierre": CierreVerificado(
+        identidad=aprobada.identidad, nota_id="NOTA-E2-09", diferencias_pendientes=contratista, fuente=fuente("ejecucion"),
+    )})).orden
+    operador, headers = credencial(rol, 1, fuente)
+    with TestClient(crear_app(servicio, (operador,), utc=lambda: instante)) as cliente:
+        ruta = f"/api/ordenes/{ejecutada.identidad.id}/decisiones"
+        body = {"comando_id": f"H-{uuid4().hex}", "correlation_id": ejecutada.identidad.correlation_id,
+                "revision_esperada": ejecutada.identidad.revision, "accion": accion, "motivo": "Conciliar cierre de ensayo"}
+        respuesta = cliente.post(ruta, headers=headers, json=body)
+        assert respuesta.status_code == 200, respuesta.text
+        assert respuesta.json()["orden"]["estado"] == destino
+    final = repo.obtener(ejecutada.identidad.id)
+    assert final.cierre == ejecutada.cierre and final.ultima_transicion.autoridad == operador.autoridad
 
 
 @pytest.mark.parametrize(("modo", "nodo", "estado_orden", "motivo"), [
