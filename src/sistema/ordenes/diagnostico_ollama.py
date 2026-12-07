@@ -16,7 +16,9 @@ import httpx
 from sistema.context_builder import _SENSIBLE, _estimar_tokens
 from sistema.execution_budget import CorteEjecucion
 from sistema.ordenes.configuracion_modelo import CONTROL_HISTORICO, ConfiguracionModeloLocal, normalizar_endpoint_ollama
-from sistema.ordenes.diagnostico_modelos import ErrorInferencia, HipotesisBreve, JuicioBreve, TrazaInferencia
+from sistema.ordenes.diagnostico_modelos import (
+    DecisionCompacta, ErrorInferencia, HipotesisBreve, JuicioBreve, RevisionCompacta, TrazaInferencia,
+)
 from sistema.ordenes.persistencia import huella
 from sistema.part_ollama import _conteo, _json, _objeto_sin_duplicados
 
@@ -96,8 +98,10 @@ class DiagnosticoOllama:
     configuracion: ConfiguracionModeloLocal
     transporte: httpx.AsyncBaseTransport | None
 
-    def __init__(self, url: str, *, configuracion: ConfiguracionModeloLocal = CONTROL_HISTORICO, transporte=None):
-        object.__setattr__(self, "url", normalizar_endpoint_ollama(url))
+    def __init__(self, url: str, *, configuracion: ConfiguracionModeloLocal = CONTROL_HISTORICO, transporte=None,
+                 red_compose: bool = False):
+        endpoint = url if red_compose and url == "http://ollama-llm:11434" else normalizar_endpoint_ollama(url)
+        object.__setattr__(self, "url", endpoint)
         object.__setattr__(self, "configuracion", ConfiguracionModeloLocal.model_validate(configuracion))
         object.__setattr__(self, "transporte", transporte)
 
@@ -163,12 +167,48 @@ class DiagnosticoOllama:
         except httpx.HTTPError as error:
             raise CorteEjecucion(self._motivo_http(error)) from None
 
+    def precargar(self, *, timeout: float = 150) -> dict:
+        """Carga el perfil fuera del presupuesto de inferencia de cada incidente."""
+        cfg = self.configuracion
+
+        async def cargar():
+            async with asyncio.timeout(timeout), self._cliente(timeout) as cliente:
+                await self._verificar(cliente)
+                inicio = monotonic()
+                salida = await _json(cliente, "POST", "/api/chat", json={
+                    "model": cfg.referencia_ollama, "runner": cfg.runner, "messages": [], "stream": False,
+                    "keep_alive": "10m",
+                    "options": {"num_ctx": cfg.ventana, "num_thread": cfg.hilos, "num_gpu": 0},
+                })
+                if (salida.get("model") != cfg.referencia_ollama or salida.get("done") is not True
+                        or salida.get("done_reason") != "load"):
+                    raise CorteEjecucion("precarga_no_confirmada")
+                residentes = (await _json(cliente, "GET", "/api/ps")).get("models")
+                if (not isinstance(residentes, list) or len(residentes) != 1 or not isinstance(residentes[0], dict)
+                        or residentes[0].get("digest") not in (cfg.digest, "sha256:" + cfg.digest)
+                        or residentes[0].get("size_vram") != 0):
+                    raise CorteEjecucion("residencia_no_verificada")
+                return {"carga_ms": round((monotonic() - inicio) * 1000), "digest": cfg.digest,
+                        "residente_bytes": residentes[0].get("size"), "vram_bytes": residentes[0]["size_vram"]}
+
+        try:
+            return asyncio.run(cargar())
+        except TimeoutError:
+            raise CorteEjecucion("precarga_timeout") from None
+        except httpx.HTTPError as error:
+            raise CorteEjecucion(self._motivo_http(error)) from None
+
     def inferir(self, correlation_id, etapa, revision_prompt, instrucciones, datos, contrato, plazo):
         inicio = monotonic()
         cfg = self.configuracion
         ms, entrada, salida = cfg.cuotas.cuota(etapa, breve=contrato in (HipotesisBreve, JuicioBreve))
+        compacto = contrato in (DecisionCompacta, RevisionCompacta)
+        if compacto:
+            entrada, salida = min(entrada, 400), min(salida, 8)
         plazo = min(plazo, inicio + ms / 1000)
         esquema = contrato.model_json_schema()
+        if compacto:
+            esquema.pop("title", None)
         mensajes = [{"role": "system", "content": instrucciones}, {"role": "user", "content": datos}]
         forma = json.dumps({"system": instrucciones, "format": esquema}, ensure_ascii=False, sort_keys=True)
         estimados = _estimar_tokens(forma) + _estimar_tokens(datos) + 32
@@ -193,7 +233,7 @@ class DiagnosticoOllama:
                 opciones_razonamiento = {"think": cfg.razonamiento} if "thinking" in verificado["capacidades"] else {}
                 solicitud = {
                     "model": cfg.referencia_ollama, "runner": cfg.runner, "messages": mensajes, "format": esquema,
-                    "stream": False, "truncate": False, "shift": False, **opciones_razonamiento,
+                    "stream": False, "keep_alive": "10m", "truncate": False, "shift": False, **opciones_razonamiento,
                     "options": {"temperature": cfg.temperatura, "num_ctx": cfg.ventana, "num_predict": salida,
                                 "num_thread": cfg.hilos, "num_gpu": cfg.gpu},
                 }
@@ -220,6 +260,8 @@ class DiagnosticoOllama:
                 raise TimeoutError
             if respuesta.get("model") != cfg.referencia_ollama or respuesta.get("remote_host") or respuesta.get("remote_model"):
                 raise CorteEjecucion("modelo_incompatible")
+            if compacto and (not traza.entrada_real or not traza.salida_real):
+                raise CorteEjecucion("consumo_no_verificable")
             if (traza.entrada_real or 0) > entrada or (traza.salida_real or 0) > salida:
                 raise CorteEjecucion("tokens_contexto_agotados")
             resultado = self._interpretar(respuesta, contrato)

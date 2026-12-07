@@ -159,6 +159,42 @@ def contradiccion_visual(resultados):
                for (a, foto_a, gravedad_a), (b, foto_b, gravedad_b) in combinations(hallazgos, 2))
 
 
+def estado_riesgo_visual(entrada, contexto):
+    riesgo = riesgo_acreditado(entrada)
+    if riesgo is not None:
+        return "grave_confirmado" if riesgo.resultado == "grave" else "descartado"
+    caso = getattr(contexto.contexto.entrada_actual, "caso", None)
+    if caso is None:
+        return "evidencia_insuficiente"
+    equipos = (entrada.plan.equipo, entrada.identidad.equipo_observado)
+    evidencias = tuple(e for e in caso.evidencias if e.equipo in equipos and e.evento_id in entrada.identidad.evento_ids)
+    resultados = tuple(r for r in resultados_visuales(contexto, entrada.instante)
+                       if r.trabajo.equipo in equipos and r.trabajo.evento_id in entrada.identidad.evento_ids)
+    if entrada.riesgo.contradictorio or contradiccion_visual(resultados) or any(
+        r.estado_visual == "contradictoria" for r in resultados
+    ):
+        return "evidencia_contradictoria"
+    if any(
+        r.observacion and r.observacion.pertinencia == "pertinente" and (
+            any(h.pieza == "estructura" and h.tipo in {"fractura", "fisura", "deformacion", "desprendimiento"}
+                for h in r.observacion.hallazgos)
+            or getattr(getattr(r.observacion, "evaluacion_estructural", None), "estado", None) == "indicios_graves"
+        ) for r in resultados
+    ):
+        return "indicios_danio"
+    fotos = {f.ruta for e in evidencias for f in e.fotos}
+    analizadas = {r.trabajo.ruta for r in resultados if r.observacion is not None}
+    if fotos - analizadas or (not fotos and any(e.detalle.get("estado_fotos") == "con_referencias" for e in evidencias)):
+        return "fotos_pendientes"
+    if not resultados and evidencias and all(
+        e.estado == "registrado" and e.origen == "sensor" and e.variable == "vibracion"
+        and not e.fotos and not e.omisiones and e.detalle.get("estado_fotos") == "sin_referencias"
+        for e in evidencias
+    ):
+        return "sin_fotos"
+    return "evidencia_insuficiente"
+
+
 def aplicar_riesgo_visual(entrada: EvaluacionAprobacion, contexto: "ResultadoContexto", *,
                           exigir_inspeccion_con_fotos: bool = False) -> EvaluacionAprobacion:
     """Aporta un veto. La evaluación y las transiciones siguen en el dominio."""

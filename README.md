@@ -73,6 +73,62 @@ El perfil estándar usa Whisper `small` preparado localmente, procesamiento dete
 
 El agente y PostgreSQL se ejecutan en planta. STT, seguridad y los modelos que se seleccionen para Entrega 2 se ejecutan localmente bajo 4 CPU, 8 GB y sin GPU. El workflow de órdenes, el diagnóstico y el reviewer tienen recorridos de laboratorio. E2-07A incorpora un proveedor visual local experimental con identidad por digest y un arnés de evaluación. Su aceptación con fotografías y la integración operativa E2-08B están pendientes. [Plan E2](docs/PLAN_ENTREGA2.md) · [EA-001](docs/ACLARACIONES_ACADEMICAS.md) · [Validación visual](docs/VALIDACION_VISION_LOCAL.md)
 
+### Central de órdenes en el laboratorio del #75
+
+El estado y las decisiones se consultan dentro de la red aislada. Para el
+laboratorio B-101 conservado, ejecutá estos comandos desde PowerShell. Usá IDs
+de responsables reales del ensayo y tres Bearer distintos de 64 dígitos
+hexadecimales, generados y guardados en tu gestor local. La inicialización
+pide los Bearer sin eco y escribe un archivo nuevo con huellas y roles de
+24 horas. Cada responsable introduce su propia credencial.
+
+```powershell
+$lab = "pia3-i75-inspeccion-7fbc55aa-ordenes-1"
+docker exec -it $lab python -m sistema.ordenes.central --inicializar-credenciales --credenciales /tmp/central-i75.json
+docker exec -d $lab python -m sistema.ordenes.central --credenciales /tmp/central-i75.json --sqlite-cierres /app/data_runtime/cierres.sqlite3
+docker exec -it $lab python -i
+```
+
+En la sesión Python que abre el último comando:
+
+```python
+from getpass import getpass
+from uuid import uuid4
+import httpx
+url = "http://127.0.0.1:8183/api/ordenes/OT-ab1bd986bf1b533cb72378e99fa3341a"
+cliente = httpx.Client(headers={"Authorization": "Bearer " + getpass("Bearer del rol: ")})
+detalle = cliente.get(url).raise_for_status().json()
+print(detalle)
+```
+
+Usá `POST <url>/evidencias` con `id` único, `revision_esperada` del detalle y
+`referencia` real. Planificación agrega `ejecutor` con `tipo` y `nombre` de
+la asignación y `confirma_sin_repuestos: true` solo después de verificar el
+alcance. Inspección agrega `riesgo` con `grave` o `descartado` según la
+inspección documentada. Cada rol abre su sesión autenticada. Por ejemplo, el
+inspector envía su propio resultado con estos comandos en esa sesión:
+
+```python
+rev = detalle["orden"]["identidad"]["revision"]
+referencia = input("Referencia de la inspección documentada: ")
+riesgo = input("Resultado documentado (grave o descartado): ")
+print(cliente.post(url + "/evidencias", json={"id": uuid4().hex, "revision_esperada": rev, "referencia": referencia, "riesgo": riesgo}).raise_for_status().json())
+```
+
+Tras los aportes, avanzá el cursor con este comando:
+
+```powershell
+docker exec $lab python -m sistema.ordenes.operativo --sqlite /app/data_runtime/seguridad.sqlite3 --modelo-config historico-compacto --inspeccion-compacta --reanudar INC-4f7ab82e15d658f48f264121341a35d9
+```
+
+Para decidir, Planificación vuelve a consultar la orden y usa
+`POST <url>/decisiones` con `comando_id` único, `correlation_id`,
+`revision_esperada`, `accion` y `motivo`. Para aprobar esta inspección,
+la orden necesita un plan completo y el cuerpo incluye
+`confirmacion_revision_inspeccion` con la huella del detalle. La Central
+puede devolver un bloqueo si las fuentes, la revisión o los recursos cambiaron.
+[Contrato de aprobación](docs/SPEC_APROBACION_ORDENES.md)
+
 ## Ejecución con Docker
 
 La solución se ejecuta junto al simulador oficial PIA-3 de Academia Novit 2026.

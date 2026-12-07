@@ -6,7 +6,8 @@ from psycopg.types.json import Jsonb
 from pydantic import AwareDatetime, Field, JsonValue, model_validator
 
 from sistema.ordenes.modelos import ContratoOrden, Identificador, Revision, TextoNoVacio
-from sistema.ordenes.persistencia import ConflictoOrden, RepositorioOrdenes, bloquear, desde_jsonb, documento, json_canonico
+from sistema.plant_tool_models import Sha256
+from sistema.ordenes.persistencia import ConflictoOrden, RepositorioOrdenes, bloquear, desde_jsonb, documento, huella, json_canonico
 
 
 VERSION_WORKFLOW = "e2-04.v1"
@@ -24,6 +25,8 @@ class CheckpointOrdenes(ContratoOrden):
     intentos: Annotated[int, Field(ge=0)] = 0
     deadline: AwareDatetime | None = None
     evidencias: Annotated[tuple[Identificador, ...], Field(max_length=100)] = ()
+    aportes_procesados: Sha256 | None = Field(default=None, exclude_if=lambda v: v is None)
+    aportes_inspeccion: Annotated[tuple[dict[str, JsonValue], ...], Field(max_length=20, exclude_if=lambda v: not v)] = ()
     comandos_confirmados: Annotated[tuple[Identificador, ...], Field(max_length=100)] = ()
 
     @model_validator(mode="after")
@@ -40,6 +43,26 @@ class RepositorioCheckpoints:
     def obtener(self, thread_id: str) -> CheckpointOrdenes | None:
         with self.repositorio.transaccion() as db:
             return self._obtener(db, thread_id)
+
+    def esperas_comerciales(self):
+        with self.repositorio.transaccion() as db:
+            return db.execute("""
+                SELECT thread_id, documento #>> '{estado,id_acreditacion}',
+                  documento #>> '{estado,revision_fuente}', documento #> '{estado,diagnostico,propuesta}'
+                FROM ordenes.checkpoint
+                WHERE documento #>> '{estado,id_acreditacion}' IS NOT NULL
+                  AND (documento->>'nodo' = 'pendiente' OR documento->>'nodo' = 'espera_evidencia'
+                       AND documento #>> '{estado,motivo}' = 'hechos_operativos_ausentes')
+                ORDER BY thread_id
+            """).fetchall()
+
+    def aportes(self, trabajo_id):
+        with self.repositorio.transaccion() as db:
+            filas = db.execute("""
+                SELECT documento->'aportes_inspeccion' FROM ordenes.checkpoint
+                WHERE documento #>> '{estado,id_acreditacion}' = %s
+            """, (trabajo_id,)).fetchall()
+        return filas[0][0] if len(filas) == 1 and filas[0][0] else ()
 
     def consultar_orden(self, orden_id):
         with self.repositorio.transaccion() as db:
@@ -90,6 +113,7 @@ class RepositorioCheckpoints:
             asociado and previo.nodo == "pendiente" and previo.espera == "planificador"
             and orden.ultima_transicion is not None
             and orden.ultima_transicion.comando.id in previo.comandos_confirmados
+            and (not previo.aportes_inspeccion or previo.aportes_procesados == huella(previo.aportes_inspeccion))
             and isinstance(previo.estado.get("caso"), dict) and "recibidas" in previo.estado["caso"]
         ):
             raise ConflictoOrden("La revisión no tiene un corte de evidencia acreditado")

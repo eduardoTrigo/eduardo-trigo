@@ -83,9 +83,17 @@ CONTROL_HISTORICO = ConfiguracionModeloLocal(
 )
 
 
+CONTROL_COMPACTO = ConfiguracionModeloLocal.model_validate(CONTROL_HISTORICO.model_dump() | {
+    "ventana": 4096,
+    "cuotas": CONTROL_HISTORICO.cuotas.model_dump() | {"entrada_por_llamada": 3600},
+})
+
+
 def cargar_configuracion(selector: str = "historico") -> ConfiguracionModeloLocal:
     if selector == "historico":
         return CONTROL_HISTORICO
+    if selector == "historico-compacto":
+        return CONTROL_COMPACTO
     with Path(selector).open("rb") as archivo:
         datos = archivo.read(16_385)
     if len(datos) > 16_384:

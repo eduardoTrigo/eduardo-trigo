@@ -3,37 +3,264 @@
 import argparse
 import logging
 import os
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from time import monotonic, sleep
+
+from psycopg import OperationalError
+from pydantic import AwareDatetime, model_validator
 
 from sistema.contexto_diagnostico_lecturas import LecturasDiagnostico
+from sistema.execution_budget import CorteEjecucion
+from sistema.ordenes.acreditacion import AcreditadorOperativo, AporteRegistrado, HechosOperativos, ResultadoAcreditacion
+from sistema.ordenes.catalogo import cargar_catalogo_ordenes
+from sistema.ordenes.checkpoint import RepositorioCheckpoints
+from sistema.ordenes.configuracion_modelo import cargar_configuracion
 from sistema.ordenes.diagnostico import AdaptadorDiagnostico
+from sistema.ordenes.diagnostico_ollama import DiagnosticoOllama
+from sistema.ordenes.estados import Autoridad
 from sistema.ordenes.inbox import TraspasoB1
-from sistema.ordenes.persistencia import RepositorioOrdenes
+from sistema.ordenes.modelos import (
+    AplicabilidadTareas, ContinuidadVerificada, ContratoOrden, Ejecutor, Fuente, Hecho, RequisitosMaterialesTarea,
+)
+from sistema.ordenes.persistencia import ConflictoOrden, RepositorioOrdenes, desde_jsonb, documento, huella
+from sistema.ordenes.planta_operativa import admite_intervencion, validar_estado
+from sistema.ordenes.recursos import InventarioOrdenes, SaldoApertura
+from sistema.ordenes.reglas_aprobacion import RiesgoEstructural
 from sistema.ordenes.workflow import WorkflowOrdenes
-from sistema.postgres import ConfiguracionPostgres
+from sistema.plant_tool_http import LectorPlanta
+from sistema.plant_tool_models import ErrorTool, Sha256
+from sistema.postgres import ConfiguracionPostgres, ErrorConexionPostgres
 
 
-def ejecutar(ruta: Path, config: ConfiguracionPostgres, *, limite: int, destino_planta: str, transporte=None) -> None:
+logger = logging.getLogger(__name__)
+
+
+class AutorizacionOperativa(ContratoOrden):
+    trabajo_id: Sha256
+    corte_de_planta: AwareDatetime
+    hechos: HechosOperativos
+
+
+class FuentesOperativas(ContratoOrden):
+    autoridad: Autoridad | None = None
+    saldos: tuple[SaldoApertura, ...] = ()
+    autorizaciones: tuple[AutorizacionOperativa, ...] = ()
+
+    @model_validator(mode="after")
+    def hechos_con_responsable(self):
+        if self.autoridad is None and (self.saldos or self.autorizaciones):
+            raise ValueError("Los hechos operativos requieren autoridad del sistema")
+        return self
+
+
+def _fuentes(ruta):
+    if ruta is None or not ruta.is_file():
+        return FuentesOperativas()
+    with ruta.open("rb") as archivo:
+        datos = archivo.read(262_145)
+    if len(datos) > 262_144:
+        raise ValueError("Fuentes operativas demasiado grandes")
+    return FuentesOperativas.model_validate_json(datos)
+
+
+def _compatible(hechos, plano, estado, catalogo, corte):
+    ts = validar_estado(estado)
+    ahora = datetime.now(timezone.utc)
+    continuidad = hechos.continuidad.leer(ahora, "planta")
+    if (not corte <= ts <= corte + timedelta(minutes=10) or continuidad is None
+            or (continuidad.equipo, continuidad.tareas) != (plano.equipo, plano.tareas)):
+        return False
+    return admite_intervencion(estado, continuidad, catalogo)
+
+
+def _hechos_publicos(trabajo, estado, planta, catalogo, ahora):
+    propuesta = trabajo.propuesta
+    equipo = propuesta.equipo
+    if equipo not in {e["tag"] for e in planta["equipos"]}:
+        return HechosOperativos()
+    tareas = tuple(catalogo.resolver(equipo, codigo) for codigo in propuesta.tareas)
+    if not tareas or any(t is None for t in tareas):
+        return HechosOperativos()
+    corte = validar_estado(estado)
+    if trabajo.corte_evidencia is None or not (
+        trabajo.corte_evidencia <= corte <= trabajo.corte_evidencia + timedelta(hours=24)
+    ):
+        return HechosOperativos()
+    fuente_publica = Fuente(origen="planta", referencia="GET /api/estado y GET /api/planta",
+                           revision=huella({"ts": corte.isoformat(), "catalogo": catalogo.revision}),
+                           observada_en=ahora, vence_en=ahora + timedelta(minutes=2))
+    continuidad = Hecho[ContinuidadVerificada]()
+    if all(t.detiene is False for t in tareas):
+        bombas = {b["tag"]: b["estado"] for b in estado["bombas"]}
+        if equipo in catalogo.bombas and equipo not in bombas:
+            return HechosOperativos()
+        impacto = ContinuidadVerificada(equipo=equipo, tareas=propuesta.tareas, detiene_equipo=False,
+                                       reduce_inyeccion=False, estado_bomba=bombas.get(equipo))
+        if admite_intervencion(estado, impacto, planta):
+            continuidad = Hecho[ContinuidadVerificada](valor=impacto, fuente=fuente_publica)
+    ejecutor = Hecho[Ejecutor]()
+    if all(t.estandar and t.ejecutor == "propio" for t in tareas):
+        fuente = Fuente(origen="planificacion", referencia="Plan estándar de materiales.yaml",
+                        revision=catalogo.revision, observada_en=ahora, vence_en=fuente_publica.vence_en)
+        ejecutor = Hecho[Ejecutor](valor=Ejecutor(tipo="propio", nombre="propio"), fuente=fuente)
+    return HechosOperativos(continuidad=continuidad, ejecutor=ejecutor)
+
+
+def _aplicar_aportes(hechos, trabajo, aportes):
+    plano = trabajo.propuesta
+    if plano.tareas not in (("I-VIB",), ("I-VAL",)) or plano.materiales != ():
+        return hechos
+    for dato in aportes:
+        registro = desde_jsonb(AporteRegistrado, dato)
+        aporte = registro.aporte
+        origen = "inspeccion" if aporte.riesgo else "planificacion"
+        fuente = Fuente(origen=origen, referencia=aporte.referencia, revision=aporte.id,
+                        observada_en=registro.instante, vence_en=registro.instante + timedelta(hours=2))
+        if aporte.riesgo:
+            hechos = hechos.model_copy(update={"riesgo": Hecho[RiesgoEstructural](
+                valor=RiesgoEstructural(equipo=plano.equipo, resultado=aporte.riesgo), fuente=fuente,
+            )})
+        else:
+            hechos = hechos.model_copy(update={
+                "ejecutor": Hecho[Ejecutor](valor=aporte.ejecutor, fuente=fuente),
+                "aplicabilidad": Hecho[AplicabilidadTareas](
+                    valor=AplicabilidadTareas(equipo=plano.equipo, tareas=plano.tareas), fuente=fuente,
+                ),
+                "requisitos_materiales": (RequisitosMaterialesTarea(
+                    equipo=plano.equipo, tarea=plano.tareas[0],
+                    repuestos={"valor": (), "fuente": fuente},
+                ),),
+            })
+    return hechos
+
+
+def _consultar(ruta, destino, trabajo, plazo, catalogo=None, aportes=()):
+    hechos = HechosOperativos() if catalogo is not None else None
+    try:
+        fuentes = _fuentes(ruta)
+        autorizaciones = [a for a in fuentes.autorizaciones if a.trabajo_id == trabajo.id]
+        if (catalogo is not None or len(autorizaciones) == 1) and plazo > monotonic():
+            leer = LectorPlanta(destino, plazo=plazo)
+            estado = leer(f"{destino}/api/estado", None)
+            planta = leer(f"{destino}/api/planta", None)
+            if catalogo is not None:
+                hechos = _hechos_publicos(trabajo, estado, planta, catalogo, datetime.now(timezone.utc))
+            if len(autorizaciones) == 1:
+                autorizada, = autorizaciones
+                if _compatible(autorizada.hechos, trabajo.propuesta, estado, planta, autorizada.corte_de_planta):
+                    hechos = autorizada.hechos
+    except (ErrorTool, KeyError, TypeError, OSError, ValueError):
+        logger.warning("Fuentes operativas inválidas o indisponibles")
+    if aportes and hechos is not None:
+        hechos = _aplicar_aportes(hechos, trabajo, aportes)
+    return ResultadoAcreditacion(trabajo_id=trabajo.id, revision_intento=trabajo.revision_intento, hechos=hechos)
+
+
+def _revision_autorizada(ruta, trabajo_id):
+    try:
+        autorizaciones = [a for a in _fuentes(ruta).autorizaciones if a.trabajo_id == trabajo_id]
+    except (OSError, ValueError):
+        return None
+    return huella(documento(autorizaciones[0])) if len(autorizaciones) == 1 else None
+
+
+def _autoridad_runtime(ahora):
+    return Autoridad(actor_id="ordenes-operativo", rol="sistema", acreditacion=Fuente(
+        origen="identidad", referencia="Proceso local ordenes-operativo", revision="1",
+        observada_en=ahora, vence_en=ahora + timedelta(days=1),
+    ))
+
+
+def ejecutar(ruta: Path, config: ConfiguracionPostgres, *, limite: int, destino_planta: str, transporte=None,
+             perfil=None, fuentes=None, continuo=False, precargar=False, inspeccion_compacta=False,
+             reanudar=None) -> None:
     if not ruta.is_file() or not 1 <= limite <= 100:
         raise ValueError("Se requiere un SQLite B1 existente y un límite entre 1 y 100")
     if config.host not in ("127.0.0.1", "::1"):
         raise ValueError("La consulta FTS acotada requiere PostgreSQL en loopback")
-    lecturas = LecturasDiagnostico(config, transporte, destino_planta=destino_planta)
-    flujo = WorkflowOrdenes(RepositorioOrdenes(config), AdaptadorDiagnostico(lecturas, None), solo_contexto=True)
-    TraspasoB1(ruta, flujo.inbox.recibir).transferir_lote(limite)
-    flujo.procesar(limite=limite)
+    lecturas = LecturasDiagnostico(config, transporte, destino_planta=destino_planta,
+                                  inspeccion_compacta=inspeccion_compacta)
+    repo = RepositorioOrdenes(config)
+    motor = DiagnosticoOllama(os.getenv("PIA3_LLM_URL", "http://ollama-llm:11434"),
+                             configuracion=perfil, red_compose=True) if perfil else None
+    acreditador = None
+    if perfil is not None:
+        iniciales = _fuentes(fuentes)
+        ahora = datetime.now(timezone.utc)
+        autoridad = iniciales.autoridad or _autoridad_runtime(ahora)
+        if autoridad.rol != "sistema" or not autoridad.vigente(ahora):
+            raise ValueError("La ejecución requiere autoridad del sistema vigente")
+        if iniciales.saldos:
+            InventarioOrdenes(repo).registrar_aperturas(iniciales.saldos)
+        catalogo = cargar_catalogo_ordenes()
+        checkpoints = RepositorioCheckpoints(repo)
+        acreditador = AcreditadorOperativo(
+            lambda trabajo, plazo: _consultar(fuentes, destino_planta, trabajo, plazo, catalogo,
+                                              checkpoints.aportes(trabajo.id)),
+            autoridad, catalogo, lambda ident: huella({
+                "politica": "fuentes-publicas-v1", "archivo": _revision_autorizada(fuentes, ident),
+                "aportes": checkpoints.aportes(ident),
+            }),
+        )
+    adaptador = AdaptadorDiagnostico(lecturas, motor, revision_acotada=perfil is not None,
+                                    inspeccion_compacta=inspeccion_compacta)
+    flujo = WorkflowOrdenes(repo, adaptador, solo_contexto=motor is None, acreditador=acreditador,
+                           modelo_acreditado=perfil if acreditador else None)
+    if reanudar is not None:
+        if flujo.checkpoints.obtener(reanudar) is None:
+            raise ValueError("No existe el checkpoint que se pidió reanudar")
+        paso = flujo.avanzar(reanudar, reanudar_acreditacion=True)
+        while paso is not None and paso.espera is None and paso.intentos == 0:
+            if paso.nodo in ("aprobada", "rechazada", "sin_orden", "bloqueado"):
+                break
+            paso = flujo.avanzar(reanudar)
+        if paso is not None:
+            logger.info("Reanudación correlation_id=%s nodo=%s orden=%s motivo=%s", reanudar, paso.nodo,
+                        paso.estado.get("orden_id"), paso.estado.get("motivo"))
+        return
+    relay = TraspasoB1(ruta, flujo.inbox.recibir)
+    inferencia_disponible = True
+    if motor is not None and precargar:
+        relay.transferir_lote(limite)
+        try:
+            logger.info("Residencia de Ollama comprobada: %s", motor.precargar())
+        except CorteEjecucion as error:
+            inferencia_disponible = False
+            logger.error("Precarga de Ollama detenida: %s. El ingreso B1 continúa disponible", error.motivo)
+    while True:
+        try:
+            relay.transferir_lote(limite)
+            if inferencia_disponible:
+                flujo.procesar(limite=limite)
+        except (OperationalError, ErrorConexionPostgres, ConflictoOrden):
+            if not continuo:
+                raise
+            logger.warning("Lote de órdenes suspendido con evidencia durable", exc_info=True)
+        if not continuo:
+            return
+        sleep(2)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sqlite", required=True, type=Path)
     parser.add_argument("--limite", default=20, type=int)
+    parser.add_argument("--modelo-config")
+    parser.add_argument("--fuentes", type=Path)
+    parser.add_argument("--continuo", action="store_true")
+    parser.add_argument("--precargar", action="store_true")
+    parser.add_argument("--inspeccion-compacta", action="store_true")
+    parser.add_argument("--reanudar", help="Avanza únicamente un incidente ya persistido")
     opciones = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
     try:
         ejecutar(opciones.sqlite, ConfiguracionPostgres.desde_entorno(), limite=opciones.limite,
-                 destino_planta=os.getenv("PLANTA_API_URL", "http://sim:8100"))
-    except ValueError as error:
+                 destino_planta=os.getenv("PLANTA_API_URL", "http://sim:8100"),
+                 perfil=cargar_configuracion(opciones.modelo_config) if opciones.modelo_config else None,
+                 fuentes=opciones.fuentes, continuo=opciones.continuo, precargar=opciones.precargar,
+                 inspeccion_compacta=opciones.inspeccion_compacta, reanudar=opciones.reanudar)
+    except (OSError, ValueError) as error:
         parser.error(str(error))
 
 

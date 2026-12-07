@@ -10,6 +10,7 @@ PIA3_ENABLE_OUTBOX=1.
 
 import logging
 import os
+import sqlite3
 import signal
 import sys
 import threading
@@ -134,6 +135,14 @@ def main():
     )
 
     entrada = crear_entrada_persistente(almacen)
+    cierres = None
+    if os.getenv("PIA3_CIERRES") == "1":
+        try:
+            from sistema.ordenes.cierre_runtime import RuntimeCierres
+
+            cierres = RuntimeCierres(almacen.ruta.with_name("cierres.sqlite3"), ruta_modelo, publicar=publicar)
+        except (ImportError, OSError, sqlite3.Error, ValueError):
+            logger.exception("Ingreso de cierres indisponible")
 
     cliente = None
     worker_outbox = None
@@ -161,6 +170,8 @@ def main():
 
         cliente.loop_start()
         mqtt_iniciado = True
+        if cierres is not None:
+            cierres.iniciar()
 
         monitor.iniciar()
         hilo_heartbeat = threading.Thread(
@@ -207,6 +218,8 @@ def main():
     finally:
         detener_sistema.set()
         detener_heartbeat.set()
+        if cierres is not None:
+            cierres.detener()
         if not monitor.detener():
             logger.error("Monitor de estado operativo sigue activo")
         if hilo_heartbeat is not None and hilo_heartbeat.ident is not None:

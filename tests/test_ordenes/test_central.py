@@ -51,6 +51,7 @@ def test_detalle_proyecta_revisiones_de_evidencia(central, fuente):
     orden, = servicio.repositorio.listar.return_value
     referencias = [{"evento_id": "EV-01", "revision": 0}, {"evento_id": "EV-01", "revision": 3}]
     cursor = SimpleNamespace(nodo="pendiente", espera="planificador", revision=4, evidencias=(), comandos_confirmados=(),
+                             aportes_inspeccion=(),
                              estado={"orden_id": orden.identidad.id, "caso": {"referencias": referencias,
                                                                              "privado": "contenido interno"}})
     operador, headers = credencial("inspector", 3, fuente)
@@ -104,3 +105,15 @@ def test_supervisor_e_inspector_entregan_su_accion_al_dominio(central, rol, acci
     respuesta = cliente.post("/api/ordenes/OT-001/decisiones", headers=headers[rol], json=body | {"accion": accion})
     assert respuesta.status_code == 200
     assert servicio.decidir.call_args.args[1].accion == accion
+
+
+def test_aportes_de_inspeccion_usan_el_rol_autenticado(central):
+    cliente, servicio, headers, _ = central
+    url = "/api/ordenes/OT-001/evidencias"
+    riesgo = {"id": "INSP-1", "revision_esperada": 1, "referencia": "Acta de inspección", "riesgo": "grave"}
+    assert cliente.post(url, headers=headers[0], json=riesgo).status_code == 403
+    assert cliente.post(url, headers=headers[2], json=riesgo | {"autoridad": "inspector"}).status_code == 422
+    servicio.aportar_inspeccion.assert_not_called()
+    assert cliente.post(url, headers=headers[2], json=riesgo).json() == {"aporte": "INSP-1"}
+    orden_id, aporte, autoridad = servicio.aportar_inspeccion.call_args.args
+    assert orden_id == "OT-001" and aporte.riesgo == "grave" and autoridad.rol == "inspector"

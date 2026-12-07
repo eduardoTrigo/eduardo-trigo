@@ -1,8 +1,22 @@
 
 """Pruebas de persistencia y recuperación de notas PIA-3."""
 
+import sqlite3
+
 from sistema.note_store import AlmacenNotas
 from test_security_messages import crear_nota
+
+
+def test_contencion_wal_otorga_prioridad_a_seguridad(tmp_path, monkeypatch):
+    almacen = AlmacenNotas(tmp_path / "notas.sqlite3")
+
+    def conexion_ocupada(*args, **kwargs):
+        error = sqlite3.OperationalError("database is locked")
+        error.sqlite_errorcode = sqlite3.SQLITE_BUSY_RECOVERY
+        raise error
+
+    monkeypatch.setattr(sqlite3, "connect", conexion_ocupada)
+    assert almacen.hay_seguridad_lista()
 
 
 def test_guardar_y_evitar_duplicados(tmp_path):

@@ -62,7 +62,8 @@ class ExtraccionOllama:
         except httpx.HTTPError:
             raise ModeloNoDisponible("HTTP de Ollama no disponible") from None
 
-    async def _consultar(self, contexto, timeout, max_tokens):
+    async def _consultar(self, contexto, timeout, max_tokens, *, instruccion=_INSTRUCCION,
+                         esquema=_ESQUEMA, interpretar=None):
         async with asyncio.timeout(timeout), httpx.AsyncClient(
             base_url=self._url, transport=self._transporte, timeout=timeout, trust_env=False,
         ) as cliente:
@@ -70,12 +71,12 @@ class ExtraccionOllama:
 
             respuesta = await _json(cliente, "POST", "/api/chat", json={
                 "model": MODELO, "runner": "llamacpp",
-                "messages": [{"role": "system", "content": _INSTRUCCION}, {"role": "user", "content": contexto}],
-                "format": _ESQUEMA, "stream": False, "think": False, "truncate": False, "shift": False,
+                "messages": [{"role": "system", "content": instruccion}, {"role": "user", "content": contexto}],
+                "format": esquema, "stream": False, "think": False, "truncate": False, "shift": False,
                 "options": {"temperature": 0, "num_ctx": 8192, "num_predict": max_tokens,
                             "num_thread": 1, "num_gpu": 0},
             })
-            return self._interpretar(respuesta, contexto, max_tokens)
+            return (interpretar or self._interpretar)(respuesta, contexto, max_tokens)
 
     def _interpretar(self, respuesta, contexto, max_tokens):
         if respuesta.get("model") != MODELO:

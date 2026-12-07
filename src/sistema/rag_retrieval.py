@@ -19,7 +19,10 @@ from pydantic import Field, FiniteFloat, StringConstraints, field_validator
 
 from sistema.plant_tool_models import Codigo, ErrorTool, Estricto, Sha256
 from sistema.postgres import ConfiguracionPostgres, ErrorConexionPostgres, conectar_postgres
-from sistema.rag_corpus import ALCANCE_MBP, CITA_ALCANCE_MBP, CORPUS_PIA3, Aplicabilidad, alcance_diagnostico_mbp
+from sistema.rag_corpus import (
+    ALCANCE_MBP, CITA_ALCANCE_MBP, CITAS_INSPECCION_MBP, CORPUS_PIA3, AlcanceInspeccion, Aplicabilidad,
+    alcance_diagnostico_mbp, alcance_inspeccion_mbp, fila_manual,
+)
 from sistema.rag_embeddings import (
     ErrorEmbedding, ModeloEmbedding, PresupuestoEmbeddings, ProveedorEmbedding, TiempoEmbeddingAgotado,
     generar_vectores,
@@ -119,12 +122,16 @@ class ResolucionCita(Estricto):
     sha_texto: Sha256 | None = None
     huella_contenido: Sha256 | None = None
     alcance_heredado: Aplicabilidad | None = Field(default=None, exclude_if=lambda valor: valor is None)
+    inspeccion: AlcanceInspeccion | None = Field(default=None, exclude_if=lambda valor: valor is None)
 
     def aplica_a(self, item: ResultadoManual) -> bool:
         return self.estado == "verificada" and (
             item.aplicabilidad.estado == "confirmada"
             or self.corpus == CORPUS_PIA3 and self.alcance_heredado is not None
-            and self.alcance_heredado == alcance_diagnostico_mbp(item, self.equipo)
+            and self.alcance_heredado == (
+                alcance_inspeccion_mbp(item, self.equipo, self.inspeccion) if self.inspeccion
+                else alcance_diagnostico_mbp(item, self.equipo)
+            )
         )
 
 
@@ -369,6 +376,40 @@ class RecuperadorPostgres:
         citas = [r.cita for r in lote.resultados]
         if self.corpus == CORPUS_PIA3 and any(r.documento == "MBP-4" for r in lote.resultados):
             citas.append(CITA_ALCANCE_MBP)
+        por_cita = self._leer_citas(equipo, citas)
+        ancla = por_cita.get(CITA_ALCANCE_MBP)
+        alcance = False
+        if self.corpus == CORPUS_PIA3 and ancla is not None:
+            seccion = _resultado(ancla[:13], 1)
+            alcance = (seccion.revision == "4" and ALCANCE_MBP in seccion.texto
+                       and self._resolver(seccion, ancla, equipo).estado == "verificada")
+        return tuple(self._resolver(r, por_cita.get(r.cita), equipo, alcance=alcance) for r in lote.resultados)
+
+    def buscar_inspeccion(self, equipo: str, alcance: AlcanceInspeccion):
+        """Resuelve juntas las filas de umbral, tarea y procedimiento del manual de planta."""
+        if self.corpus != CORPUS_PIA3 or self._fecha_corte is None:
+            return ()
+        filas = self._leer_citas(equipo, [CITA_ALCANCE_MBP, *CITAS_INSPECCION_MBP])
+        if filas.keys() != {CITA_ALCANCE_MBP, *CITAS_INSPECCION_MBP}:
+            return ()
+        ancla = filas[CITA_ALCANCE_MBP]
+        doc = _resultado(ancla[:13], 1)
+        planta = fila_manual(doc.texto, ("Planta", "Bombas", "Filtración", "Inyección programada"), "PIA-3")
+        if (doc.revision != "4" or doc.tipo_documento != "manual_operadora" or doc.texto_truncado or not planta
+                or not any(alcance.modelo in campo.split() for campo in planta[1:3])
+                or self._resolver(doc, ancla, equipo).estado != "verificada"):
+            return ()
+        resultados = []
+        for posicion, cita in enumerate(CITAS_INSPECCION_MBP, 1):
+            fila = filas[cita]
+            item = _resultado(fila[:13], posicion)
+            resuelta = self._resolver(item, fila, equipo, inspeccion=alcance)
+            if resuelta.inspeccion is None or not resuelta.aplica_a(item):
+                return ()
+            resultados.append((item, resuelta))
+        return tuple(resultados)
+
+    def _leer_citas(self, equipo, citas):
         try:
             with self._lectura() as db:
                 self._comprobar_corpus(db)
@@ -380,18 +421,9 @@ class RecuperadorPostgres:
         except (psycopg.Error, ErrorConexionPostgres) as error:
             raise _error_postgres(error) from None
         self._restante()
-        por_cita = {fila[5]: fila for fila in filas}
-        ancla = por_cita.get(CITA_ALCANCE_MBP)
-        alcance = False
-        if self.corpus == CORPUS_PIA3 and ancla is not None:
-            seccion = _resultado(ancla[:13], 1)
-            alcance = (seccion.revision == "4" and ALCANCE_MBP in seccion.texto
-                       and self._resolver(seccion, ancla, equipo).estado == "verificada")
-        resoluciones = tuple(self._resolver(r, por_cita.get(r.cita), equipo, alcance=alcance) for r in lote.resultados)
-        self._restante()
-        return resoluciones
+        return {fila[5]: fila for fila in filas}
 
-    def _resolver(self, resultado, fila, equipo, *, alcance=False):
+    def _resolver(self, resultado, fila, equipo, *, alcance=False, inspeccion=None):
         estado, sha, huella = "inexistente", None, None
         heredado = None
         if fila is not None:
@@ -410,10 +442,14 @@ class RecuperadorPostgres:
                 elif original.vigente is not True or self._fecha_corte is not None and desde is None:
                     estado = "indeterminada"
                 else:
-                    heredado = alcance_diagnostico_mbp(original, equipo) if alcance else None
+                    if inspeccion is not None:
+                        heredado = alcance_inspeccion_mbp(original, equipo, inspeccion)
+                    elif alcance:
+                        heredado = alcance_diagnostico_mbp(original, equipo)
                     estado = "verificada" if original.aplicabilidad.estado == "confirmada" or heredado else "indeterminada"
         return ResolucionCita(cita=resultado.cita, corpus=self.corpus, equipo=equipo, estado=estado,
-                              sha_texto=sha, huella_contenido=huella, alcance_heredado=heredado)
+                              sha_texto=sha, huella_contenido=huella, alcance_heredado=heredado,
+                              inspeccion=inspeccion if heredado else None)
 
     def buscar(self, consulta: ConsultaManuales) -> ResultadoManuales:
         if consulta.modo == "textual":

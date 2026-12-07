@@ -9,8 +9,8 @@
 ## Al implementar
 
 - Aplicar Spec-Driven Development. Acordar los contratos, autoridad, invariantes y aceptación verificable y reflejarlos en la especificación vigente. Reutilizar los módulos y mantener el cambio acotado.
-- Toda inferencia se ejecuta localmente dentro de 4 CPU y 8 GB, sin GPU. Identificar artefacto, revisión y cuantización y medir por tarea con el [protocolo](docs/PROTOCOLO_MODELOS_LOCALES.md). Solicitar autorización humana para instalar dependencias, descargar pesos o activar laboratorios y proveedores experimentales.
-- Mantener `/api/verdad` fuera del runtime. Separar seguridad local, inferencia y autoridad de dominio. Preservar la compatibilidad con `planta_contrato`.
+- Toda inferencia se ejecuta localmente dentro de 4 CPU y 8 GB, sin GPU. Identificar artefacto, revisión y cuantización y medir por tarea con el [protocolo](docs/PROTOCOLO_MODELOS_LOCALES.md). Dimensionar los presupuestos internos según los plazos del consumidor y los resultados observados. Solicitar autorización humana para instalar dependencias, descargar pesos o activar laboratorios y proveedores experimentales.
+- Mantener `/api/verdad` y `/api/correccion` fuera del runtime. Distinguir revisión técnica, decisión y liberación. Conservar hechos faltantes como incertidumbres y usar las fuentes autorizadas existentes. Separar seguridad local, inferencia y autoridad de dominio. Preservar la compatibilidad con `planta_contrato`.
 - Aplicar TDD a comportamientos y regresiones reproducibles. Probar casos negativos, vigencia, revisiones, concurrencia, idempotencia y recuperación cuando apliquen. Usar pruebas focalizadas y habilitar integraciones explícitamente en laboratorios aislados.
 - Cotejar evaluadores con el runtime en entradas, contratos, validadores, rutas, presupuestos y efectos. Registrar las salidas del modelo y las contingencias por separado.
 

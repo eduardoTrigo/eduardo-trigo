@@ -34,7 +34,7 @@ def ruta_modelo_operativo(raiz: Path = Path("/modelos-stt")) -> Path:
 class WhisperLocal:
     """Motor de transcripción ejecutado en CPU."""
 
-    def __init__(self, modelo: str = "base", *, solo_local: bool = False):
+    def __init__(self, modelo: str = "base", *, solo_local: bool = False, hilos: int = 4):
         if solo_local:
             ruta = Path(modelo)
             requeridos = ("config.json", "model.bin", "tokenizer.json", "vocabulary.txt")
@@ -50,7 +50,7 @@ class WhisperLocal:
             modelo,
             device="cpu",
             compute_type="int8",
-            cpu_threads=4,
+            cpu_threads=hilos,
             num_workers=1,
             local_files_only=solo_local,
         )
@@ -101,3 +101,10 @@ class WhisperLocal:
         if monotonic() >= vence:
             raise TimeoutError("Se agotó el plazo de transcripción de tablet")
         return " ".join(texto).strip()
+
+    def transcribir_cierre(self, audio: bytes) -> str:
+        segmentos, _ = self.modelo.transcribe(
+            io.BytesIO(audio), language="es", beam_size=1, vad_filter=False,
+            temperature=0.0, condition_on_previous_text=False, max_new_tokens=160,
+        )
+        return " ".join(s.text.strip() for s in segmentos).strip()

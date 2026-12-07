@@ -19,6 +19,34 @@ INTERVALO_HEARTBEAT = 30
 PREFIJO_SENSORES = Topicos.SENSORES.split("{", 1)[0]
 
 
+def cliente_cierres(identidad: str, ingresar: Callable[[bytes], bool]) -> mqtt.Client:
+    """Sesión persistente dedicada, con PUBACK después de confirmar SQLite."""
+    cliente = mqtt.Client(callback_api_version=mqtt.CallbackAPIVersion.VERSION2, client_id=identidad,
+                          clean_session=False, manual_ack=True)
+    cliente.conectado = threading.Event()
+
+    def conectar(client, _userdata, _flags, reason_code, _properties):
+        if reason_code == 0 and client.subscribe(Topicos.CIERRES, qos=1)[0] == mqtt.MQTT_ERR_SUCCESS:
+            client.conectado.set()
+        else:
+            client.disconnect()
+
+    def desconectar(_client, _userdata, _flags, _reason_code, _properties):
+        cliente.conectado.clear()
+
+    def recibir(client, _userdata, mensaje):
+        if mensaje.topic != Topicos.CIERRES or ingresar(mensaje.payload):
+            client.ack(mensaje.mid, mensaje.qos)
+        else:
+            # Conserva el mensaje del broker y pide redelivery en la misma sesión.
+            client.disconnect()
+
+    cliente.on_connect = conectar
+    cliente.on_disconnect = desconectar
+    cliente.on_message = recibir
+    return cliente
+
+
 def conectar_mqtt(
     encolar_nota: Callable[[NotaRecorrida], bool] | None = None,
     *,

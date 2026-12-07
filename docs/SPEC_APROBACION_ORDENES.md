@@ -2,6 +2,28 @@
 
 El [Issue #47](https://github.com/eduardoTrigo/eduardo-trigo/issues/47) implementa el dominio puro de E2-02. El Enunciado §D/F y el Anexo de Entrega 2 (p. 3) exigen que la decisión automática sea una función pura. La [rúbrica D1](https://github.com/NovitSoftware/academia2026-tp/blob/d361e2d/correccion/rubrica.yaml) mide la primera decisión publicada y exige un motivo para las pendientes. El [workflow](SPEC_WORKFLOW_ORDENES.md) sitúa las garantías transaccionales e integración en E2-03 y posteriores.
 
+## Inspección fundada pendiente de datos operativos
+
+Una inspección documentada cuyo reviewer devuelve `incierto` puede persistirse como
+`PendienteAprobacion` en la Central si pasó las verificaciones técnicas del workflow.
+La evaluación conserva las cinco reglas, sus motivos y la huella de la revisión.
+Si faltan datos obligatorios de `OrdenSistema`, la revisión local carece de plan
+publicable. Puede rechazarse con motivo. Completar los datos exige una reevaluación
+de la misma orden antes de aprobar. Una revisión sin plan publicable no se encola.
+La aprobación sigue exigiendo confirmación humana de la inspección, evaluación
+de riesgo y recursos, y liberación transaccional.
+
+Para I-VIB en simulación explícitamente habilitada, una orden motivada y con
+plan completo puede recibir aprobación humana con riesgo estructural sin
+verificar si el corte durable confirma ausencia de fotos relacionadas, la
+inspección no detiene ni reduce inyección y la bomba está en marcha sin
+contraindicaciones en la lectura pública. La persona confirma la huella y
+`confirmacion_ivib_sin_fotos: "incertidumbre_y_condiciones_revisadas"`.
+La confirmación queda auditada junto al motivo y la revisión. El riesgo
+permanece sin verificar. Los indicios, antecedentes graves, contradicciones,
+fotos pendientes y pérdidas de vigencia conservan el bloqueo. Se vuelven a
+comprobar las condiciones de planta antes de publicar por MQTT.
+
 ## Reglas y excepción
 
 La evaluación automática propone `Aprobada` solamente si las cinco condiciones están verificadas de forma afirmativa.
@@ -13,6 +35,8 @@ La evaluación automática propone `Aprobada` solamente si las cinco condiciones
 5. Todas las tareas corresponden a personal propio y el ejecutor de la orden es `propio`.
 
 Daño estructural grave obliga a `PendienteAprobacion` incluso con cinco resultados afirmativos. Si la evidencia pertinente para descartar ese riesgo está sin procesar, resulta contradictoria o no puede verificarse, la propuesta permanece pendiente. La revisión humana conserva evidencia, consecuencias y motivo. Una orden con datos todavía insuficientes para formar un mensaje válido se mantiene como borrador interno bloqueado hasta obtener un plan publicable. Ambas rutas conservan motivo visible en la Central.
+
+Una inspección compacta que supera la revisión documental y técnica y conserva un veredicto semántico `incierto` exige revisión humana. Su evaluación durable incluye el motivo y la huella del corte. La Central exige confirmación de esa huella y motivo del planificador autenticado para aprobar la revisión. La evaluación visual, la vigencia y las guardas de liberación se comprueban en cada revisión. [Composición operativa](SPEC_WORKFLOW_ORDENES.md#composición-operativa)
 
 ## Implementación del Issue #47
 

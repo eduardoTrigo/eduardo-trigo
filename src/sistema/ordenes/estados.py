@@ -8,6 +8,9 @@ from typing import Annotated, Literal
 from planta_contrato import EstadoOrden
 from pydantic import AwareDatetime, Field, model_validator
 
+from sistema.ordenes.certificacion import Liquidacion
+from sistema.ordenes.cierre_modelos import DetalleCierre
+from sistema.plant_tool_models import Sha256
 from sistema.ordenes.modelos import (
     ContratoOrden,
     Fuente,
@@ -19,13 +22,16 @@ from sistema.ordenes.modelos import (
     Revision,
     TextoNoVacio,
 )
-from sistema.ordenes.reglas_aprobacion import DecisionAutomatica, EvaluacionAprobacion, evaluar_aprobacion
+from sistema.ordenes.reglas_aprobacion import (
+    ConfirmacionIVIB, DecisionAutomatica, EvaluacionAprobacion, evaluar_aprobacion, riesgo_resuelto,
+)
 
 
 Rol = Literal["sistema", "planificador", "supervisor", "inspector"]
 Accion = Literal[
     "enviar_revision", "reevaluar_pendiente", "aprobar_automaticamente", "aprobar", "rechazar", "registrar_ejecucion",
-    "cerrar", "observar", "conciliar_aclaracion", "certificar",
+    "validar_cierre_propio", "validar_cierre_contratado", "cerrar", "observar", "conciliar_aclaracion",
+    "aclarar", "certificar",
 ]
 _TRANSICIONES = MappingProxyType({
     "enviar_revision": (EstadoOrden.borrador, EstadoOrden.pendiente, "sistema"),
@@ -34,9 +40,12 @@ _TRANSICIONES = MappingProxyType({
     "aprobar": (EstadoOrden.pendiente, EstadoOrden.aprobada, "planificador"),
     "rechazar": (EstadoOrden.pendiente, EstadoOrden.rechazada, "planificador"),
     "registrar_ejecucion": (EstadoOrden.aprobada, EstadoOrden.ejecutada, "sistema"),
+    "validar_cierre_propio": (EstadoOrden.aprobada, EstadoOrden.ejecutada, "supervisor"),
+    "validar_cierre_contratado": (EstadoOrden.aprobada, EstadoOrden.ejecutada, "inspector"),
     "cerrar": (EstadoOrden.ejecutada, EstadoOrden.cerrada, "supervisor"),
     "observar": (EstadoOrden.ejecutada, EstadoOrden.observada, "inspector"),
     "conciliar_aclaracion": (EstadoOrden.observada, EstadoOrden.ejecutada, "sistema"),
+    "aclarar": (EstadoOrden.observada, EstadoOrden.ejecutada, "inspector"),
     "certificar": (EstadoOrden.ejecutada, EstadoOrden.certificada, "inspector"),
 })
 
@@ -67,6 +76,16 @@ class ComandoTransicion(ContratoOrden):
     ts: AwareDatetime
     accion: Accion
     motivo: TextoNoVacio | None = None
+    confirmacion_revision_inspeccion: Sha256 | None = Field(default=None, exclude_if=lambda valor: valor is None)
+    confirmacion_ivib_sin_fotos: ConfirmacionIVIB | None = Field(default=None, exclude_if=lambda valor: valor is None)
+
+    @model_validator(mode="after")
+    def confirmacion_ivib_autorizada(self):
+        if self.confirmacion_ivib_sin_fotos and (
+            self.accion != "aprobar" or not self.confirmacion_revision_inspeccion or not self.motivo
+        ):
+            raise ValueError("La confirmación requiere aprobación humana, huella y motivo")
+        return self
 
 
 class LiberacionEjecucion(ContratoOrden):
@@ -82,6 +101,13 @@ class CierreVerificado(ContratoOrden):
     nota_id: Identificador
     diferencias_pendientes: bool
     fuente: Fuente
+    detalle: DetalleCierre | None = None
+
+    @model_validator(mode="after")
+    def diferencias_coherentes(self):
+        if self.detalle is not None and bool(self.detalle.diferencias) != self.diferencias_pendientes:
+            raise ValueError("La marca de diferencias debe coincidir con el cierre detallado")
+        return self
 
 
 class HabilitaVerificada(ContratoOrden):
@@ -90,6 +116,16 @@ class HabilitaVerificada(ContratoOrden):
     numero: Annotated[str, Field(pattern=r"^HAB-[0-9]{4}-[0-9]{4}$")]
     monto_usd: ImporteUSD
     fuente: Fuente
+    liquidacion: Liquidacion | None = None
+
+    @model_validator(mode="after")
+    def importe_coherente(self):
+        if self.liquidacion is not None and (
+            self.liquidacion.monto_usd != self.monto_usd or self.liquidacion.diferencias
+            or self.liquidacion.registro.orden_id != self.identidad.id
+        ):
+            raise ValueError("La habilita requiere una liquidación conciliada de la misma orden")
+        return self
 
 
 class RegistroTransicion(ContratoOrden):
@@ -115,6 +151,11 @@ class OrdenTrabajo(ContratoOrden):
     @property
     def ultima_transicion(self) -> RegistroTransicion | None:
         return self.historial[-1] if self.historial else None
+
+    @property
+    def revision_inspeccion(self):
+        decision = self.reevaluacion_pendiente or self.evaluacion
+        return decision.revision_inspeccion if decision is not None else None
 
     @property
     def costo_repuestos_usd(self) -> Decimal | None:
@@ -158,10 +199,12 @@ class OrdenTrabajo(ContratoOrden):
             inicial = self.historial[0]
             identidad = self.identidad.model_copy(update={"revision": inicial.comando.revision_esperada})
             if (
-                self.evaluacion is None or self.plan is None or self.evaluacion.identidad != identidad
+                self.evaluacion is None or self.evaluacion.identidad != identidad
                 or self.evaluacion.instante.astimezone(timezone.utc) != inicial.comando.ts.astimezone(timezone.utc)
                 or self.evaluacion.estado_propuesto != inicial.destino
-                or self.evaluacion.plan_publicable is None
+                or self.evaluacion.plan_publicable is None and not (
+                    inicial.destino == EstadoOrden.pendiente and self.evaluacion.inspeccion_pendiente_local
+                )
                 or self.reevaluacion_pendiente is None and self.evaluacion.plan_publicable != self.plan
             ):
                 raise ValueError("La decisión inicial requiere una evaluación de la misma orden y revisión")
@@ -199,8 +242,16 @@ class OrdenTrabajo(ContratoOrden):
                 or autorizada.instante.astimezone(timezone.utc) != cmd.ts.astimezone(timezone.utc)
                 or autorizada.plan_publicable != self.plan
                 or cmd.accion == "aprobar_automaticamente" and autorizada != self.evaluacion
+                or autorizada.revision_inspeccion != self.revision_inspeccion
             ):
                 raise ValueError("Evaluación de autorización incompatible con la aprobación y su liberación")
+            if cmd.confirmacion_ivib_sin_fotos and autorizada.estado_riesgo_visual != "sin_fotos":
+                raise ValueError("La aprobación de I-VIB requiere un corte confirmado sin fotos")
+            if self.revision_inspeccion is not None and (
+                cmd.accion != "aprobar" or cmd.confirmacion_revision_inspeccion != self.revision_inspeccion.huella
+                or cmd.motivo is None
+            ):
+                raise ValueError("La aprobación carece de la confirmación humana de la inspección")
         if (
             aprobacion and aprobacion.comando.accion == "aprobar"
             and any(m.codigo == "danio_estructural_grave" for m in (*self.evaluacion.motivos, *autorizada.motivos))
@@ -241,8 +292,11 @@ def _evaluar_transicion(orden, cmd, evaluacion, destino) -> DecisionAutomatica:
     ):
         raise TransicionInvalida("La decisión requiere una evaluación de esta revisión en el instante del comando")
     decision = evaluar_aprobacion(evaluacion)
+    if cmd.accion != "reevaluar_pendiente" and decision.revision_inspeccion != orden.revision_inspeccion:
+        raise TransicionInvalida("La evaluación cambió la revisión de la inspección")
+    pendiente_local = cmd.accion == "enviar_revision" and decision.inspeccion_pendiente_local
     if (
-        decision.plan_publicable is None
+        decision.plan_publicable is None and not pendiente_local
         or cmd.accion != "reevaluar_pendiente" and decision.plan_publicable != orden.plan
         or cmd.accion not in ("aprobar", "reevaluar_pendiente") and decision.estado_propuesto != destino
     ):
@@ -252,7 +306,9 @@ def _evaluar_transicion(orden, cmd, evaluacion, destino) -> DecisionAutomatica:
     if (cmd.accion == "aprobar_automaticamente" and orden.evaluacion
             and any(m.codigo == "danio_estructural_grave" for m in orden.evaluacion.motivos)):
         raise TransicionInvalida("El antecedente de daño estructural grave requiere revisión humana")
-    if cmd.accion == "aprobar" and any(m.codigo == "riesgo_estructural_no_verificado" for m in decision.motivos):
+    if cmd.accion == "aprobar" and not riesgo_resuelto(
+        (), evaluacion, decision, acepta_incertidumbre=cmd.confirmacion_ivib_sin_fotos is not None,
+    ):
         raise TransicionInvalida("La aprobación requiere una evaluación vigente del riesgo estructural")
     return decision
 
@@ -290,8 +346,20 @@ def aplicar_transicion(
         r.comando.id == comando.id for r in orden.historial
     ):
         raise TransicionInvalida("Instante anterior o comando ya aplicado")
-    if orden.plan is None:
+    if orden.plan is None and not (
+        orden.evaluacion and orden.evaluacion.inspeccion_pendiente_local
+        and accion in ("enviar_revision", "reevaluar_pendiente", "rechazar")
+    ):
         raise TransicionInvalida("La orden todavía carece de un plan publicable")
+    revision_inspeccion = orden.revision_inspeccion
+    if accion == "aprobar_automaticamente" and revision_inspeccion is not None:
+        raise TransicionInvalida("La inspección requiere revisión humana")
+    confirmacion = comando.confirmacion_revision_inspeccion
+    if accion == "aprobar" and revision_inspeccion is not None:
+        if confirmacion != revision_inspeccion.huella or comando.motivo is None:
+            raise TransicionInvalida("Confirma la revisión de la justificación de esta inspección e indica tu motivo")
+    elif confirmacion is not None:
+        raise TransicionInvalida("La confirmación no corresponde a esta decisión")
 
     decision, autorizada = orden.evaluacion, orden.evaluacion_aprobacion
     reevaluacion = orden.reevaluacion_pendiente
@@ -308,9 +376,15 @@ def aplicar_transicion(
         raise TransicionInvalida("La decisión requiere un motivo explícito")
     if accion == "cerrar" and orden.plan.ejecutor.tipo != "propio":
         raise TransicionInvalida("El supervisor cierra únicamente trabajos de personal propio")
+    if accion in ("validar_cierre_propio", "validar_cierre_contratado"):
+        tipo = "propio" if accion == "validar_cierre_propio" else "contratista"
+        if orden.plan.ejecutor.tipo != tipo or not comando.motivo or cierre is None or cierre.detalle is None:
+            raise TransicionInvalida("La validación requiere constatar la procedencia del cierre del ejecutor")
+    if accion == "cerrar" and (orden.cierre is None or orden.cierre.diferencias_pendientes):
+        raise TransicionInvalida("El cierre definitivo requiere una ejecución conciliada")
     if accion in ("observar", "certificar") and orden.plan.ejecutor.tipo != "contratista":
         raise TransicionInvalida("El inspector decide únicamente sobre trabajos de contratista")
-    if accion == "conciliar_aclaracion" and cierre and orden.cierre and (
+    if accion in ("conciliar_aclaracion", "aclarar") and cierre and orden.cierre and (
         cierre.nota_id, cierre.fuente.referencia, cierre.fuente.revision
     ) == (orden.cierre.nota_id, orden.cierre.fuente.referencia, orden.cierre.fuente.revision):
         raise TransicionInvalida("La observación requiere nueva evidencia de cierre")

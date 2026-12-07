@@ -4,11 +4,12 @@
 
 services:
   agente-planta:
+    image: ${PIA3_AGENTE_IMAGEN:-eduardo-trigo-agente-planta:latest}
     build:
       context: .
       dockerfile: Dockerfile
 
-    container_name: pia3-agente
+    container_name: ${PIA3_AGENTE_CONTENEDOR:-pia3-agente}
 
     restart: unless-stopped
 
@@ -42,6 +43,7 @@ services:
       PIA3_RAG_CORPUS_ID: ${PIA3_RAG_CORPUS_ID:-}
       PIA3_LLM_EXPERIMENTAL: ${PIA3_LLM_EXPERIMENTAL:-0}
       PIA3_LLM_URL: http://ollama-llm:11434
+      PIA3_CIERRES: ${PIA3_CIERRES:-0}
 
       # Publicacion de alertas desactivada
       # durante las pruebas iniciales
@@ -116,8 +118,93 @@ services:
       timeout: 5s
       retries: 5
       start_period: 10s
-    cpus: 1.0
+    cpus: ${PIA3_POSTGRES_CPU:-0.75}
     mem_limit: 1g
+
+  ordenes-operativo:
+    profiles: [ordenes]
+    image: ${PIA3_AGENTE_IMAGEN:-eduardo-trigo-agente-planta:latest}
+    network_mode: service:postgres
+    depends_on:
+      postgres:
+        condition: service_healthy
+      ollama-llm:
+        condition: service_healthy
+        required: false
+    restart: unless-stopped
+    labels:
+      academia.planta: "pc"
+    environment:
+      POSTGRES_HOST: "127.0.0.1"
+      POSTGRES_DB: ${POSTGRES_DB:-pia3}
+      POSTGRES_USER: ${POSTGRES_USER:-pia3_app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+      PLANTA_API_URL: http://sim:8100
+      PIA3_LLM_URL: http://ollama-llm:11434
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        python -m sistema.rag_ingest ingestar --corpus /corpus.zip
+        if [ "${PIA3_ORDENES_INSPECCION_COMPACTA:-1}" = 1 ]; then
+          set -- --inspeccion-compacta
+        fi
+        exec python -m sistema.ordenes.operativo --continuo --precargar --sqlite /app/data_runtime/seguridad.sqlite3 \
+          --modelo-config "${PIA3_ORDENES_MODELO:-historico-compacto}" --fuentes /operacion/fuentes.json "$$@"
+    volumes:
+      - pia3_datos:/app/data_runtime
+      - type: bind
+        source: ${PIA3_ORDENES_CONFIG_DIR:-./data_runtime/ordenes-config}
+        target: /operacion
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${PIA3_ORDENES_CORPUS:-./data_runtime/corpus-oficial.zip}
+        target: /corpus.zip
+        read_only: true
+        bind:
+          create_host_path: false
+    cpus: 0.15
+    mem_limit: 256m
+
+  central-ordenes:
+    profiles: [ordenes]
+    image: ${PIA3_AGENTE_IMAGEN:-eduardo-trigo-agente-planta:latest}
+    networks: [planta-lan]
+    labels:
+      academia.planta: "pc"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_DB: ${POSTGRES_DB:-pia3}
+      POSTGRES_USER: ${POSTGRES_USER:-pia3_app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        if [ -f /operacion/coordinaciones.json ]; then
+          set -- --coordinaciones /operacion/coordinaciones.json
+        fi
+        if [ -f /operacion/comercial.json ]; then
+          set -- "$$@" --registros-comerciales /operacion/comercial.json
+        fi
+        exec python -m sistema.ordenes.central --credenciales /operacion/credenciales.json \
+          --sqlite-cierres /app/data_runtime/cierres.sqlite3 "$$@"
+    volumes:
+      - pia3_datos:/app/data_runtime
+      - type: bind
+        source: ${PIA3_ORDENES_CONFIG_DIR:-./data_runtime/ordenes-config}
+        target: /operacion
+        read_only: true
+        bind:
+          create_host_path: false
+    cpus: 0.1
+    mem_limit: 192m
 
   ollama-llm:
     profiles: [llm-experimental]
@@ -154,7 +241,7 @@ services:
 networks:
   planta-lan:
     external: true
-    name: planta-lan
+    name: ${PLANTA_RED:-planta}-lan
 
 volumes:
   pia3_datos:
