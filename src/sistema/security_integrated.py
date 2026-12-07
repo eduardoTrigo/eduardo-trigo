@@ -101,7 +101,8 @@ def main():
     logger.info("Motor Whisper disponible (%s)", ruta_modelo.name)
     planta_partes = ClientePlanta(planta.url)
     modelo = None
-    if os.getenv("PIA3_LLM_EXPERIMENTAL") == "1":
+    solo_residual = os.getenv("PIA3_LLM_PARTES_RESIDUAL") == "1"
+    if solo_residual or os.getenv("PIA3_LLM_EXPERIMENTAL") == "1":
         try:
             from sistema.part_ollama import proveedor_experimental
         except ImportError:
@@ -111,7 +112,7 @@ def main():
     worker_partes = WorkerPartes(
         partes, planta_partes.catalogo, historial=planta_partes.historial, fuentes_con_timeout=True,
         transcribir_respuesta=motor.transcribir_respuesta, hay_seguridad=almacen.hay_seguridad_lista,
-        foto=planta_partes.foto_parte, modelo=modelo,
+        foto=planta_partes.foto_parte, modelo=modelo, solo_residual=solo_residual,
     )
     worker_b1 = WorkerClasificacionB1(
         AlmacenClasificacionB1(almacen.ruta), partial(planta.catalogo, requerir_sensores=True),
@@ -136,11 +137,13 @@ def main():
 
     entrada = crear_entrada_persistente(almacen)
     cierres = None
-    if os.getenv("PIA3_CIERRES") == "1":
+    recibir_cierres = os.getenv("PIA3_CIERRES") == "1"
+    if recibir_cierres or publicar and os.getenv("PIA3_PUBLICAR_ORDENES") == "1":
         try:
             from sistema.ordenes.cierre_runtime import RuntimeCierres
 
-            cierres = RuntimeCierres(almacen.ruta.with_name("cierres.sqlite3"), ruta_modelo, publicar=publicar)
+            cierres = RuntimeCierres(almacen.ruta.with_name("cierres.sqlite3"), ruta_modelo,
+                                     publicar=publicar, recibir=recibir_cierres)
         except (ImportError, OSError, sqlite3.Error, ValueError):
             logger.exception("Ingreso de cierres indisponible")
 

@@ -22,18 +22,19 @@ class WorkerPartes:
         transcribir_respuesta: Callable[[bytes], str | None] | None = None,
         hay_seguridad: Callable[[], bool] = lambda: False,
         presupuesto: PresupuestoEjecucion | None = None, reloj: Callable[[], float] = time.monotonic,
-        fuentes_con_timeout: bool = False, modelo=None, foto: Callable | None = None,
+        fuentes_con_timeout: bool = False, modelo=None, foto: Callable | None = None, solo_residual=False,
     ):
         self.almacen = almacen
         self.catalogo = catalogo
         self.historial = historial
         self.transcribir_respuesta = transcribir_respuesta
         self.hay_seguridad = hay_seguridad
-        self.presupuesto = presupuesto or PresupuestoEjecucion()
+        self.presupuesto = presupuesto or PresupuestoEjecucion(tiempo_s=16.0 if solo_residual else 10.0)
         self.reloj = reloj
         self._fuentes_con_timeout = fuentes_con_timeout
         self._modelo = modelo
         self._foto = foto
+        self._solo_residual = solo_residual
         self._agente = None
         self.detencion = threading.Event()
         self.hilo: threading.Thread | None = None
@@ -46,14 +47,24 @@ class WorkerPartes:
             historial = (lambda *args, **kw: self.historial(*args, **kw)) if self.historial is not None else None
             self._agente = AgentePartes(lambda **kw: self.catalogo(**kw), historial,
                                        fuentes_con_timeout=self._fuentes_con_timeout, modelo=self._modelo,
-                                       foto=self._foto)
+                                       foto=self._foto, solo_residual=self._solo_residual)
         return self._agente
 
+    def _leer_o_reservar(self, operacion):
+        for intento in range(3):
+            try:
+                return operacion()
+            except sqlite3.OperationalError as error:
+                if not self.almacen.bloqueo_transitorio(error) or intento == 2:
+                    raise
+                self.detencion.wait(0.05 * (intento + 1))
+
     def procesar_siguiente(self) -> bool:
-        inicio = self.reloj()
-        pendiente = self.almacen.siguiente_respuesta(timeout=self.presupuesto.reserva_cierre_s)
+        pendiente = self._leer_o_reservar(
+            lambda: self.almacen.siguiente_respuesta(timeout=self.presupuesto.reserva_cierre_s)
+        )
         if pendiente is not None:
-            return self._procesar_respuesta(*pendiente, inicio=inicio)
+            return self._procesar_respuesta(*pendiente, inicio=self.reloj())
         if self.transcribir_respuesta is not None and not self.hay_seguridad():
             tarea_stt = self.almacen.reclamar_stt()
             if tarea_stt is not None:
@@ -68,8 +79,9 @@ class WorkerPartes:
         return self._ejecutar_turno(nota, texto or "", inicio=inicio)
 
     def _ejecutar_turno(self, nota, texto, *, inicio, parte=None, respuesta=None, fase=None):
-        reserva = self.almacen.reclamar_ejecucion(nota.id, respuesta.mensaje_id if respuesta else None,
-                                                self.presupuesto)
+        reserva = self._leer_o_reservar(lambda: self.almacen.reclamar_ejecucion(
+            nota.id, respuesta.mensaje_id if respuesta else None, self.presupuesto,
+        ))
         if reserva is None:
             return False
         identificador, previo, recuperacion = reserva
@@ -111,6 +123,10 @@ class WorkerPartes:
                 motivo = error.motivo
             elif isinstance(error, ImportError):
                 motivo = "runtime_no_disponible"
+            elif isinstance(error, sqlite3.OperationalError) and self.almacen.bloqueo_transitorio(error):
+                self._leer_o_reservar(lambda: self.almacen.registrar_reversion(control))
+                control.traza("cierre", "persistencia_revertida", inicio=inicio_cierre)
+                return False
             elif isinstance(error, sqlite3.OperationalError):
                 motivo = "timeout_global" if control.restante() <= 0 else "fuente_no_disponible"
             else:
@@ -166,6 +182,10 @@ class WorkerPartes:
             try:
                 if not self.procesar_siguiente():
                     self.detencion.wait(0.5)
+            except sqlite3.OperationalError as error:
+                if not self.almacen.bloqueo_transitorio(error):
+                    logger.exception("Error SQLite al derivar el parte")
+                self.detencion.wait(0.5)
             except Exception:
                 logger.exception("Error al derivar un parte de recorrida")
                 self.detencion.wait(2.0)

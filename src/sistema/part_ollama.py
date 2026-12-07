@@ -133,7 +133,7 @@ async def _json(cliente, metodo, ruta, *, limite=None, **opciones):
 
 
 def proveedor_experimental() -> ExtraccionOllama | None:
-    if os.getenv("PIA3_LLM_EXPERIMENTAL") != "1":
+    if os.getenv("PIA3_LLM_EXPERIMENTAL") != "1" and os.getenv("PIA3_LLM_PARTES_RESIDUAL") != "1":
         return None
     try:
         return ExtraccionOllama(os.getenv("PIA3_LLM_URL", "http://ollama-llm:11434"))

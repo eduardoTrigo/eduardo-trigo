@@ -13,6 +13,7 @@ from sistema.ordenes import recursos
 from sistema.ordenes.acreditacion import (
     AcreditadorOperativo, AporteInspeccion, AporteRegistrado, HechosOperativos, ResultadoAcreditacion, TrabajoAcreditacion,
 )
+from sistema.ordenes.catalogo import cargar_catalogo_ordenes
 from sistema.ordenes.estados import Autoridad, EstadoOrden
 from sistema.ordenes.inbox import CapturaEscalado
 from sistema.ordenes.laboratorio import AdaptadorGuion, CasoGuion, GuionLaboratorio
@@ -358,3 +359,29 @@ def test_ivib_simulada_revalida_la_planta(instante, fase, vibracion, incidentes,
         ("presion_succion", {"alarma_baja": 0.9}),
     )]}
     assert admite_ivib_simulada(estado, impacto, catalogo) is permite
+
+
+@pytest.mark.parametrize("codigo,ejecutor,material", [
+    ("I-VIB", "Servipat", None), ("I-VAL", "propio", "TX-VAL-KIT"),
+])
+def test_plan_publico_de_inspeccion_no_acredita_riesgo(identidad, instante, fuente, codigo, ejecutor, material):
+    catalogo = cargar_catalogo_ordenes()
+    trabajo = TrabajoAcreditacion(
+        identidad=identidad, propuesta=PropuestaOrden(equipo="B-102", tareas=(codigo,), materiales=()),
+        huella_entrada="a" * 64, revision_intento=1, vence_en=instante + timedelta(minutes=1),
+        corte_evidencia=instante,
+    )
+    plano = {"equipos": [{"tag": tag, "modelo": "TX-350", "caudal_nominal_m3d": 1300}
+                         for tag in ("B-101", "B-102", "B-103")]}
+    estado = {"ts": instante.isoformat(), "hay_energia": True, "pausado": False, "trabajos": [],
+              "bombas": [{"tag": "B-101", "estado": "marcha"}, {"tag": "B-102", "estado": "marcha"},
+                         {"tag": "B-103", "estado": "parada"}], "q_programada": 2400}
+    hechos = _hechos_publicos(trabajo, estado, plano, catalogo, instante)
+    acreditador = AcreditadorOperativo(None, Autoridad(actor_id="sistema", rol="sistema", acreditacion=fuente("identidad")),
+                                      catalogo)
+    preparacion = acreditador.preparar(trabajo, resultado(trabajo, hechos), instante)
+    decision = evaluar_aprobacion(preparacion.evaluacion)
+    assert decision.estado_propuesto == EstadoOrden.pendiente
+    assert decision.plan_publicable.ejecutor.nombre == ejecutor
+    assert [m.codigo for m in decision.plan_publicable.repuestos] == ([material] if material else [])
+    assert hechos.riesgo.valor is None

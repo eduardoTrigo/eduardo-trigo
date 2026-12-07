@@ -106,8 +106,11 @@ class InboxCierres:
         with self._conexion() as db:
             cambio = db.execute("""
                 UPDATE notas_cierre SET estado = ?, detalle = COALESCE(?, detalle), reintentar = ?
-                WHERE id = ? AND estado IN ('pendiente', 'espera_orden', 'espera_aprobacion_publicada')
-            """, (estado, detalle.model_dump_json() if detalle else None, time() + espera, nota_id))
+                WHERE id = ? AND (
+                    estado IN ('pendiente', 'espera_orden', 'espera_aprobacion_publicada')
+                    OR (estado = 'espera_confirmacion' AND ? = 'requiere_nuevo_cierre')
+                )
+            """, (estado, detalle.model_dump_json() if detalle else None, time() + espera, nota_id, estado))
             return cambio.rowcount == 1
 
     def estado(self, nota_id):

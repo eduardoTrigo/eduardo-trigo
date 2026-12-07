@@ -48,16 +48,21 @@ class WorkerCierres:
 
     def procesar(self, nota):
         try:
-            if self.servicio.recuperar_cierre(nota) is not None:
-                self.inbox.actualizar(nota.id, "completada")
+            previo = self.servicio.recuperar_cierre(nota)
+            if previo is not None:
+                self._registrar_resultado(nota, previo)
                 return
             orden = self.servicio.repositorio.obtener(nota.orden_id)
             if orden is None or orden.estado in (EstadoOrden.borrador, EstadoOrden.pendiente):
                 self.inbox.actualizar(nota.id, "espera_orden", espera=15)
                 return
-            if orden.estado != EstadoOrden.aprobada or orden.plan.ejecutor.nombre.strip().casefold() != (
-                nota.empresa.strip().casefold()
-            ):
+            rectificable = (
+                orden.estado == EstadoOrden.ejecutada and orden.plan.ejecutor.tipo == "propio"
+                and orden.cierre is not None and orden.cierre.diferencias_pendientes and orden.cierre.detalle is not None
+                and nota.ts > orden.cierre.detalle.ts_nota
+            )
+            if (orden.estado != EstadoOrden.aprobada and not rectificable
+                    or orden.plan.ejecutor.nombre.strip().casefold() != nota.empresa.strip().casefold()):
                 self.inbox.actualizar(nota.id, "orden_o_ejecutor_incompatible")
                 return
             if not nota.audio_url:
@@ -74,11 +79,11 @@ class WorkerCierres:
                     return
                 if not self.inbox.actualizar(nota.id, "pendiente", detalle=detalle):
                     return
-            if self.requiere_confirmacion:
+            if self.requiere_confirmacion or rectificable:
                 self.inbox.actualizar(nota.id, "espera_confirmacion", detalle=detalle)
                 return
-            self.servicio.registrar_cierre(nota, detalle)
-            self.inbox.actualizar(nota.id, "completada")
+            resultado = self.servicio.registrar_cierre(nota, detalle)
+            self._registrar_resultado(nota, resultado)
         except AprobacionSinPublicar:
             self.inbox.actualizar(nota.id, "espera_aprobacion_publicada", espera=15)
         except ConflictoOrden:
@@ -91,6 +96,15 @@ class WorkerCierres:
             self.inbox.actualizar(nota.id, "medio_o_modelo_no_disponible")
         except (ValidationError, ValueError, RuntimeError, OSError):
             self.inbox.actualizar(nota.id, "audio_o_extraccion_invalida")
+
+    def _registrar_resultado(self, nota, resultado):
+        if resultado.bloqueo == "cierre_propio_no_conciliado":
+            detalle = self.inbox.detalle(nota.id)
+            if detalle is not None:
+                detalle = detalle.model_copy(update={"diferencias": resultado.diferencias_cierre})
+            self.inbox.actualizar(nota.id, "requiere_nuevo_cierre", detalle=detalle)
+        else:
+            self.inbox.actualizar(nota.id, "completada")
 
     def _preparar(self, nota, plan):
         audio = self.descargar(nota.audio_url, plazo=8, limite_bytes=1_500_000)
@@ -108,16 +122,16 @@ class WorkerCierres:
 
 
 class RuntimeCierres:
-    def __init__(self, ruta, ruta_modelo, *, publicar):
-        self.inbox = InboxCierres(ruta)
+    def __init__(self, ruta, ruta_modelo, *, publicar, recibir=True):
+        self.inbox = InboxCierres(ruta) if recibir else None
         self.ruta_modelo = ruta_modelo
         identidad = huella(os.getenv("SISTEMA_NOMBRE", "Eduardo-Trigo"))[:16]
-        self.cliente = cliente_cierres(f"pia3-cierres-{identidad}", partial(ingresar_cierre, self.inbox))
+        prefijo = "pia3-cierres" if recibir else "pia3-ordenes"
+        self.cliente = cliente_cierres(f"{prefijo}-{identidad}", partial(ingresar_cierre, self.inbox) if recibir else None)
         self.parar = Event()
-        self.hilos = (
-            Thread(target=self._mqtt, name="pia3-mqtt-cierres", daemon=True),
-            Thread(target=self._procesar, name="pia3-worker-cierres", daemon=True),
-        )
+        self.hilos = (Thread(target=self._mqtt, name="pia3-mqtt-cierres", daemon=True),)
+        if recibir:
+            self.hilos += (Thread(target=self._procesar, name="pia3-worker-cierres", daemon=True),)
         if publicar:
             self.hilos += (Thread(target=self._publicar_ordenes, name="pia3-relay-ordenes", daemon=True),)
         self.whisper = None

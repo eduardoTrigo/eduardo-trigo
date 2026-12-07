@@ -259,6 +259,18 @@ Al recuperar motor o capacidad, reclamar trabajos locales con su identidad origi
 
 Con `PIA3_CIERRES=1`, el agente inicia una sesión MQTT de órdenes y un relay separado de la inferencia de cierres. El relay despacha las revisiones en orden, incluyendo `Aprobada`. Antes del envío coteja la liberación y las reservas en PostgreSQL, y verifica energía, disponibilidad, trabajos competidores y capacidad nominal con `GET /api/estado` y `GET /api/planta`. La SQLite de cierres es `cierres.sqlite3` y el carril de seguridad conserva su propio archivo.
 
+El envío de órdenes está disponible con `PIA3_PUBLICAR_ORDENES=1`, incluso
+cuando el ingreso de cierres está desactivado. Las órdenes pendientes con
+plan completo se publican con su motivo. El catálogo y las fuentes citadas
+en el plan permiten proyectar I-VIB y aprovisionar I-VAL en la TX-350.
+La proyección conserva las guardas de riesgo, reserva y despacho.
+
+Un cierre propio con diferencias preserva `Aprobada` y expone las diferencias
+en la Central. Una nota posterior conciliada puede completar el proceso.
+Para cierres propios ya registrados en `Ejecutada` con diferencias,
+el supervisor puede rectificar con `rectificar_cierre_propio` sobre una
+nota posterior y conciliada, con motivo y revisión esperada.
+
 Los perfiles Compose `ordenes` y `llm-experimental` agregan el relay B1, el
 workflow operativo, la Central y Ollama. El lote importa el corpus oficial
 configurado por `PIA3_ORDENES_CORPUS`. La ruta `PIA3_ORDENES_CONFIG_DIR` se monta

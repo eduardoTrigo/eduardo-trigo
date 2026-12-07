@@ -30,7 +30,7 @@ from sistema.plant_tool_models import Sha256
 
 logger = logging.getLogger(__name__)
 _APROBACIONES = ("aprobar", "aprobar_automaticamente")
-VALIDACIONES_CIERRE = ("validar_cierre_propio", "validar_cierre_contratado")
+VALIDACIONES_CIERRE = ("validar_cierre_propio", "validar_cierre_contratado", "rectificar_cierre_propio")
 
 
 class LiberacionVencida(RuntimeError):
@@ -58,7 +58,7 @@ class DecisionHumana(ContratoOrden):
     correlation_id: Identificador
     revision_esperada: Revision
     accion: Literal["aprobar", "rechazar", "cerrar", "observar", "aclarar", "certificar",
-                    "validar_cierre_propio", "validar_cierre_contratado"]
+                    "validar_cierre_propio", "validar_cierre_contratado", "rectificar_cierre_propio"]
     motivo: TextoNoVacio | None = None
     aclaracion: DeclaracionCierre | None = None
     referencia_aclaracion: TextoNoVacio | None = None
@@ -97,8 +97,10 @@ class ResultadoComando(ContratoOrden):
     bloqueo: Literal[
         "plan_cambio", "evaluacion_pendiente", "recursos_no_confirmados", "coordinacion_no_acreditada",
         "precio_no_acreditado", "riesgo_estructural_no_resuelto", "catalogo_incompatible", "condiciones_ivib_no_confirmadas",
+        "cierre_propio_no_conciliado", "plan_operativo_incompleto",
     ] | None = None
     recursos_faltantes: tuple[str, ...] = ()
+    diferencias_cierre: tuple[TextoNoVacio, ...] = Field(default=(), exclude_if=lambda valor: not valor)
 
     @model_validator(mode="after")
     def aprobacion_coherente(self):
@@ -152,8 +154,9 @@ class ServicioOrdenes:
             return self._confirmado(db, f"CIERRE-{huella(nota.id)}", huella(documento(nota)))
 
     @staticmethod
-    def _verificar_nota(actual, nota, detalle):
-        if (actual.estado != EstadoOrden.aprobada or actual.identidad.id != nota.orden_id
+    def _verificar_nota(actual, nota, detalle, *, rectificar=False):
+        estado = EstadoOrden.ejecutada if rectificar else EstadoOrden.aprobada
+        if (actual.estado != estado or actual.identidad.id != nota.orden_id
                 or actual.plan.ejecutor.nombre.strip().casefold() != nota.empresa.strip().casefold()
                 or (detalle.tecnico, detalle.empresa, detalle.ts_nota, detalle.audio_url, detalle.fotos)
                 != (nota.tecnico, nota.empresa, nota.ts, nota.audio_url, tuple(nota.fotos))
@@ -282,7 +285,7 @@ class ServicioOrdenes:
                 nota, detalle, _ = ingreso_cierre
                 if nota.id != decision.nota_id:
                     raise TransicionInvalida("La validación referencia otra NotaCierre")
-                self._verificar_nota(actual, nota, detalle)
+                self._verificar_nota(actual, nota, detalle, rectificar=decision.accion == "rectificar_cierre_propio")
                 cierre = self._cierre(actual, nota.id, detalle, comando)
             if decision.accion == "aclarar":
                 if actual.estado != EstadoOrden.observada or actual.cierre is None or actual.cierre.detalle is None:
@@ -498,6 +501,13 @@ class ServicioOrdenes:
                     observada_en=cmd.ts, vence_en=vigente_hasta,
                 ),
             )
+        if cmd.accion in ("registrar_ejecucion", "validar_cierre_propio") and (
+            actual.plan is not None and actual.plan.ejecutor.tipo == "propio"
+            and solicitud.cierre is not None and solicitud.cierre.diferencias_pendientes
+        ):
+            return ResultadoComando(orden=actual, evaluacion=actual.evaluacion_aprobacion,
+                                    bloqueo="cierre_propio_no_conciliado",
+                                    diferencias_cierre=solicitud.cierre.detalle.diferencias if solicitud.cierre.detalle else ())
         siguiente = aplicar_transicion(
             actual, cmd, solicitud.autoridad, evaluacion=entrada, liberacion=liberacion,
             cierre=solicitud.cierre, habilita=solicitud.habilita,

@@ -44,6 +44,8 @@ services:
       PIA3_LLM_EXPERIMENTAL: ${PIA3_LLM_EXPERIMENTAL:-0}
       PIA3_LLM_URL: http://ollama-llm:11434
       PIA3_CIERRES: ${PIA3_CIERRES:-0}
+      PIA3_PUBLICAR_ORDENES: ${PIA3_PUBLICAR_ORDENES:-0}
+      PIA3_LLM_PARTES_RESIDUAL: ${PIA3_LLM_PARTES_RESIDUAL:-0}
 
       # Publicacion de alertas desactivada
       # durante las pruebas iniciales

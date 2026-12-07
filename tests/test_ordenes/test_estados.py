@@ -515,3 +515,22 @@ def test_riesgo_ivib_sin_fotos_requiere_revision_expresa(
             aprobada.costo_repuestos_usd, cmd.ts,
         )
         assert motivo == "evidencia_despacho_no_acreditada"
+
+
+def test_servicio_mantiene_aprobada_tras_cierre_propio_no_conciliado(aprobada, autoridad, fuente, monkeypatch):
+    repositorio = RepositorioOrdenes(None)
+    avanzar = Mock()
+    monkeypatch.setattr(repositorio, "_avanzar", avanzar)
+    monkeypatch.setattr(repositorio, "_encolar", Mock())
+    db = Mock()
+    db.execute.return_value.fetchone.return_value = ("enviado",)
+    servicio = ServicioOrdenes(repositorio)
+    primera = SolicitudComando(comando=comando(aprobada, "registrar_ejecucion"),
+                               autoridad=autoridad("sistema"), cierre=cierre(aprobada, fuente,
+                                   nota_id="CIERRE-INCOMPLETO", diferencias_pendientes=True))
+    bloqueada = servicio._ejecutar(db, aprobada, primera)
+    assert bloqueada.orden == aprobada and bloqueada.bloqueo == "cierre_propio_no_conciliado"
+    avanzar.assert_not_called()
+    posterior = primera.model_copy(update={"cierre": cierre(aprobada, fuente, nota_id="CIERRE-VALIDO")})
+    resultado = servicio._ejecutar(db, aprobada, posterior)
+    assert resultado.orden.estado == EstadoOrden.ejecutada and resultado.orden.cierre.nota_id == "CIERRE-VALIDO"

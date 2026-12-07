@@ -31,7 +31,7 @@ Rol = Literal["sistema", "planificador", "supervisor", "inspector"]
 Accion = Literal[
     "enviar_revision", "reevaluar_pendiente", "aprobar_automaticamente", "aprobar", "rechazar", "registrar_ejecucion",
     "validar_cierre_propio", "validar_cierre_contratado", "cerrar", "observar", "conciliar_aclaracion",
-    "aclarar", "certificar",
+    "aclarar", "certificar", "rectificar_cierre_propio",
 ]
 _TRANSICIONES = MappingProxyType({
     "enviar_revision": (EstadoOrden.borrador, EstadoOrden.pendiente, "sistema"),
@@ -41,6 +41,7 @@ _TRANSICIONES = MappingProxyType({
     "rechazar": (EstadoOrden.pendiente, EstadoOrden.rechazada, "planificador"),
     "registrar_ejecucion": (EstadoOrden.aprobada, EstadoOrden.ejecutada, "sistema"),
     "validar_cierre_propio": (EstadoOrden.aprobada, EstadoOrden.ejecutada, "supervisor"),
+    "rectificar_cierre_propio": (EstadoOrden.ejecutada, EstadoOrden.ejecutada, "supervisor"),
     "validar_cierre_contratado": (EstadoOrden.aprobada, EstadoOrden.ejecutada, "inspector"),
     "cerrar": (EstadoOrden.ejecutada, EstadoOrden.cerrada, "supervisor"),
     "observar": (EstadoOrden.ejecutada, EstadoOrden.observada, "inspector"),
@@ -380,6 +381,13 @@ def aplicar_transicion(
         tipo = "propio" if accion == "validar_cierre_propio" else "contratista"
         if orden.plan.ejecutor.tipo != tipo or not comando.motivo or cierre is None or cierre.detalle is None:
             raise TransicionInvalida("La validación requiere constatar la procedencia del cierre del ejecutor")
+    if accion == "rectificar_cierre_propio" and (
+        orden.plan.ejecutor.tipo != "propio" or orden.cierre is None or not orden.cierre.diferencias_pendientes
+        or orden.cierre.detalle is None or cierre is None or cierre.detalle is None or cierre.diferencias_pendientes
+        or cierre.nota_id == orden.cierre.nota_id or cierre.detalle.ts_nota <= orden.cierre.detalle.ts_nota
+        or not comando.motivo
+    ):
+        raise TransicionInvalida("La rectificación exige un nuevo cierre propio posterior y conciliado")
     if accion == "cerrar" and (orden.cierre is None or orden.cierre.diferencias_pendientes):
         raise TransicionInvalida("El cierre definitivo requiere una ejecución conciliada")
     if accion in ("observar", "certificar") and orden.plan.ejecutor.tipo != "contratista":

@@ -1,6 +1,7 @@
 """Cadena del parte. Produce planes de salida y carece de acceso a persistencia."""
 
 import json
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from math import isfinite
@@ -98,11 +99,12 @@ def _validar_filas(filas):
 
 class AgentePartes:
     def __init__(self, catalogo, historial=None, *, fuentes_con_timeout=False, modelo: ProveedorExtraccion | None = None,
-                 foto=None):
+                 foto=None, solo_residual=False):
         self._catalogo = catalogo
         self._historial = historial
         self._fuentes_con_timeout = fuentes_con_timeout
         self._modelo = modelo
+        self._solo_residual = solo_residual
         self._foto = foto
         self._aislador = AisladorLecturas()
         self._aislador_modelo = AisladorLecturas()
@@ -210,13 +212,17 @@ class AgentePartes:
                     duda["confirmar_candidato"] = True
                 estado = "aclaracion_pendiente"
                 mensaje = preguntar(turno.nota, duda, equipos, filas, version)
-            elif contexto.get("no_interpretada"):
+            elif contexto.get("no_interpretada") and not (self._solo_residual and filas):
                 estado = "revision_manual"
             elif not filas:
                 estado = "sin_contenido"
             else:
                 estado = "borrador_pendiente"
                 mensaje = crear_borrador(turno.nota, filas, version=version)
+                if contexto.get("no_interpretada"):
+                    mensaje = mensaje.model_copy(update={
+                        "texto": "Parte parcial. Quedaron segmentos de la nota sin interpretar. " + mensaje.texto,
+                    })
             return PlanParte(estado, filas, mensaje, contexto, resultado)
 
         return turno.control.paso("preparar_turno", preparar)
@@ -273,7 +279,10 @@ class AgentePartes:
 
     def _ensamblar(self, turno):
         plan = turno.plan
-        if not turno.texto.strip() or plan.estado not in _ESPERA:
+        residual = self._solo_residual and self._modelo is not None and turno.parte is None and not turno.nota.id.startswith("VIVO-")
+        if not turno.texto.strip() or plan.estado not in _ESPERA and not (
+            residual and (plan.contexto or {}).get("segmentos_no_interpretados")
+        ):
             return turno
         try:
             turno.contexto = turno.control.paso("construir_contexto", lambda: self._contexto(turno),
@@ -307,9 +316,11 @@ class AgentePartes:
         ))
 
     def _validar_salida(self, turno):
-        if turno.plan.mensaje is not None:
-            if self._modelo is not None and turno.parte is None:
+        if self._modelo is not None and turno.parte is None and turno.contexto is not None:
+            residual = bool((turno.plan.contexto or {}).get("segmentos_no_interpretados"))
+            if self._solo_residual and residual or not self._solo_residual and turno.plan.mensaje is not None:
                 self._proponer(turno)
+        if turno.plan.mensaje is not None:
             turno.control.paso("validar_tablet", lambda: MensajeTablet.model_validate_json(
                 turno.plan.mensaje.model_dump_json(), strict=True,
             ))
@@ -334,7 +345,8 @@ class AgentePartes:
         control.modo = "adaptador"
         control.modelo, control.revision_modelo = modelo.nombre, modelo.revision
         while True:
-            plazo = min(_PLAZO_MODELO_S, control.plazo_lectura() - _RESERVA_FALLBACK_S)
+            limite = 8.0 if self._solo_residual else _PLAZO_MODELO_S
+            plazo = min(limite, control.plazo_lectura() - _RESERVA_FALLBACK_S)
             try:
                 if plazo <= 0:
                     raise CorteEjecucion("plazo_modelo_agotado")
@@ -353,7 +365,14 @@ class AgentePartes:
                 salida = control.paso("validar_modelo", lambda: SalidaModelo.model_validate(respuesta, strict=True))
                 if salida.tokens_entrada is not None and salida.tokens_salida is not None:
                     control.ajustar_modelo(estimados, salida.tokens_entrada, salida.tokens_salida)
-                if _validar_filas(salida.filas) != turno.plan.filas:
+                filas = _validar_filas(salida.filas)
+                if self._solo_residual:
+                    agregadas = self._completar_residual(turno, filas)
+                    if not agregadas:
+                        raise CorteEjecucion("salida_invalida")
+                    turno.plan = self._preparar(turno, [*(turno.plan.filas or []), *agregadas],
+                                               turno.plan.contexto, turno.catalogo, 1)
+                elif filas != turno.plan.filas:
                     raise CorteEjecucion("salida_invalida")
                 return
             except (ModeloNoDisponible, TimeoutError):
@@ -376,8 +395,29 @@ class AgentePartes:
                 motivo = error.motivo
             control.fallback = motivo
             control.modo = "determinista"
-            control.paso("fallback_determinista", lambda: _validar_filas(turno.plan.filas))
+            control.paso("fallback_determinista", lambda: _validar_filas(turno.plan.filas or []))
             return
+
+
+    @staticmethod
+    def _completar_residual(turno, filas):
+        previas = {(f.tag, f.variable) for f in turno.plan.filas or []}
+        if turno.plan.contexto.get("pendientes"):
+            return []
+        ambiguas = set()
+        respaldadas = {}
+        # Una frase con su propio equipo puede aportar una fila verificable aunque
+        # el parser del turno haya heredado una referencia ambigua.
+        for frase in re.split(r"(?<=[.;!?])\s+", turno.texto):
+            lectura = extraer_parte(frase, turno.catalogo)
+            if lectura.dudas or lectura.no_interpretada:
+                continue
+            for fila in lectura.filas:
+                clave = (fila.tag, fila.variable)
+                if respaldadas.setdefault(clave, fila) != fila:
+                    ambiguas.add(clave)
+        return [f for f in filas if (f.tag, f.variable) not in previas | ambiguas
+                and respaldadas.get((f.tag, f.variable)) == f]
 
 
 def _proyectar_fuentes(turno, tags, ahora):

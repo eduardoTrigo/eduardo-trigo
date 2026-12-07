@@ -2,6 +2,7 @@
 
 import argparse
 import logging
+from math import isfinite
 import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -15,6 +16,7 @@ from sistema.execution_budget import CorteEjecucion
 from sistema.ordenes.acreditacion import AcreditadorOperativo, AporteRegistrado, HechosOperativos, ResultadoAcreditacion
 from sistema.ordenes.catalogo import cargar_catalogo_ordenes
 from sistema.ordenes.checkpoint import RepositorioCheckpoints
+from sistema.ordenes.certificacion import CertificacionBloqueada, tarifa
 from sistema.ordenes.configuracion_modelo import cargar_configuracion
 from sistema.ordenes.diagnostico import AdaptadorDiagnostico
 from sistema.ordenes.diagnostico_ollama import DiagnosticoOllama
@@ -91,20 +93,72 @@ def _hechos_publicos(trabajo, estado, planta, catalogo, ahora):
                            revision=huella({"ts": corte.isoformat(), "catalogo": catalogo.revision}),
                            observada_en=ahora, vence_en=ahora + timedelta(minutes=2))
     continuidad = Hecho[ContinuidadVerificada]()
-    if all(t.detiene is False for t in tareas):
-        bombas = {b["tag"]: b["estado"] for b in estado["bombas"]}
-        if equipo in catalogo.bombas and equipo not in bombas:
-            return HechosOperativos()
-        impacto = ContinuidadVerificada(equipo=equipo, tareas=propuesta.tareas, detiene_equipo=False,
-                                       reduce_inyeccion=False, estado_bomba=bombas.get(equipo))
-        if admite_intervencion(estado, impacto, planta):
+    bombas = {b["tag"]: b["estado"] for b in estado["bombas"]}
+    fase = bombas.get(equipo)
+    if equipo in catalogo.bombas and fase is None:
+        return HechosOperativos()
+    if all(t.detiene is not None for t in tareas):
+        detiene = any(t.detiene for t in tareas)
+        reduce = False
+        if detiene and fase == "marcha":
+            activos = {tag for tag, fase_bomba in bombas.items() if fase_bomba == "marcha" and tag != equipo}
+            activos -= {t["equipo"] for t in estado["trabajos"]}
+            capacidad = {e["tag"]: e.get("caudal_nominal_m3d") for e in planta["equipos"]}
+            caudales = [capacidad.get(tag) for tag in activos]
+            objetivo = estado["q_programada"]
+            if (
+                any(type(q) not in (int, float) or not isfinite(q) or q <= 0 for q in [*caudales, objetivo])
+            ):
+                return HechosOperativos()
+            reduce = sum(caudales) < objetivo
+        impacto = ContinuidadVerificada(equipo=equipo, tareas=propuesta.tareas, detiene_equipo=detiene,
+                                       reduce_inyeccion=reduce, estado_bomba=fase)
+        ya_detenida = (
+            detiene and fase in ("parada", "disparo") and estado["hay_energia"] is True and estado["pausado"] is False
+            and not any(t["equipo"] == equipo for t in estado["trabajos"])
+        )
+        if ya_detenida or admite_intervencion(estado, impacto, planta):
             continuidad = Hecho[ContinuidadVerificada](valor=impacto, fuente=fuente_publica)
     ejecutor = Hecho[Ejecutor]()
-    if all(t.estandar and t.ejecutor == "propio" for t in tareas):
+    aplicabilidad = Hecho[AplicabilidadTareas]()
+    materiales = ()
+    ficha = next(e for e in planta["equipos"] if e["tag"] == equipo)
+    if (propuesta.tareas == ("I-VIB",) and propuesta.materiales == () and tareas[0].ejecutor == "contratista"
+            and equipo in catalogo.bombas and ficha.get("modelo") == "TX-350"):
+        try:
+            contrato, _ = tarifa(corte, "SVP-03")
+        except CertificacionBloqueada:
+            contrato = None
+        if contrato == "CT-SVP-2025":
+            fuente = fuente_publica.model_copy(update={
+                "origen": "planificacion", "referencia": "MBP-4 §§13.2–13.3; TX350-D P-11; CT-SVP-2025 §§1.3 y 2.4",
+            })
+            aplicabilidad = Hecho[AplicabilidadTareas](
+                valor=AplicabilidadTareas(equipo=equipo, tareas=propuesta.tareas), fuente=fuente,
+            )
+            ejecutor = Hecho[Ejecutor](valor=Ejecutor(tipo="contratista", nombre="Servipat"), fuente=fuente)
+            materiales = (RequisitosMaterialesTarea(equipo=equipo, tarea="I-VIB",
+                                                    repuestos={"valor": (), "fuente": fuente}),)
+    elif (propuesta.tareas == ("I-VAL",) and propuesta.materiales == ()
+          and equipo in catalogo.bombas and ficha.get("modelo") == "TX-350"):
+        recambio = catalogo.resolver(equipo, "T-B-VAL")
+        if recambio and recambio.repuestos and tuple(r.codigo for r in recambio.repuestos) == ("TX-VAL-KIT",):
+            # P-09 exige juntas nuevas. El kit es la unidad de suministro del BOM e incluye las juntas (P-03 y §10.2).
+            fuente = fuente_publica.model_copy(update={
+                "origen": "planificacion", "referencia": "MBP-4 §13.3; TX350-D P-09 y §10.2; BOM TX-VAL-KIT",
+            })
+            aplicabilidad = Hecho[AplicabilidadTareas](
+                valor=AplicabilidadTareas(equipo=equipo, tareas=propuesta.tareas), fuente=fuente,
+            )
+            ejecutor = Hecho[Ejecutor](valor=Ejecutor(tipo="propio", nombre="propio"), fuente=fuente)
+            materiales = (RequisitosMaterialesTarea(equipo=equipo, tarea="I-VAL",
+                                                    repuestos={"valor": recambio.repuestos, "fuente": fuente}),)
+    elif all(t.estandar and t.ejecutor == "propio" for t in tareas):
         fuente = Fuente(origen="planificacion", referencia="Plan estándar de materiales.yaml",
                         revision=catalogo.revision, observada_en=ahora, vence_en=fuente_publica.vence_en)
         ejecutor = Hecho[Ejecutor](valor=Ejecutor(tipo="propio", nombre="propio"), fuente=fuente)
-    return HechosOperativos(continuidad=continuidad, ejecutor=ejecutor)
+    return HechosOperativos(continuidad=continuidad, ejecutor=ejecutor, aplicabilidad=aplicabilidad,
+                           requisitos_materiales=materiales)
 
 
 def _aplicar_aportes(hechos, trabajo, aportes):
@@ -121,7 +175,7 @@ def _aplicar_aportes(hechos, trabajo, aportes):
             hechos = hechos.model_copy(update={"riesgo": Hecho[RiesgoEstructural](
                 valor=RiesgoEstructural(equipo=plano.equipo, resultado=aporte.riesgo), fuente=fuente,
             )})
-        else:
+        elif not any(r.repuestos.valor for r in hechos.requisitos_materiales):
             hechos = hechos.model_copy(update={
                 "ejecutor": Hecho[Ejecutor](valor=aporte.ejecutor, fuente=fuente),
                 "aplicabilidad": Hecho[AplicabilidadTareas](
@@ -199,7 +253,7 @@ def ejecutar(ruta: Path, config: ConfiguracionPostgres, *, limite: int, destino_
             lambda trabajo, plazo: _consultar(fuentes, destino_planta, trabajo, plazo, catalogo,
                                               checkpoints.aportes(trabajo.id)),
             autoridad, catalogo, lambda ident: huella({
-                "politica": "fuentes-publicas-v1", "archivo": _revision_autorizada(fuentes, ident),
+                "politica": "fuentes-publicas-v2", "archivo": _revision_autorizada(fuentes, ident),
                 "aportes": checkpoints.aportes(ident),
             }),
         )

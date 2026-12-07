@@ -113,9 +113,10 @@ class EvaluacionAprobacion(ContratoOrden):
     @model_validator(mode="after")
     def revision_solo_para_inspeccion(self):
         if self.revision_inspeccion is not None and (
-            self.plan.tareas not in (("I-VIB",), ("I-VAL",)) or not self.plan.citas or self.plan.materiales != ()
+            self.plan.tareas not in (("I-VIB",), ("I-VAL",)) or not self.plan.citas
+            or self.plan.materiales is None or self.plan.tareas == ("I-VIB",) and self.plan.materiales != ()
         ):
-            raise ValueError("La revisión de inspección exige una tarea individual documentada y sin repuestos")
+            raise ValueError("La revisión requiere una inspección individual documentada y un plan de repuestos")
         return self
 
 

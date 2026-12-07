@@ -91,7 +91,12 @@ class AcreditadorOperativo:
         if hechos is None or self.autoridad is None or not self.autoridad.vigente(instante):
             return None
         propuesta = trabajo.propuesta
-        plan = PlanOrden(equipo=propuesta.equipo, tareas=propuesta.tareas, materiales=propuesta.materiales,
+        materiales = propuesta.materiales
+        if propuesta.tareas == ("I-VAL",) and materiales == () and len(hechos.requisitos_materiales) == 1:
+            requisito, = hechos.requisitos_materiales
+            if (requisito.equipo, requisito.tarea) == (propuesta.equipo, "I-VAL"):
+                materiales = requisito.repuestos.leer(instante, "planificacion") or materiales
+        plan = PlanOrden(equipo=propuesta.equipo, tareas=propuesta.tareas, materiales=materiales,
                          citas=propuesta.citas, aplicabilidad=hechos.aplicabilidad,
                          requisitos_materiales=hechos.requisitos_materiales)
         entrada = EvaluacionAprobacion(

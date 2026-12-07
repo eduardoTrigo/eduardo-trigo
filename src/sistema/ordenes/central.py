@@ -95,7 +95,7 @@ def _detalle(checkpoints, orden_id, cierres=None):
     if cierres is not None:
         ingresos = cierres.estados_orden(orden_id)
         for ingreso in ingresos:
-            if ingreso["estado"] == "espera_confirmacion":
+            if ingreso["estado"] in ("espera_confirmacion", "requiere_nuevo_cierre"):
                 detalle = cierres.detalle(ingreso["nota_id"])
                 if detalle is not None:
                     ingreso["evidencia_por_verificar"] = documento(detalle)
@@ -178,8 +178,11 @@ def crear_app(servicio: ServicioOrdenes, credenciales: tuple[Credencial, ...], *
             if decision.nota_id and (ingreso is None or ingreso[2] == "identificador_en_conflicto"):
                 raise ConflictoOrden("El ingreso del cierre requiere conciliación")
             resultado = servicio.decidir(orden_id, decision, autoridad, reloj=reloj, ingreso_cierre=ingreso)
-        if decision.nota_id:
+        if decision.nota_id and resultado.bloqueo is None:
             cierres.confirmar_validacion(decision.nota_id)
+        elif decision.nota_id and resultado.bloqueo == "cierre_propio_no_conciliado":
+            detalle = ingreso[1].model_copy(update={"diferencias": resultado.diferencias_cierre})
+            cierres.actualizar(decision.nota_id, "requiere_nuevo_cierre", detalle=detalle)
         return resultado
 
     async def error_http(_request, error):

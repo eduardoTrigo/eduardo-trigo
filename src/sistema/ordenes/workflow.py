@@ -497,6 +497,12 @@ class WorkflowOrdenes:
             materiales_compatibles = propuesta.materiales is None or entrada.plan.materiales is not None and (
                 consolidar_repuestos(propuesta.materiales) == consolidar_repuestos(entrada.plan.materiales)
             )
+            if propuesta.tareas == ("I-VAL",) and propuesta.materiales == () and entrada.plan.materiales:
+                materiales_compatibles = any(
+                    (r.equipo, r.tarea) == (propuesta.equipo, "I-VAL")
+                    and r.repuestos.leer(entrada.instante, "planificacion") == entrada.plan.materiales
+                    for r in entrada.plan.requisitos_materiales
+                )
         except ValueError:
             materiales_compatibles = False
         if (entrada.identidad != identidad or entrada.plan.equipo != propuesta.equipo or entrada.plan.tareas != propuesta.tareas

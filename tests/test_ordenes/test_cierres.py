@@ -194,7 +194,7 @@ def test_cadena_langchain_y_reinicio_del_worker(tmp_path):
     servicio = Mock()
     servicio.recuperar_cierre.return_value = None
     servicio.repositorio.obtener.return_value = SimpleNamespace(estado=EstadoOrden.aprobada, plan=plan())
-    servicio.registrar_cierre.side_effect = [AprobacionSinPublicar(), None]
+    servicio.registrar_cierre.side_effect = [AprobacionSinPublicar(), SimpleNamespace(bloqueo=None)]
     motor = Mock(return_value=texto)
     agente = AgenteCierre("http://127.0.0.1:11434", transporte=httpx.MockTransport(ollama))
     WorkerCierres(inbox, servicio, motor, agente, descargar=lambda *a, **k: wav.getvalue()).procesar(nota)
@@ -240,3 +240,17 @@ def test_extraccion_de_cierre_no_retiene_ingreso_de_seguridad(tmp_path):
         futuro.result(timeout=2)
     assert inbox.estado(nota.id) == "medio_o_modelo_no_disponible"
     servicio.registrar_cierre.assert_not_called()
+
+
+def test_supervisor_registra_cierre_discrepante(tmp_path):
+    inbox = InboxCierres(tmp_path / "cierres.sqlite3")
+    nota = NotaCierre(
+        id="C-P2", orden_id="OT-1", tecnico="Ana",
+        empresa="propio", ts=registro().inicio_trabajo,
+        audio_url=None,
+    )
+    inbox.guardar(nota)
+    assert inbox.actualizar(nota.id, "espera_confirmacion")
+    assert not inbox.actualizar(nota.id, "pendiente")
+    assert inbox.actualizar(nota.id, "requiere_nuevo_cierre")
+    assert inbox.estado(nota.id) == "requiere_nuevo_cierre"
