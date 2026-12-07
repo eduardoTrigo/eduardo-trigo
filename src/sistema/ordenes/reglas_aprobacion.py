@@ -22,9 +22,10 @@ from sistema.ordenes.modelos import (
     PlanOrden,
     PlanPublicable,
     SaldoMaterial,
+    TextoNoVacio,
     TipoEjecutor,
 )
-from sistema.plant_tool_models import Codigo, ShaGit
+from sistema.plant_tool_models import Codigo, Sha256, ShaGit
 
 
 Regla = Literal["tareas", "inyeccion", "stock", "costo", "ejecutor"]
@@ -64,6 +65,7 @@ _MENSAJES = MappingProxyType({
     "ejecutor_no_propio": "Ejecutor contratista",
     "danio_estructural_grave": "Daño estructural grave",
     "riesgo_estructural_no_verificado": "Riesgo estructural sin verificar",
+    "inspeccion_revision_humana": "El planificador debe revisar la justificación de la inspección con causa indeterminada",
 })
 
 
@@ -78,9 +80,22 @@ class InventarioMaterial(ContratoOrden):
         return self
 
 
+EstadoRiesgoVisual = Literal[
+    "sin_fotos", "fotos_pendientes", "evidencia_insuficiente", "evidencia_contradictoria",
+    "indicios_danio", "grave_confirmado", "descartado",
+]
+ConfirmacionIVIB = Literal["incertidumbre_y_condiciones_revisadas"]
+
+
 class RiesgoEstructural(ContratoOrden):
     equipo: Codigo
     resultado: Literal["grave", "descartado"]
+
+
+class RevisionInspeccion(ContratoOrden):
+    huella: Sha256
+    motivo: TextoNoVacio
+    veredicto: Literal["incierto"] = "incierto"
 
 
 class EvaluacionAprobacion(ContratoOrden):
@@ -92,6 +107,17 @@ class EvaluacionAprobacion(ContratoOrden):
     inventario: Annotated[tuple[InventarioMaterial, ...], Field(max_length=100)] = ()
     ejecutor: Hecho[Ejecutor] = Hecho[Ejecutor]()
     riesgo: Hecho[RiesgoEstructural] = Hecho[RiesgoEstructural]()
+    estado_riesgo_visual: EstadoRiesgoVisual | None = Field(default=None, exclude_if=lambda valor: valor is None)
+    revision_inspeccion: RevisionInspeccion | None = Field(default=None, exclude_if=lambda valor: valor is None)
+
+    @model_validator(mode="after")
+    def revision_solo_para_inspeccion(self):
+        if self.revision_inspeccion is not None and (
+            self.plan.tareas not in (("I-VIB",), ("I-VAL",)) or not self.plan.citas
+            or self.plan.materiales is None or self.plan.tareas == ("I-VIB",) and self.plan.materiales != ()
+        ):
+            raise ValueError("La revisión requiere una inspección individual documentada y un plan de repuestos")
+        return self
 
 
 class TareaVerificada(ContratoOrden):
@@ -146,11 +172,23 @@ class DecisionAutomatica(ContratoOrden):
     tareas_verificadas: tuple[TareaVerificada, ...]
     referencia_catalogo: ShaGit
     fuentes: tuple[Fuente, ...]
+    revision_inspeccion: RevisionInspeccion | None = Field(default=None, exclude_if=lambda valor: valor is None)
+    estado_riesgo_visual: EstadoRiesgoVisual | None = Field(default=None, exclude_if=lambda valor: valor is None)
     version_politica: Literal["e2-02.v1"] = VERSION_POLITICA
 
     @property
     def publicable(self) -> bool:
         return self.plan_publicable is not None
+
+    @property
+    def inspeccion_pendiente_local(self) -> bool:
+        return (
+            self.revision_inspeccion is not None and self.plan_publicable is None
+            and not any(m.codigo in {
+                "equipo_no_verificado", "equipo_observado_no_verificado", "tarea_no_aplicable",
+                "tarea_desconocida", "material_no_aplicable", "materiales_inconsistentes", "ejecutor_incompatible",
+            } for m in self.motivos)
+        )
 
     @property
     def motivo(self) -> str | None:
@@ -160,6 +198,8 @@ class DecisionAutomatica(ContratoOrden):
     def decision_coherente(self):
         if tuple(r.regla for r in self.reglas) != ("tareas", "inyeccion", "stock", "costo", "ejecutor"):
             raise ValueError("La decisión requiere las cinco reglas en orden")
+        if (self.revision_inspeccion is not None) != any(m.codigo == "inspeccion_revision_humana" for m in self.motivos):
+            raise ValueError("La decisión debe conservar el motivo de revisión de la inspección")
         favorable = (
             self.publicable and not self.motivos and all(r.resultado == "cumple" for r in self.reglas)
             and self.costo_repuestos_usd is not None and self.costo_repuestos_usd < _UMBRAL
@@ -371,7 +411,19 @@ def inspeccion_descarta_riesgo(entrada: EvaluacionAprobacion, equipo: str, obser
 def riesgo_resuelto(
     antecedente: EvaluacionAprobacion | tuple[EvaluacionAprobacion, ...] | None,
     entrada: EvaluacionAprobacion, decision: DecisionAutomatica, *, automatico: bool = False,
+    acepta_incertidumbre: bool = False,
 ) -> bool:
+    if acepta_incertidumbre:
+        continuidad = entrada.continuidad.leer(entrada.instante, "planta")
+        plan = decision.plan_publicable
+        return (
+            not automatico and not antecedente and entrada.estado_riesgo_visual == "sin_fotos"
+            and decision.estado_riesgo_visual == "sin_fotos" and entrada.revision_inspeccion is not None
+            and entrada.riesgo == Hecho[RiesgoEstructural]()
+            and plan is not None and plan.tareas == ("I-VIB",) and plan.equipo == entrada.identidad.equipo_observado
+            and not plan.detiene_equipo and not plan.reduce_inyeccion
+            and continuidad is not None and continuidad.estado_bomba == "marcha"
+        )
     if any(m.codigo == "riesgo_estructural_no_verificado" for m in decision.motivos):
         return False
     antecedentes = (antecedente,) if isinstance(antecedente, EvaluacionAprobacion) else antecedente
@@ -427,6 +479,8 @@ def _evaluar(entrada: EvaluacionAprobacion) -> DecisionAutomatica:
         *motivos_tareas, *motivos_inyeccion, *motivos_materiales, *motivos_stock, *motivos_costo,
         *motivos_ejecutor, *motivos_riesgo,
     )
+    if entrada.revision_inspeccion is not None:
+        motivos += (MotivoAprobacion(codigo="inspeccion_revision_humana"),)
     plan = None
     if detiene is not None and reduce is not None and ejecutor is not None and repuestos is not None:
         plan = PlanPublicable(
@@ -445,4 +499,5 @@ def _evaluar(entrada: EvaluacionAprobacion) -> DecisionAutomatica:
         identidad=entrada.identidad, instante=entrada.instante, estado_propuesto=estado, reglas=reglas,
         motivos=motivos, costo_repuestos_usd=costo, plan_publicable=plan, tareas_verificadas=tuple(tareas),
         referencia_catalogo=entrada.catalogo.revision, fuentes=fuentes,
+        revision_inspeccion=entrada.revision_inspeccion, estado_riesgo_visual=entrada.estado_riesgo_visual,
     )

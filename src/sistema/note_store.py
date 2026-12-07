@@ -28,6 +28,9 @@ class AlmacenNotas:
 
     def _crear_tabla(self):
         with self._conectar() as db:
+            # El lector del relay comparte SQLite con varios productores y consumidores.
+            # WAL permite leer el último commit mientras se confirma una escritura.
+            db.execute("PRAGMA journal_mode = WAL").fetchone()
             db.execute("BEGIN IMMEDIATE")
             db.execute("""
                 CREATE TABLE IF NOT EXISTS notas (
@@ -236,7 +239,9 @@ class AlmacenNotas:
                     )
                 """, (self.MAX_INTENTOS, time.time())).fetchone()[0])
         except sqlite3.OperationalError as error:
-            if error.sqlite_errorcode in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}:
+            # SQLite agrega el subtipo (por ejemplo BUSY_RECOVERY) en los bits altos.
+            codigo_primario = getattr(error, "sqlite_errorcode", 0) & 0xff
+            if codigo_primario in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}:
                 return True
             raise
 

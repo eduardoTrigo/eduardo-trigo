@@ -10,13 +10,19 @@ from planta_contrato import EventoSistema, TipoEvento
 from pydantic import ValidationError
 
 from sistema.ordenes import recursos
-from sistema.ordenes.acreditacion import AcreditadorOperativo, HechosOperativos, ResultadoAcreditacion, TrabajoAcreditacion
-from sistema.ordenes.estados import Autoridad
+from sistema.ordenes.acreditacion import (
+    AcreditadorOperativo, AporteInspeccion, AporteRegistrado, HechosOperativos, ResultadoAcreditacion, TrabajoAcreditacion,
+)
+from sistema.ordenes.catalogo import cargar_catalogo_ordenes
+from sistema.ordenes.estados import Autoridad, EstadoOrden
 from sistema.ordenes.inbox import CapturaEscalado
 from sistema.ordenes.laboratorio import AdaptadorGuion, CasoGuion, GuionLaboratorio
-from sistema.ordenes.modelos import Ejecutor, Hecho, PropuestaOrden
+from sistema.ordenes.modelos import AplicabilidadTareas, ContinuidadVerificada, Ejecutor, Hecho, PropuestaOrden
 from sistema.ordenes.outbox import OutboxOrdenes, RelayOrdenes
-from sistema.ordenes.persistencia import ConflictoOrden, RepositorioOrdenes
+from sistema.ordenes.operativo import _aplicar_aportes, _hechos_publicos
+from sistema.ordenes.planta_operativa import admite_ivib_simulada
+from sistema.ordenes.persistencia import ConflictoOrden, RepositorioOrdenes, documento
+from sistema.ordenes.reglas_aprobacion import evaluar_aprobacion
 from sistema.ordenes.recursos import InventarioOrdenes, SaldoApertura
 from sistema.ordenes.workflow import WorkflowOrdenes, id_orden
 from sistema.ordenes.workflow_modelos import ContextoCaso, Diagnostico, ReferenciaEvidencia, RevisionCandidato
@@ -39,6 +45,35 @@ def test_resultado_no_puede_acreditar_escrituras_ni_inyectar_dominio(campo):
         HechosOperativos.model_validate({campo: True})
     with pytest.raises(ValidationError):
         ResultadoAcreditacion.model_validate({"trabajo_id": "a" * 64, "revision_intento": "1"})
+
+
+@pytest.mark.parametrize("acreditada", [True, False])
+def test_inspeccion_contratada_requiere_hechos_de_planificacion(entrada, fuente, requisito_materiales, acreditada):
+    equipo, tareas = "B-102", ("I-VIB",)
+    trabajo = TrabajoAcreditacion(
+        identidad=entrada.identidad, propuesta=PropuestaOrden(equipo=equipo, tareas=tareas, materiales=()),
+        huella_entrada="a" * 64, revision_intento=1, vence_en=entrada.instante + timedelta(seconds=5),
+    )
+    hechos = HechosOperativos(
+        continuidad=Hecho[ContinuidadVerificada](valor=ContinuidadVerificada(
+            equipo=equipo, tareas=tareas, detiene_equipo=False, reduce_inyeccion=False,
+        ), fuente=fuente("planta")),
+        ejecutor=Hecho[Ejecutor](valor=Ejecutor(tipo="contratista", nombre="Servipat"), fuente=fuente("planificacion")),
+        riesgo=entrada.riesgo,
+    )
+    if acreditada:
+        hechos = HechosOperativos.model_validate(hechos.model_dump() | {
+            "aplicabilidad": Hecho[AplicabilidadTareas](valor=AplicabilidadTareas(equipo=equipo, tareas=tareas),
+                                                       fuente=fuente("planificacion")).model_dump(),
+            "requisitos_materiales": (requisito_materiales("I-VIB", ()),),
+        })
+    autoridad = Autoridad(actor_id="prueba", rol="sistema", acreditacion=fuente("identidad"))
+    acreditador = AcreditadorOperativo(None, autoridad, entrada.catalogo)
+    datos = acreditador.preparar(trabajo, resultado(trabajo, hechos), entrada.instante)
+    decision = evaluar_aprobacion(datos.evaluacion)
+    assert decision.estado_propuesto == EstadoOrden.pendiente
+    assert decision.publicable == acreditada
+    assert {m.codigo for m in decision.motivos} >= {"tarea_no_estandar"}
 
 
 laboratorio = pytest.mark.skipif(os.getenv("PIA3_ISSUE61_INTEGRATION") != "1", reason="Requiere PostgreSQL del #61")
@@ -269,3 +304,84 @@ def test_conflicto_de_apertura_revierte_el_lote(escenario, fuente, kit):
     with repo.transaccion() as db:
         assert db.execute("SELECT cantidad FROM ordenes.saldo WHERE codigo = %s", (nueva.codigo,)).fetchone() is None
         assert db.execute("SELECT cantidad FROM ordenes.saldo WHERE codigo = %s", (kit.codigo,)).fetchone() == (1,)
+
+
+def test_fuentes_publicas_acreditan_solo_estado_contemporaneo(entrada, instante):
+    trabajo = TrabajoAcreditacion(
+        identidad=entrada.identidad, propuesta=PropuestaOrden(equipo="B-102", tareas=("I-VIB",)),
+        huella_entrada="a" * 64, revision_intento=1, vence_en=instante + timedelta(seconds=5),
+        corte_evidencia=instante,
+    )
+    planta = {"equipos": [{"tag": "B-102"}]}
+    estado = {"ts": instante.isoformat(), "hay_energia": True, "pausado": False,
+              "bombas": [{"tag": "B-102", "estado": "marcha"}], "trabajos": []}
+    hechos = _hechos_publicos(trabajo, estado, planta, entrada.catalogo, instante)
+    assert hechos.continuidad.valor is not None and hechos.ejecutor.valor is None
+    assert hechos.riesgo.valor is None and not hechos.requisitos_materiales
+    viejo = estado | {"ts": (instante - timedelta(seconds=1)).isoformat()}
+    assert _hechos_publicos(trabajo, viejo, planta, entrada.catalogo, instante).continuidad.valor is None
+    disparo = estado | {"bombas": [{"tag": "B-102", "estado": "disparo"}]}
+    assert _hechos_publicos(trabajo, disparo, planta, entrada.catalogo, instante).continuidad.valor is None
+
+
+def test_aporte_de_planificacion_acredita_alcance_sin_inferir_riesgo(entrada, fuente, instante):
+    trabajo = TrabajoAcreditacion(
+        identidad=entrada.identidad, propuesta=PropuestaOrden(equipo="B-102", tareas=("I-VIB",), materiales=()),
+        huella_entrada="a" * 64, revision_intento=1, vence_en=instante + timedelta(seconds=5),
+    )
+    aporte = AporteInspeccion(
+        id="ACTA-1", revision_esperada=1, referencia="Plan de intervención", confirma_sin_repuestos=True,
+        ejecutor=Ejecutor(tipo="contratista", nombre="Servipat"),
+    )
+    registro = AporteRegistrado(aporte=aporte, instante=instante, autoridad=Autoridad(
+        actor_id="planificador", rol="planificador", acreditacion=fuente("identidad"),
+    ))
+    hechos = _aplicar_aportes(HechosOperativos(), trabajo, (documento(registro),))
+    assert hechos.aplicabilidad.valor.equipo == "B-102" and hechos.ejecutor.valor == aporte.ejecutor
+    assert hechos.requisitos_materiales[0].repuestos.leer(instante, "planificacion") == ()
+    assert hechos.riesgo.valor is None and hechos.continuidad.valor is None
+
+
+@pytest.mark.parametrize("fase,vibracion,incidentes,permite", [
+    ("marcha", 7.5, [], True),
+    ("marcha", 11.2, [], False),
+    ("disparo", 0.1, [], False),
+    ("marcha", 7.5, [{"equipo": "B-102", "tipo": "seguridad"}], False),
+])
+def test_ivib_simulada_revalida_la_planta(instante, fase, vibracion, incidentes, permite):
+    impacto = ContinuidadVerificada(equipo="B-102", tareas=("I-VIB",), detiene_equipo=False,
+                                   reduce_inyeccion=False, estado_bomba="marcha")
+    estado = {"ts": instante.isoformat(), "escenario": "contratista", "hay_energia": True, "pausado": False,
+              "bombas": [{"tag": "B-102", "estado": fase, "vib": vibracion, "ps": 1.5, "t_aceite": 58}],
+              "eventos_planta": incidentes, "trabajos": []}
+    catalogo = {"sensores": [{"tag": "B-102", "variable": variable, **limite} for variable, limite in (
+        ("vibracion", {"disparo": 11.2}), ("temperatura_aceite", {"disparo": 90}),
+        ("presion_succion", {"alarma_baja": 0.9}),
+    )]}
+    assert admite_ivib_simulada(estado, impacto, catalogo) is permite
+
+
+@pytest.mark.parametrize("codigo,ejecutor,material", [
+    ("I-VIB", "Servipat", None), ("I-VAL", "propio", "TX-VAL-KIT"),
+])
+def test_plan_publico_de_inspeccion_no_acredita_riesgo(identidad, instante, fuente, codigo, ejecutor, material):
+    catalogo = cargar_catalogo_ordenes()
+    trabajo = TrabajoAcreditacion(
+        identidad=identidad, propuesta=PropuestaOrden(equipo="B-102", tareas=(codigo,), materiales=()),
+        huella_entrada="a" * 64, revision_intento=1, vence_en=instante + timedelta(minutes=1),
+        corte_evidencia=instante,
+    )
+    plano = {"equipos": [{"tag": tag, "modelo": "TX-350", "caudal_nominal_m3d": 1300}
+                         for tag in ("B-101", "B-102", "B-103")]}
+    estado = {"ts": instante.isoformat(), "hay_energia": True, "pausado": False, "trabajos": [],
+              "bombas": [{"tag": "B-101", "estado": "marcha"}, {"tag": "B-102", "estado": "marcha"},
+                         {"tag": "B-103", "estado": "parada"}], "q_programada": 2400}
+    hechos = _hechos_publicos(trabajo, estado, plano, catalogo, instante)
+    acreditador = AcreditadorOperativo(None, Autoridad(actor_id="sistema", rol="sistema", acreditacion=fuente("identidad")),
+                                      catalogo)
+    preparacion = acreditador.preparar(trabajo, resultado(trabajo, hechos), instante)
+    decision = evaluar_aprobacion(preparacion.evaluacion)
+    assert decision.estado_propuesto == EstadoOrden.pendiente
+    assert decision.plan_publicable.ejecutor.nombre == ejecutor
+    assert [m.codigo for m in decision.plan_publicable.repuestos] == ([material] if material else [])
+    assert hechos.riesgo.valor is None

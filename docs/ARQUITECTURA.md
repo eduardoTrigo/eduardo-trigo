@@ -1,5 +1,15 @@
 # Arquitectura de PIA-3
 
+## Decisión y liberación de órdenes
+
+El workflow conserva diagnóstico, revisión y corte de evidencia. ServicioOrdenes
+registra las cinco reglas y las transiciones. PostgreSQL puede conservar una
+inspección fundada pendiente de aprobación con campos operativos indeterminados.
+La Central recibe aportes autenticados y el workflow reevalúa la misma orden.
+El outbox proyecta las revisiones con plan completo al contrato oficial. La
+aprobación exige evidencia vigente y una liberación capaz de reservar recursos.
+[Workflow de órdenes](SPEC_WORKFLOW_ORDENES.md#composición-operativa)
+
 ## AS-IS · Despliegue y laboratorio
 
 El diagrama corresponde al código del merge del PR #58. El contenedor activo conserva una imagen de cierre de E1 anterior a ese código. Ver el preflight y la matriz de componentes para distinguir la conexión en el entrypoint, las pruebas aisladas y la ejecución observada. [Auditoría](AUDITORIA_ENTREGA2.md)

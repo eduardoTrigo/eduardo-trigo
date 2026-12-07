@@ -19,11 +19,11 @@ from sistema.ordenes.estados import (
     aplicar_transicion,
     crear_borrador,
 )
-from sistema.ordenes.modelos import AplicabilidadTareas, Ejecutor, Hecho, PlanOrden
+from sistema.ordenes.modelos import AplicabilidadTareas, ContinuidadVerificada, Ejecutor, Hecho, PlanOrden
 from sistema.ordenes.outbox import _motivo_aprobacion
 from sistema.ordenes.persistencia import RepositorioOrdenes, documento
 from sistema.ordenes.proyeccion import proyectar_orden
-from sistema.ordenes.reglas_aprobacion import RiesgoEstructural, evaluar_aprobacion
+from sistema.ordenes.reglas_aprobacion import EvaluacionAprobacion, RevisionInspeccion, RiesgoEstructural, evaluar_aprobacion, riesgo_resuelto
 from sistema.ordenes.servicio import ServicioOrdenes, SolicitudComando
 
 
@@ -66,6 +66,65 @@ def habilita(orden, fuente, **cambios):
         "monto_usd": Decimal("320.00"), "fuente": fuente("certificacion"),
     }
     return HabilitaVerificada(**(datos | cambios))
+
+
+def test_inspeccion_incierta_requiere_confirmacion_de_la_revision(entrada, autoridad, fuente, requisito_materiales):
+    equipo, tareas = entrada.plan.equipo, ("I-VIB",)
+    revision = RevisionInspeccion(huella="a" * 64, motivo="Revisión semántica incierta")
+    plan = PlanOrden(equipo=equipo, tareas=tareas, materiales=(), citas=("MBP-4 §13.2",),
+                     aplicabilidad=Hecho[AplicabilidadTareas](
+                         valor=AplicabilidadTareas(equipo=equipo, tareas=tareas), fuente=fuente("planificacion")),
+                     requisitos_materiales=(requisito_materiales("I-VIB", ()),))
+    evaluacion = EvaluacionAprobacion(
+        identidad=entrada.identidad, catalogo=entrada.catalogo, plan=plan, instante=entrada.instante,
+        revision_inspeccion=revision, riesgo=entrada.riesgo,
+        continuidad=Hecho[ContinuidadVerificada](valor=ContinuidadVerificada(
+            equipo=equipo, tareas=tareas, detiene_equipo=False, reduce_inyeccion=False,
+        ), fuente=fuente("planta")),
+        ejecutor=Hecho[Ejecutor](valor=Ejecutor(tipo="contratista", nombre="Servipat"), fuente=fuente("planificacion")),
+    )
+    borrador = crear_borrador(evaluacion)
+    assert borrador.evaluacion.publicable and borrador.revision_inspeccion == revision
+    with pytest.raises(TransicionInvalida, match="requiere revisión humana"):
+        aplicar_transicion(borrador, comando(borrador, "aprobar_automaticamente"), autoridad("sistema"),
+                           evaluacion=evaluacion)
+    pendiente = aplicar_transicion(borrador, comando(borrador, "enviar_revision"), autoridad("sistema"),
+                                  evaluacion=evaluacion)
+    assert pendiente.estado == EstadoOrden.pendiente
+    actual = evaluacion.model_copy(update={"identidad": pendiente.identidad})
+    for huella in (None, "b" * 64):
+        with pytest.raises(TransicionInvalida, match="Confirma la revisión"):
+            aplicar_transicion(pendiente, comando(pendiente, "aprobar", motivo="Verifiqué el corte",
+                                                 confirmacion_revision_inspeccion=huella), autoridad("planificador"),
+                               evaluacion=actual)
+    cmd = comando(pendiente, "aprobar", motivo="Verifiqué el corte", confirmacion_revision_inspeccion=revision.huella)
+    fuente_liberacion = fuente("liberacion", referencia=cmd.id, revision=str(cmd.revision_esperada),
+                               observada_en=cmd.ts)
+    aprobada = aplicar_transicion(pendiente, cmd, autoridad("planificador"), evaluacion=actual,
+                                  liberacion=liberacion(pendiente, fuente, fuente=fuente_liberacion))
+    assert aprobada.estado == EstadoOrden.aprobada and aprobada.revision_inspeccion.veredicto == "incierto"
+    assert OrdenTrabajo.model_validate_json(aprobada.model_dump_json()) == aprobada
+
+
+def test_inspeccion_fundada_puede_esperar_sin_plan_mqtt(entrada, autoridad):
+    plan = PlanOrden(equipo=entrada.plan.equipo, tareas=("I-VIB",), materiales=(), citas=("MBP-4 §13.2",))
+    revision = RevisionInspeccion(huella="a" * 64, motivo="Causa indeterminada")
+    evaluacion = EvaluacionAprobacion(identidad=entrada.identidad, catalogo=entrada.catalogo, plan=plan,
+                                     instante=entrada.instante, revision_inspeccion=revision)
+    borrador = crear_borrador(evaluacion)
+    assert borrador.plan is None
+    pendiente = aplicar_transicion(borrador, comando(borrador, "enviar_revision"), autoridad("sistema"),
+                                  evaluacion=evaluacion)
+    assert pendiente.estado == EstadoOrden.pendiente and pendiente.plan is None
+    assert pendiente.motivo and pendiente.revision_inspeccion == revision
+    assert OrdenTrabajo.model_validate_json(pendiente.model_dump_json()) == pendiente
+    with pytest.raises(ValueError, match="plan publicable"):
+        proyectar_orden(pendiente)
+    with pytest.raises(TransicionInvalida, match="plan publicable"):
+        aplicar_transicion(pendiente, comando(pendiente, "aprobar"), autoridad("planificador"))
+    rechazada = aplicar_transicion(pendiente, comando(pendiente, "rechazar", motivo="Evidencia insuficiente"),
+                                  autoridad("planificador"))
+    assert rechazada.estado == EstadoOrden.rechazada
 
 
 @pytest.mark.parametrize("accion", ["aprobar", "aprobar_automaticamente"])
@@ -388,3 +447,90 @@ def test_adaptador_de_comandos_no_acepta_autoridad_o_liberacion_de_un_json(borra
         aplicar_transicion(borrador, cmd, actor.model_dump(), evaluacion=entrada, liberacion=recurso)
     with pytest.raises(TransicionInvalida):
         aplicar_transicion(borrador, cmd, actor, evaluacion=entrada, liberacion=recurso.model_dump())
+
+
+@pytest.mark.parametrize("estado_visual,fase,acepta,automatico,permite", [
+    ("sin_fotos", "marcha", True, False, True),
+    ("sin_fotos", "marcha", False, False, False),
+    ("sin_fotos", "marcha", True, True, False),
+    ("sin_fotos", "disparo", True, False, False),
+    ("fotos_pendientes", "marcha", True, False, False),
+    ("evidencia_insuficiente", "marcha", True, False, False),
+    ("evidencia_contradictoria", "marcha", True, False, False),
+    ("indicios_danio", "marcha", True, False, False),
+    ("grave_confirmado", "marcha", True, False, False),
+    (None, "marcha", True, False, False),
+])
+def test_riesgo_ivib_sin_fotos_requiere_revision_expresa(
+    entrada, fuente, requisito_materiales, estado_visual, fase, acepta, automatico, permite, monkeypatch,
+):
+    equipo, tareas = entrada.plan.equipo, ("I-VIB",)
+    plan = PlanOrden(
+        equipo=equipo, tareas=tareas, materiales=(), citas=("MBP-4 §13.2",),
+        aplicabilidad=Hecho[AplicabilidadTareas](
+            valor=AplicabilidadTareas(equipo=equipo, tareas=tareas), fuente=fuente("planificacion")),
+        requisitos_materiales=(requisito_materiales("I-VIB", ()),),
+    )
+    captura = EvaluacionAprobacion(
+        identidad=entrada.identidad, catalogo=entrada.catalogo, plan=plan, instante=entrada.instante,
+        revision_inspeccion=RevisionInspeccion(huella="a" * 64, motivo="Causa indeterminada"),
+        estado_riesgo_visual=estado_visual,
+        continuidad=Hecho[ContinuidadVerificada](valor=ContinuidadVerificada(
+            equipo=equipo, tareas=tareas, detiene_equipo=False, reduce_inyeccion=False, estado_bomba=fase,
+        ), fuente=fuente("planta")),
+        ejecutor=Hecho[Ejecutor](valor=Ejecutor(tipo="contratista", nombre="Servipat"), fuente=fuente("planificacion")),
+    )
+    decision = evaluar_aprobacion(captura)
+    assert decision.estado_propuesto == EstadoOrden.pendiente
+    assert riesgo_resuelto((), captura, decision, automatico=automatico, acepta_incertidumbre=acepta) is permite
+    assert not riesgo_resuelto((entrada,), captura, decision, acepta_incertidumbre=True)
+    if permite:
+        actor = Autoridad(actor_id="planificador", rol="planificador", acreditacion=fuente("identidad"))
+        sistema = Autoridad(actor_id="sistema", rol="sistema", acreditacion=fuente("identidad"))
+        borrador = crear_borrador(captura)
+        orden = aplicar_transicion(borrador, comando(borrador, "enviar_revision"), sistema, evaluacion=captura)
+        cmd = comando(orden, "aprobar", motivo="Revisión de marcha e incertidumbre",
+                      confirmacion_revision_inspeccion=captura.revision_inspeccion.huella)
+        actual = captura.model_copy(update={"identidad": orden.identidad})
+        respaldo = liberacion(orden, fuente, fuente=fuente("liberacion", referencia=cmd.id,
+                                                        revision=str(cmd.revision_esperada), observada_en=cmd.ts))
+        with pytest.raises(TransicionInvalida, match="riesgo estructural"):
+            aplicar_transicion(orden, cmd, actor, evaluacion=actual, liberacion=respaldo)
+        confirmado = cmd.model_copy(update={"confirmacion_ivib_sin_fotos": "incertidumbre_y_condiciones_revisadas"})
+        aprobada = aplicar_transicion(orden, confirmado, actor, evaluacion=actual, liberacion=respaldo)
+        assert aprobada.estado == EstadoOrden.aprobada
+        assert aprobada.evaluacion_aprobacion.estado_riesgo_visual == "sin_fotos"
+        assert "riesgo_estructural_no_verificado" in {m.codigo for m in aprobada.evaluacion_aprobacion.motivos}
+        assert OrdenTrabajo.model_validate_json(aprobada.model_dump_json()) == aprobada
+
+        monkeypatch.setattr(RepositorioOrdenes, "_snapshot", lambda *_: actual)
+        monkeypatch.setattr(RepositorioOrdenes, "_antecedentes_graves", lambda *_: ())
+        monkeypatch.setattr("sistema.ordenes.outbox.InboxOrdenes.fijar_revision", lambda *_: 2)
+        corte = SimpleNamespace(nodo="aprobada", comandos_confirmados=(cmd.id,), estado={"caso": {"recibidas": 1}})
+        monkeypatch.setattr("sistema.ordenes.outbox.RepositorioCheckpoints._obtener", lambda *_: corte)
+        reclamo = SimpleNamespace(orden_id=orden.identidad.id, revision=aprobada.identidad.revision)
+        motivo = _motivo_aprobacion(
+            Mock(), reclamo, documento(proyectar_orden(aprobada)), respaldo.fuente.observada_en,
+            respaldo.fuente.vence_en, documento(aprobada), documento(actual),
+            aprobada.costo_repuestos_usd, cmd.ts,
+        )
+        assert motivo == "evidencia_despacho_no_acreditada"
+
+
+def test_servicio_mantiene_aprobada_tras_cierre_propio_no_conciliado(aprobada, autoridad, fuente, monkeypatch):
+    repositorio = RepositorioOrdenes(None)
+    avanzar = Mock()
+    monkeypatch.setattr(repositorio, "_avanzar", avanzar)
+    monkeypatch.setattr(repositorio, "_encolar", Mock())
+    db = Mock()
+    db.execute.return_value.fetchone.return_value = ("enviado",)
+    servicio = ServicioOrdenes(repositorio)
+    primera = SolicitudComando(comando=comando(aprobada, "registrar_ejecucion"),
+                               autoridad=autoridad("sistema"), cierre=cierre(aprobada, fuente,
+                                   nota_id="CIERRE-INCOMPLETO", diferencias_pendientes=True))
+    bloqueada = servicio._ejecutar(db, aprobada, primera)
+    assert bloqueada.orden == aprobada and bloqueada.bloqueo == "cierre_propio_no_conciliado"
+    avanzar.assert_not_called()
+    posterior = primera.model_copy(update={"cierre": cierre(aprobada, fuente, nota_id="CIERRE-VALIDO")})
+    resultado = servicio._ejecutar(db, aprobada, posterior)
+    assert resultado.orden.estado == EstadoOrden.ejecutada and resultado.orden.cierre.nota_id == "CIERRE-VALIDO"

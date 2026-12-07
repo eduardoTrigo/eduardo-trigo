@@ -83,6 +83,23 @@ def _tendencia(hasta=CORTE, *, variable="vibracion", unidad="mm/s", minutos=10):
     }
 
 
+def test_perfil_compacto_preserva_episodio_en_presupuesto_del_context_builder():
+    muestras = [{"ts": (CORTE - timedelta(seconds=s)).isoformat(), "valor_canonico": 7.4,
+                 "calidad": "buena", "nivel": "alta", "unidad_canonica": "mm/s", "alarma_alta": 7.1,
+                 "metadato_de_captura": "x" * 2200} for s in (120, 60, 0)]
+    evento = captura("sensor", variable="vibracion", episodio={"direccion": "alta", "evidencia": muestras},
+                      tendencias=[_tendencia()])
+    lector = LecturasDiagnostico(CONFIG_SIN_POSTGRES, transporte_fixture(FIXTURE), inspeccion_compacta=True)
+    resultado = lector.contextualizar(caso(evento), (evento,), monotonic() + 6)
+    e, = resultado.diagnostico.contexto.entrada_actual.caso.evidencias
+    original, = seleccionar_evidencia(caso(evento), (evento,)).evidencias
+    assert e.huella == original.huella and not e.omisiones
+    guardadas = e.detalle["episodio"]["evidencia"]
+    assert [m["ts"] for m in guardadas] == [m["ts"] for m in muestras]
+    assert all(m["calidad"] == "buena" and "metadato_de_captura" not in m for m in guardadas)
+    assert len(e.detalle["tendencias"][0]["muestras"]) == 2
+
+
 def test_un_plazo_documental_para_observado_y_raiz(monkeypatch):
     plazos = []
     ahora = 10.0

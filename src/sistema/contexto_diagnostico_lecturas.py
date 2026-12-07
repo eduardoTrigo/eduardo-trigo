@@ -11,7 +11,8 @@ from sistema.context_builder_models import (
     RelacionDiagnostico, SolicitudContextoDiagnostico,
 )
 from sistema.contexto_diagnostico import (
-    CANTIDAD_CHUNKS, CORPUS_DIAGNOSTICO, _fecha, consultas_documentales, seleccionar_evidencia, terminos_tecnicos,
+    CANTIDAD_CHUNKS, CORPUS_DIAGNOSTICO, _IDENTIDADES_FABRICANTE, _fecha, consultas_documentales,
+    seleccionar_evidencia, terminos_tecnicos,
 )
 from sistema.ordenes.workflow_modelos import ContextoCaso, ReferenciaEvidencia
 from sistema.plant_tool_http import DESTINOS
@@ -19,7 +20,7 @@ from sistema.plant_tool_models import (
     Equipo, ErrorTool, HistorialSensores, ListaMateriales, Orden, Pagina, PaginaReferencia, Stock, Tarea,
 )
 from sistema.plant_tools import CatalogoToolsPlanta, cargar_referencia
-from sistema.rag_corpus import SHA_SIMULADOR
+from sistema.rag_corpus import INSPECCION_POR_VARIABLE, SHA_SIMULADOR, AlcanceInspeccion
 from sistema.rag_retrieval import RecuperadorPostgres, ResultadoManuales
 
 
@@ -39,6 +40,26 @@ def _indicios(entrada):
             yield evidencia.equipo, fila.get("variable"), fila.get("observacion")
         for regla in evidencia.detalle.get("reglas", ()):
             yield evidencia.equipo, regla.get("variable_canonica"), regla.get("observacion")
+
+
+def _acotar_episodio(entrada):
+    if len(entrada.evidencias) != 1:
+        return entrada
+    e, = entrada.evidencias
+    episodio = e.detalle.get("episodio")
+    if e.origen != "sensor" or e.omisiones or e.fotos or not isinstance(episodio, dict):
+        return entrada
+    campos = {"ts", "nivel", "calidad", "valor_canonico", "unidad_canonica", "alarma_alta", "alarma_baja"}
+    detalle = e.detalle | {"episodio": episodio | {
+        "evidencia": [{k: v for k, v in m.items() if k in campos} for m in episodio["evidencia"]],
+    }}
+    if "tendencias" in detalle:
+        detalle["tendencias"] = [{
+            "variable": t["variable"], "unidad": t["unidad"], "estado": t.get("estado"),
+            "cobertura_verificada": t["cobertura_verificada"],
+            "muestras": [{k: v for k, v in m.items() if k in {"ts", "valor"}} for m in t["muestras"]],
+        } for t in detalle["tendencias"] if t["variable"] == e.variable]
+    return entrada.model_copy(update={"evidencias": (e.model_copy(update={"detalle": detalle}),)})
 
 
 def _raiz_candidata(entrada, pares, terminos, fecha_planta):
@@ -65,7 +86,8 @@ class _BusquedaExperimental:
 
 class LecturasDiagnostico:
     def __init__(self, config, transport, *, presupuesto=Presupuesto(), evidencia_visual=(),
-                 modo_documental="textual", proveedor_embedding=None, destino_planta="http://sim:8100"):
+                 modo_documental="textual", proveedor_embedding=None, destino_planta="http://sim:8100",
+                 inspeccion_compacta=False):
         if destino_planta not in DESTINOS:
             raise ValueError("Destino de tools no autorizado")
         if (modo_documental not in _MODOS_DOCUMENTALES or
@@ -77,10 +99,13 @@ class LecturasDiagnostico:
         self.destino_planta = destino_planta
         self.evidencia_visual = tuple(evidencia_visual)
         self.modo_documental, self.proveedor_embedding = modo_documental, proveedor_embedding
+        self.inspeccion_compacta = inspeccion_compacta
 
     def contextualizar(self, caso, evidencia, plazo) -> ContextoCaso:
         entrada = seleccionar_evidencia(caso, evidencia)
         solicitud = self.obtener(entrada, plazo - 0.08)
+        if self.inspeccion_compacta:
+            solicitud = solicitud.model_copy(update={"caso": _acotar_episodio(solicitud.caso)})
         ensamblado = construir_contexto(solicitud)
         referencias = tuple(ReferenciaEvidencia(evento_id=e.evento_id, revision=r)
                             for e in entrada.evidencias for r in e.revisiones)
@@ -218,10 +243,22 @@ class LecturasDiagnostico:
                     fecha_corte=fecha_planta, proveedor=self.proveedor_embedding,
                 )
                 with recuperador.lote_lectura() as lector:
-                    lote = self._buscar_lote(lector, consultas)
-                    verificadas = lector.resolver_citas(lote, equipo)
+                    variable = variables[0] if len(variables) == 1 else None
+                    tarea = INSPECCION_POR_VARIABLE.get(variable)
+                    inspeccion = ()
+                    if (self.inspeccion_compacta and self.modo_documental == "textual" and tarea and definicion
+                            and definicion.tag == equipo
+                            and (definicion.fabricante, definicion.modelo) == _IDENTIDADES_FABRICANTE.get(equipo)):
+                        inspeccion = lector.buscar_inspeccion(
+                            equipo, AlcanceInspeccion(variable=variable, tarea=tarea, modelo=definicion.modelo),
+                        )
+                    if inspeccion:
+                        items, verificadas = zip(*inspeccion, strict=True)
+                    else:
+                        lote = self._buscar_lote(lector, consultas)
+                        items, verificadas = lote.resultados, lector.resolver_citas(lote, equipo)
                 obtenida_en = datetime.now(timezone.utc)
-                documentos.extend(lote.resultados)
+                documentos.extend(items)
                 resoluciones.extend(verificadas)
             except ErrorTool as error:
                 fallos.append(FalloFuente(fuente="buscar_manuales", estado=_estado(error)))

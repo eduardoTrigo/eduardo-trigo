@@ -4,6 +4,12 @@ Diseño propuesto para A1–A4b del [Issue #11](https://github.com/eduardoTrigo/
 
 El Issue #29 integra el runtime determinista de LangChain al worker del parte y mantiene la confirmación bajo control de SQLite. El presupuesto de 10 s activos comienza al seleccionar trabajo transcrito y se acumula entre turnos. Audio, STT y la espera del operador tienen sus propios ciclos. Las secciones históricas conservan el diseño del Issue #11. [Runtime, estados y verificación](SPEC_AGENT_RUNTIME.md)
 
+El modo `PIA3_LLM_PARTES_RESIDUAL=1` invoca el modelo local únicamente
+si quedan segmentos sin interpretar. Las filas incorporadas requieren
+respaldo en fragmentos de la nota y validación de contrato. Cuando hay
+filas verificadas y siguen faltando segmentos, el borrador identifica
+el parte como parcial. Las dudas concretas conservan su aclaración.
+
 ## Requisitos y fuentes oficiales
 
 El Enunciado TP, sección de parte por voz, y el Anexo Entrega 1, págs. 2–4, exigen STT local autorizado, una fila por equipo y variable, hora de la nota, asociación de fotos, extracción estructurada, aclaraciones justificadas y confirmación del operador. El parte debe funcionar durante el corte del enlace externo. El Anexo también pide un presupuesto de pasos y tokens, un timeout global por nota y persistencia de la conversación en PostgreSQL. SQLite guarda el estado operativo y PostgreSQL 16 proyecta la memoria por nota. La medición integral desde la emisión de la nota y la autorización oficial del modelo STT siguen pendientes. [Plan](PLAN.md) · [Arquitectura](ARQUITECTURA.md) · [Decisiones](DECISIONES_TECNICAS.md)

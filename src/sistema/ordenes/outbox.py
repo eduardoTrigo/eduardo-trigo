@@ -9,7 +9,9 @@ from planta_contrato import OrdenSistema, Topicos
 from psycopg.types.json import Jsonb
 from pydantic import AwareDatetime, ValidationError
 
+from sistema.ordenes.checkpoint import RepositorioCheckpoints
 from sistema.ordenes.estados import Autoridad, OrdenTrabajo
+from sistema.ordenes.inbox import InboxOrdenes
 from sistema.ordenes.modelos import ContratoOrden, Fuente, Identificador, Revision
 from sistema.ordenes.persistencia import ConflictoOrden, RepositorioOrdenes, bloquear, desde_jsonb, documento
 from sistema.ordenes.proyeccion import proyectar_orden
@@ -46,9 +48,21 @@ def _motivo_aprobacion(db, reclamo, payload, desde, hasta, documento_orden, snap
     if not entrada.catalogo.compatible_con(anterior.catalogo):
         return "catalogo_incompatible"
     antecedentes = RepositorioOrdenes._antecedentes_graves(db, reclamo.orden_id, decision.identidad.revision)
-    automatico = orden.ultima_transicion.comando.accion == "aprobar_automaticamente"
-    if not riesgo_resuelto(antecedentes, entrada, decision, automatico=automatico):
+    comando = orden.ultima_transicion.comando
+    if not riesgo_resuelto(
+        antecedentes, entrada, decision, automatico=comando.accion == "aprobar_automaticamente",
+        acepta_incertidumbre=comando.confirmacion_ivib_sin_fotos is not None,
+    ):
         return "riesgo_estructural_no_resuelto"
+    if comando.confirmacion_ivib_sin_fotos:
+        hilo = orden.identidad.correlation_id
+        recibidas = InboxOrdenes.fijar_revision(db, hilo)
+        corte = RepositorioCheckpoints._obtener(db, hilo)
+        if (
+            corte is None or corte.nodo != "aprobada" or comando.id not in corte.comandos_confirmados
+            or corte.estado.get("caso", {}).get("recibidas") != recibidas
+        ):
+            return "evidencia_despacho_no_acreditada"
     reservados = db.execute("""
         SELECT codigo, cantidad FROM ordenes.reserva_material
         WHERE (orden_id, revision) = (%s, %s) AND liberada_en IS NULL FOR SHARE
@@ -82,8 +96,9 @@ class ConciliacionEnvio(ContratoOrden):
 
 
 class OutboxOrdenes:
-    def __init__(self, repositorio: RepositorioOrdenes):
+    def __init__(self, repositorio: RepositorioOrdenes, *, solo_cierre: bool = False):
         self.repositorio = repositorio
+        self.solo_cierre = solo_cierre
 
     def reclamar(self, *, lease_s: int = 15) -> Reclamo | None:
         if type(lease_s) is not int or not 1 <= lease_s <= 60:
@@ -94,6 +109,7 @@ class OutboxOrdenes:
                 WITH siguiente AS (
                     SELECT p.orden_id, p.revision FROM ordenes.outbox p
                     WHERE p.estado = 'pendiente' AND p.proximo_intento <= clock_timestamp()
+                      AND (NOT %s OR p.payload ->> 'estado' IN ('Ejecutada', 'Observada', 'Cerrada', 'Certificada'))
                       AND NOT EXISTS (
                           SELECT 1 FROM ordenes.outbox anterior
                           WHERE anterior.orden_id = p.orden_id AND anterior.revision < p.revision
@@ -106,7 +122,7 @@ class OutboxOrdenes:
                     lease_hasta = clock_timestamp() + make_interval(secs => %s)
                 FROM siguiente s WHERE (p.orden_id, p.revision) = (s.orden_id, s.revision)
                 RETURNING p.orden_id, p.revision
-            """, (token, lease_s)).fetchone()
+            """, (self.solo_cierre, token, lease_s)).fetchone()
         return Reclamo(orden_id=fila[0], revision=fila[1], token=token) if fila else None
 
     def empezar(self, reclamo: Reclamo, instante_planta: datetime) -> PublicacionOrden | None:
@@ -175,7 +191,8 @@ class OutboxOrdenes:
                     motivo = CASE WHEN estado = 'reclamado' THEN 'reclamo_vencido' ELSE 'envio_interrumpido' END,
                     reclamo = NULL, lease_hasta = NULL
                 WHERE lease_hasta <= clock_timestamp()
-            """)
+                  AND (NOT %s OR payload ->> 'estado' IN ('Ejecutada', 'Observada', 'Cerrada', 'Certificada'))
+            """, (self.solo_cierre,))
             return cambio.rowcount
 
     def conciliar(self, decision: ConciliacionEnvio) -> None:

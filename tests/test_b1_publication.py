@@ -141,7 +141,7 @@ def test_worker_encolado_reintenta_decision_duradera_tras_bloqueo_sqlite(tmp_pat
     clasificar(notas, partes, worker, [descarga(110)])
     bloqueado, encolado = Event(), Event()
     conectar = sqlite3.connect
-    leer, encolar = eventos._parte, eventos.encolar_siguiente
+    encolar = eventos.encolar_siguiente
     enriquecedor = MagicMock()
     enriquecedor.procesar_siguiente.return_value = False
     worker_eventos = WorkerEventosB1(eventos, enriquecedor)
@@ -149,22 +149,18 @@ def test_worker_encolado_reintenta_decision_duradera_tras_bloqueo_sqlite(tmp_pat
     def conectar_sin_espera(*args, **kwargs):
         return conectar(*args, **({"timeout": 0} | kwargs))
 
-    def observar_lectura(db):
+    def observar_encolado():
         try:
-            return leer(db)
+            resultado = encolar()
         except sqlite3.OperationalError as error:
             assert error.sqlite_errorcode == sqlite3.SQLITE_BUSY
             bloqueado.set()
             raise
-
-    def observar_encolado():
-        resultado = encolar()
         if resultado:
             encolado.set()
         return resultado
 
     monkeypatch.setattr(sqlite3, "connect", conectar_sin_espera)
-    monkeypatch.setattr(eventos, "_parte", observar_lectura)
     monkeypatch.setattr(eventos, "encolar_siguiente", observar_encolado)
     try:
         with closing(conectar(salida.ruta)) as lock, lock:

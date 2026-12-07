@@ -12,7 +12,7 @@ from threading import Event
 from uuid import uuid4
 
 import pytest
-from planta_contrato import EventoSistema, OrdenSistema, TipoEvento, Topicos
+from planta_contrato import EventoSistema, NotaCierre, OrdenSistema, TipoEvento, Topicos
 from starlette.testclient import TestClient
 
 from sistema.context_builder_models import Lectura
@@ -23,8 +23,11 @@ from sistema.ordenes.configuracion_modelo import CONTROL_HISTORICO
 from sistema.ordenes.diagnostico import AdaptadorDiagnostico, _cita_elegible
 from sistema.ordenes.diagnostico_modelos import AnalisisMantenimiento, CausaProbable, JuicioSemantico, TrazaInferencia
 from sistema.ordenes.central import crear_app
+from sistema.ordenes.certificacion import RegistroComercial
 from sistema.ordenes.checkpoint import RepositorioCheckpoints
-from sistema.ordenes.estados import Autoridad, CierreVerificado
+from sistema.ordenes.cierre_ingreso import InboxCierres
+from sistema.ordenes.cierre_modelos import DeclaracionCierre, DetalleCierre, PruebaFinal
+from sistema.ordenes.estados import Autoridad
 from sistema.ordenes.inbox import CapturaEscalado
 from sistema.ordenes.laboratorio import transporte_fixture
 from sistema.ordenes.modelos import (
@@ -33,8 +36,8 @@ from sistema.ordenes.modelos import (
 from sistema.ordenes.outbox import OutboxOrdenes, RelayOrdenes
 from sistema.ordenes.persistencia import RepositorioOrdenes, desde_jsonb
 from sistema.ordenes.recursos import InventarioOrdenes, SaldoApertura
-from sistema.ordenes.reglas_aprobacion import RiesgoEstructural
-from sistema.ordenes.servicio import ServicioOrdenes
+from sistema.ordenes.reglas_aprobacion import EvaluacionAprobacion, RevisionInspeccion, RiesgoEstructural
+from sistema.ordenes.servicio import DecisionHumana, ServicioOrdenes
 from sistema.ordenes.workflow import VERSION_WORKFLOW, WorkflowOrdenes, id_orden
 from sistema.ordenes.workflow_modelos import (
     ContextoCaso, Diagnostico, EstadoWorkflow, Hallazgo, LimitesWorkflow, Preparacion, RevisionCandidato,
@@ -360,6 +363,62 @@ def test_central_aprobacion_bloqueada_preserva_espera(entorno_workflow, fuente, 
     assert flujo.checkpoints.obtener(cid) == espera and repo.obtener(id_orden(cid)).identidad.revision == 1
 
 
+def test_central_confirma_inspeccion_incierta_autenticada_y_durable(
+    entorno_workflow, entrada, fuente, instante, requisito_materiales, monkeypatch,
+):
+    repo, doble, flujo, cid, _ = entorno_workflow("normal", utc=lambda: instante)
+    revision = RevisionInspeccion(huella="a" * 64, motivo="Revisión semántica incierta")
+    equipo, tareas = entrada.plan.equipo, ("I-VIB",)
+    propuesta = PropuestaOrden(equipo=equipo, tareas=tareas, materiales=(), citas=("MBP-4 §13.2",))
+    diagnosticar = doble.diagnosticar
+
+    def diagnostico(*args):
+        return diagnosticar(*args).model_copy(update={"propuesta": propuesta})
+
+    def preparar(_caso, _diagnostico, identidad, _plazo):
+        evaluacion = EvaluacionAprobacion.model_validate(entrada.model_dump() | {
+            "identidad": identidad, "revision_inspeccion": revision, "plan": {
+                **propuesta.model_dump(exclude={"justificacion"}),
+                "aplicabilidad": Hecho[AplicabilidadTareas](
+                    valor=AplicabilidadTareas(equipo=equipo, tareas=tareas), fuente=fuente("planificacion")),
+                "requisitos_materiales": (requisito_materiales("I-VIB", ()),),
+            },
+            "continuidad": Hecho[ContinuidadVerificada](valor=ContinuidadVerificada(
+                equipo=equipo, tareas=tareas, detiene_equipo=False, reduce_inyeccion=False,
+            ), fuente=fuente("planta")),
+            "ejecutor": Hecho[Ejecutor](valor=Ejecutor(tipo="contratista", nombre="Servipat"),
+                                      fuente=fuente("planificacion")),
+        })
+        return Preparacion(evaluacion=evaluacion, autoridad=Autoridad(
+            actor_id="lab", rol="sistema", acreditacion=fuente("identidad")))
+
+    monkeypatch.setattr(doble, "diagnosticar", diagnostico)
+    monkeypatch.setattr(doble, "preparar", preparar)
+    espera = alcanzar(flujo, cid, "pendiente")
+    oid = id_orden(cid)
+    assert len(espera.comandos_confirmados) == 1
+    assert repo.obtener(oid).ultima_transicion.comando.accion == "enviar_revision"
+    ruta = f"/api/ordenes/{oid}"
+    operador, headers = credencial("planificador", 1, fuente)
+    inspector, otros = credencial("inspector", 2, fuente)
+    body = {"comando_id": f"H-{uuid4().hex}", "correlation_id": cid, "revision_esperada": 1,
+            "accion": "aprobar", "motivo": "Revisé el fundamento de esta inspección de ensayo"}
+    with TestClient(crear_app(ServicioOrdenes(repo), (operador, inspector), utc=lambda: instante)) as cliente:
+        assert cliente.get(ruta, headers=headers).json()["revision_inspeccion"]["huella"] == revision.huella
+        assert cliente.post(ruta + "/decisiones", json=body).status_code == 401
+        assert cliente.post(ruta + "/decisiones", headers=otros, json=body).status_code == 403
+        assert cliente.post(ruta + "/decisiones", headers=headers, json=body).status_code == 409
+        assert flujo.checkpoints.obtener(cid) == espera
+        body["confirmacion_revision_inspeccion"] = revision.huella
+        confirmada = cliente.post(ruta + "/decisiones", headers=headers, json=body)
+        assert confirmada.status_code == 200, confirmada.text
+        assert cliente.post(ruta + "/decisiones", headers=headers, json=body).json() == confirmada.json()
+    assert RepositorioOrdenes(repo.config).obtener(oid).revision_inspeccion == revision
+    with repo.transaccion() as db:
+        assert db.execute("SELECT count(*) FROM ordenes.outbox WHERE orden_id = %s AND revision = 2",
+                          (oid,)).fetchone() == (1,)
+
+
 def test_central_reevalua_pendiente_y_recupera_confirmacion(entorno_workflow, fuente, instante, monkeypatch):
     repo, doble, flujo, cid, captura = entorno_workflow("grave", utc=lambda: instante)
     alcanzar(flujo, cid, "pendiente")
@@ -440,15 +499,10 @@ def test_central_sin_corte_acreditado_bloquea_aprobacion_pero_admite_rechazo(
     assert (final.nodo if final else None) == ("rechazada" if con_cursor else None)
 
 
-@pytest.mark.parametrize(("rol", "accion", "destino"), [
-    ("supervisor", "cerrar", "Cerrada"), ("inspector", "observar", "Observada"),
-])
-def test_central_actua_sobre_cierre_acreditado(entorno_workflow, entrada, requisito_materiales, fuente,
-                                              instante, rol, accion, destino):
-    repo, _, _, _, _ = entorno_workflow("normal")
+def registrar_cierre_de_ensayo(repo, entrada, requisito_materiales, fuente, instante, *, contratista, desvio=False,
+                              inbox=None):
     base = nueva_orden(repo, entrada, inicio=instante + timedelta(hours=110000))
     servicio = ServicioOrdenes(repo)
-    contratista = rol == "inspector"
     if contratista:
         tareas = ("I-VIB",)
         base = ajustar_continuidad(base, tareas=tareas, detiene_equipo=False).model_copy(update={
@@ -464,14 +518,48 @@ def test_central_actua_sobre_cierre_acreditado(entorno_workflow, entrada, requis
         base = base.model_copy(update={"identidad": pendiente.identidad})
     aprobada = servicio.ejecutar(solicitud(base, fuente, "aprobar", rol="planificador") if contratista
                                  else solicitud(base, fuente)).orden
-    # El ensayo parte de una publicación conciliada y de un cierre acreditado de fixture.
+    # Se prepara la publicación de aprobación confirmada, fuera del alcance de este ensayo.
     with repo.transaccion() as db:
         db.execute("UPDATE ordenes.outbox SET estado = 'enviado', enviado_en = clock_timestamp() WHERE orden_id = %s",
                    (aprobada.identidad.id,))
-    ejecutar_cierre = solicitud(base.model_copy(update={"identidad": aprobada.identidad}), fuente, "registrar_ejecucion")
-    ejecutada = servicio.ejecutar(ejecutar_cierre.model_copy(update={"cierre": CierreVerificado(
-        identidad=aprobada.identidad, nota_id="NOTA-E2-09", diferencias_pendientes=contratista, fuente=fuente("ejecucion"),
-    )})).orden
+    nota = NotaCierre(id=f"CIERRE-{uuid4().hex}", orden_id=aprobada.identidad.id, ts=instante, tecnico="Técnico",
+                      empresa=aprobada.plan.ejecutor.nombre, audio_url="/media/audios/cierre.wav")
+    declaracion = DeclaracionCierre(orden_mencionada=nota.orden_id, tareas=aprobada.plan.tareas,
+                                    repuestos=aprobada.plan.repuestos, horas=Decimal(1),
+                                    prueba=PruebaFinal(resultado="Sin pérdidas", veredicto="conforme"))
+    detalle = DetalleCierre(tecnico=nota.tecnico, empresa=nota.empresa, ts_nota=nota.ts, audio_url=nota.audio_url,
+                           audio_sha256="e" * 64, fotos=(), transcripcion="Cierre de ensayo", modelo="doble",
+                           declaracion=declaracion.model_copy(update={"tareas": ("T-B-ALI",)}) if desvio
+                           else declaracion)
+    if inbox is not None:
+        inbox.guardar(nota)
+        inbox.actualizar(nota.id, "espera_confirmacion", detalle=detalle)
+        return aprobada, nota, detalle
+    ejecutada = servicio.registrar_cierre(nota, detalle, reloj=lambda: instante).orden
+    servicio = ServicioOrdenes(repo)
+    assert servicio.registrar_cierre(nota, detalle).orden == ejecutada
+    return aprobada, ejecutada, declaracion
+
+
+def registro_de_ensayo(aprobada, instante):
+    return RegistroComercial(
+        orden_id=aprobada.identidad.id, revision_aprobada=aprobada.identidad.revision,
+        referencia_ingreso_egreso="registro", inicio_trabajo=instante - timedelta(hours=1),
+        referencia_inicio="inicio", permanencia=Intervalo(desde=instante - timedelta(hours=1), hasta=instante),
+    )
+
+
+@pytest.mark.parametrize(("rol", "accion", "destino"), [
+    ("supervisor", "cerrar", "Cerrada"), ("inspector", "observar", "Observada"),
+])
+def test_central_actua_sobre_cierre_acreditado(entorno_workflow, entrada, requisito_materiales, fuente,
+                                              instante, rol, accion, destino):
+    repo, _, _, _, _ = entorno_workflow("normal")
+    contratista = rol == "inspector"
+    aprobada, ejecutada, declaracion = registrar_cierre_de_ensayo(
+        repo, entrada, requisito_materiales, fuente, instante, contratista=contratista, desvio=contratista,
+    )
+    servicio = ServicioOrdenes(repo)
     operador, headers = credencial(rol, 1, fuente)
     with TestClient(crear_app(servicio, (operador,), utc=lambda: instante)) as cliente:
         ruta = f"/api/ordenes/{ejecutada.identidad.id}/decisiones"
@@ -482,6 +570,85 @@ def test_central_actua_sobre_cierre_acreditado(entorno_workflow, entrada, requis
         assert respuesta.json()["orden"]["estado"] == destino
     final = repo.obtener(ejecutada.identidad.id)
     assert final.cierre == ejecutada.cierre and final.ultima_transicion.autoridad == operador.autoridad
+    if contratista:
+        registro = registro_de_ensayo(aprobada, instante)
+        aclarar = body | {"accion": "aclarar", "comando_id": f"H-{uuid4().hex}",
+                          "revision_esperada": final.identidad.revision, "referencia_aclaracion": "Acta de ensayo",
+                          "aclaracion": declaracion.model_dump(mode="json")}
+        certificar = body | {"accion": "certificar", "comando_id": f"H-{uuid4().hex}",
+                             "revision_esperada": final.identidad.revision + 1}
+        with TestClient(crear_app(servicio, (operador,), utc=lambda: instante)) as cliente:
+            assert cliente.post(ruta, headers=headers, json=aclarar).status_code == 200
+            assert cliente.post(ruta, headers=headers, json=certificar).status_code == 409
+        relanzado = ServicioOrdenes(repo, registros_comerciales=(registro,))
+        with TestClient(crear_app(relanzado, (operador,), utc=lambda: instante)) as cliente:
+            certificada = cliente.post(ruta, headers=headers, json=certificar)
+            assert certificada.status_code == 200, certificada.text
+            assert certificada.json()["orden"]["estado"] == "Certificada"
+            habilita = certificada.json()["orden"]["habilita"]
+            assert Decimal(habilita["monto_usd"]) == Decimal(320)
+            assert habilita["numero"].startswith(f"HAB-{instante.year}-")
+        with TestClient(crear_app(ServicioOrdenes(repo), (operador,), utc=lambda: instante)) as cliente:
+            assert cliente.post(ruta, headers=headers, json=certificar).json() == certificada.json()
+
+
+def test_central_numeracion_concurrente_y_publicacion_de_cierres(
+    entorno_workflow, entrada, requisito_materiales, fuente, instante,
+):
+    repo, _, _, _, _ = entorno_workflow("normal")
+    ordenes = [registrar_cierre_de_ensayo(
+        repo, entrada, requisito_materiales, fuente, instante, contratista=True,
+    )[:2] for _ in range(2)]
+    registros = tuple(registro_de_ensayo(aprobada, instante) for aprobada, _ in ordenes)
+    autoridad = credencial("inspector", 1, fuente)[0].autoridad
+
+    def certificar(par):
+        _, ejecutada = par
+        orden = ejecutada.identidad
+        decision = DecisionHumana(comando_id=f"H-{uuid4().hex}", correlation_id=orden.correlation_id,
+                                  revision_esperada=orden.revision, accion="certificar")
+        servicio = ServicioOrdenes(repo, registros_comerciales=registros)
+        return servicio.decidir(orden.id, decision, autoridad, reloj=lambda: instante).orden.habilita.numero
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        numeros = sorted(pool.map(certificar, ordenes))
+    assert int(numeros[1][-4:]) == int(numeros[0][-4:]) + 1
+    relay = RelayOrdenes(OutboxOrdenes(repo, solo_cierre=True), lambda p: publicaciones.append(p.payload) or "ack")
+    publicaciones = []
+    for _ in range(20):
+        if not relay.publicar_siguiente(instante):
+            break
+    ids = {ejecutada.identidad.id for _, ejecutada in ordenes}
+    correspondientes = [p for p in publicaciones if p.id in ids]
+    assert len(correspondientes) == 4
+    assert {p.habilita for p in correspondientes if p.habilita} == set(numeros)
+
+
+def test_central_valida_procedencia_idempotente_con_rol_autorizado(
+    entorno_workflow, entrada, requisito_materiales, fuente, instante, tmp_path,
+):
+    repo, _, _, _, _ = entorno_workflow("normal")
+    inbox = InboxCierres(tmp_path / "cierres.sqlite3")
+    aprobada, nota, _ = registrar_cierre_de_ensayo(
+        repo, entrada, requisito_materiales, fuente, instante, contratista=True, inbox=inbox,
+    )
+    supervisor, encabezados_supervisor = credencial("supervisor", 1, fuente)
+    inspector, encabezados_inspector = credencial("inspector", 2, fuente)
+    servicio = ServicioOrdenes(repo, estado_ingreso=inbox.estado)
+    decision = {
+        "comando_id": f"H-{uuid4().hex}", "correlation_id": aprobada.identidad.correlation_id,
+        "revision_esperada": aprobada.identidad.revision, "accion": "validar_cierre_contratado",
+        "nota_id": nota.id, "motivo": "Acta de ensayo cotejada por el inspector",
+    }
+    ruta = f"/api/ordenes/{nota.orden_id}/decisiones"
+    with TestClient(crear_app(servicio, (supervisor, inspector), cierres=inbox, utc=lambda: instante)) as cliente:
+        assert cliente.post(ruta, json=decision, headers=encabezados_supervisor).status_code == 403
+        assert repo.obtener(nota.orden_id).estado.value == "Aprobada"
+        confirmada = cliente.post(ruta, json=decision, headers=encabezados_inspector)
+        assert confirmada.status_code == 200, confirmada.text
+        assert confirmada.json()["orden"]["estado"] == "Ejecutada"
+        assert inbox.estado(nota.id) == "completada"
+        assert cliente.post(ruta, json=decision, headers=encabezados_inspector).json() == confirmada.json()
 
 
 @pytest.mark.parametrize(("modo", "nodo", "estado_orden", "motivo"), [

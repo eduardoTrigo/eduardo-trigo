@@ -650,6 +650,14 @@ def extraer_parte(texto: str, catalogo: dict) -> ResultadoExtraccion:
             filas[clave] = fila
             continue
         anteriores = conflictos.get(clave) or [filas[clave]]
+        if fila.variable == "estado" and clave in filas:
+            previa = filas[clave].observacion or ""
+            observaciones = {normalizar_texto(o) for o in (previa, fila.observacion or "")}
+            if "no arranca" in observaciones and any(
+                re.fullmatch(r"(?:esta )?disparad[ao]", o) for o in observaciones
+            ):
+                filas[clave] = fila.model_copy(update={"observacion": f"{previa}, {fila.observacion}"})
+                continue
         if not any(lecturas_equivalentes(anterior, fila) for anterior in anteriores):
             filas.pop(clave, None)
             conflictos[clave] = [*anteriores, fila]

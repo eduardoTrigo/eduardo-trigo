@@ -30,4 +30,4 @@ El Anexo 2, p. 2, pide utilizar el LLM de Entrega 1. Qwen3.5 2B Q8_0 se conserva
 
 E2-08B asigna al equipo el diseño de la sincronización externa con inferencia exclusivamente local. Su aceptación requiere transferencias reales y evidencia en `pendientes_sincronizar`. El flujo local puede avanzar mientras se diseña esa solución. [Continuidad](SPEC_CONTINUIDAD_OPERATIVA.md#aceptación-de-la-cola-y-de-la-sincronización)
 
-El benchmark y la preparación de una planta aislada requieren autorización operativa y artefactos con procedencia. Seleccionar un modelo para producción exige superar el protocolo funcional y de recursos. [Protocolo local](PROTOCOLO_MODELOS_LOCALES.md)
+El benchmark y la preparación de una planta aislada requieren autorización operativa y artefactos con procedencia. El protocolo documenta la evidencia funcional y de recursos de cada perfil. Los tamaños de muestra y presupuestos internos responden a la medición del proyecto. La aceptación académica se contrasta con las fuentes oficiales. [Protocolo local](PROTOCOLO_MODELOS_LOCALES.md)

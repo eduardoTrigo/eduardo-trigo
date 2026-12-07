@@ -15,12 +15,15 @@ from sistema.ordenes.acreditacion import AcreditacionObsoleta, AcreditadorOperat
 from sistema.ordenes.catalogo import consolidar_repuestos
 from sistema.ordenes.checkpoint import VERSION_WORKFLOW, CheckpointOrdenes, RepositorioCheckpoints
 from sistema.ordenes.configuracion_modelo import CONTROL_HISTORICO, ConfiguracionModeloLocal
-from sistema.ordenes.diagnostico import PROMPT_INSPECCION, PROMPT_REVISOR_BREVE, AdaptadorDiagnostico
+from sistema.ordenes.diagnostico import (
+    PROMPT_INSPECCION, PROMPT_INSPECCION_COMPACTA, PROMPT_REVISOR_BREVE, PROMPT_REVISOR_COMPACTO, AdaptadorDiagnostico,
+)
 from sistema.ordenes.diagnostico_modelos import ErrorInferencia
 from sistema.ordenes.estados import ComandoTransicion, TransicionInvalida
 from sistema.ordenes.inbox import InboxOrdenes
 from sistema.ordenes.modelos import IdentidadOrden
 from sistema.ordenes.persistencia import ConflictoOrden, RepositorioOrdenes, desde_jsonb, documento, huella, json_canonico
+from sistema.ordenes.reglas_aprobacion import EvaluacionAprobacion, RevisionInspeccion
 from sistema.ordenes.servicio import LiberacionVencida, ServicioOrdenes, SolicitudComando
 from sistema.ordenes.workflow_modelos import (
     MAX_EVIDENCIAS, AdaptadoresWorkflow, CasoOrdenes, ContextoCaso, Diagnostico, EstadoWorkflow,
@@ -28,7 +31,7 @@ from sistema.ordenes.workflow_modelos import (
     enrutar_diagnostico, huella_diagnostico,
 )
 from sistema.postgres import conectar_postgres
-from sistema.vision_evidencia import aplicar_riesgo_visual
+from sistema.vision_evidencia import aplicar_riesgo_visual, estado_riesgo_visual
 
 
 _QUIETOS = frozenset(("aprobada", "rechazada", "sin_orden", "pendiente", "bloqueado", "espera_evidencia"))
@@ -118,23 +121,33 @@ class WorkflowOrdenes:
 
     def procesar(self, *, limite: int = 20) -> None:
         observar = self._observar_cola if self.acreditador is not None else None
+        nuevas = ()
+        if self.acreditador is not None and self.acreditador.revision_fuente is not None:
+            nuevas = tuple(hilo for hilo, trabajo, anterior, _ in self.checkpoints.esperas_comerciales()
+                           if self._fuente_nueva(trabajo, anterior))
         for incidente in self.inbox.incidentes_listos(VERSION_WORKFLOW, limite=limite, observar=observar,
-                                                     solo_contexto=self.solo_contexto):
+                                                     solo_contexto=self.solo_contexto, fuentes_nuevas=nuevas):
             while (actual := self.avanzar(incidente)) is not None and actual.nodo not in _QUIETOS and actual.intentos == 0:
                 pass  # Cada paso durable consume presupuesto o alcanza una espera.
+
+    def _fuente_nueva(self, trabajo, anterior):
+        if trabajo and self.acreditador is not None and self.acreditador.revision_fuente is not None:
+            actual = self.acreditador.revision_fuente(trabajo)
+            return actual is not None and actual != anterior
+        return False
 
     @staticmethod
     def _observar_cola(cantidad, edad_s):
         logger.info("workflow_ordenes incidentes_elegibles=%d antiguedad_maxima_s=%s", cantidad, edad_s)
 
-    def avanzar(self, correlation_id: str) -> CheckpointOrdenes | None:
+    def avanzar(self, correlation_id: str, *, reanudar_acreditacion: bool = False) -> CheckpointOrdenes | None:
         # El lock vive en otra sesión. Un corte no deja un reclamo persistente y cada efecto conserva su commit propio.
         with conectar_postgres(self.repo.config, timeout_sentencia_ms=5000) as lock:
             lock.autocommit = True
             tomado, = lock.execute("SELECT pg_try_advisory_lock(hashtextextended(%s, 51))", (correlation_id,)).fetchone()
-            return self._avanzar(correlation_id) if tomado else None
+            return self._avanzar(correlation_id, reanudar_acreditacion=reanudar_acreditacion) if tomado else None
 
-    def _avanzar(self, correlation_id):
+    def _avanzar(self, correlation_id, *, reanudar_acreditacion=False):
         if self._huella_modelo(self._configuracion_activa()) != self.huella_modelo:
             raise ConflictoOrden("Cambió la configuración del modelo durante la ejecución")
         previo = self.checkpoints.obtener(correlation_id)
@@ -180,6 +193,17 @@ class WorkflowOrdenes:
             except ValidationError:
                 return self._cerrar(previo, estado, "bloqueado", "entrada_invalida")
             if caso is None or caso.recibidas <= estado.caso.recibidas:
+                espera_hechos = nodo == "espera_evidencia" and estado.motivo in (
+                    "hechos_operativos_ausentes", "hechos_operativos_vencidos", "plazo_operativo_agotado",
+                )
+                if (nodo == "pendiente" or espera_hechos) and (
+                    self._fuente_nueva(estado.id_acreditacion, estado.revision_fuente)
+                    or reanudar_acreditacion and estado.id_acreditacion is not None
+                ):
+                    reanudado = previo.model_copy(update={
+                        "deadline": self.utc() + timedelta(seconds=estado.limites.plazo_s),
+                    })
+                    return self._guardar(reanudado, estado, "acreditar")
                 return previo
             nuevo = EstadoWorkflow(caso=caso, limites=estado.limites, pasos=estado.pasos, activo_ms=estado.activo_ms,
                                    orden_id=estado.orden_id, tokens_entrada=estado.tokens_entrada,
@@ -327,7 +351,8 @@ class WorkflowOrdenes:
                                            equipo_observado=caso.observado)
             contexto = estado.contexto.diagnostico if estado.contexto else None
             if contexto is not None and not self._diagnostico_acreditado(estado):
-                return self._despues_acreditar, (identidad, None, renovar)
+                return self._despues_acreditar, (identidad, None, renovar, None, None)
+            trabajo_id = revision_fuente = None
             if self.acreditador is None:
                 datos = self._leer(estado, plazo, lambda: self.adaptadores.preparar(
                     caso, estado.diagnostico, identidad, plazo,
@@ -337,8 +362,13 @@ class WorkflowOrdenes:
                     identidad=identidad, propuesta=estado.diagnostico.propuesta,
                     huella_entrada=huella({"caso": documento(caso), "diagnostico": huella_diagnostico(estado.diagnostico)}),
                     revision_intento=checkpoint.revision,
+                    corte_evidencia=contexto.contexto.entrada_actual.caso.corte if contexto else None,
+                    id_previo=estado.id_acreditacion,
                     vence_en=min(checkpoint.deadline, self.utc() + timedelta(seconds=max(0, plazo - self.reloj()))),
                 )
+                trabajo_id = trabajo.id
+                if self.acreditador.revision_fuente is not None:
+                    revision_fuente = self.acreditador.revision_fuente(trabajo_id)
                 resultado = ResultadoAcreditacion.model_validate(self._leer(
                     estado, plazo, lambda: self.acreditador.consultar(trabajo, plazo),
                 ))
@@ -347,8 +377,13 @@ class WorkflowOrdenes:
                     datos = self.acreditador.preparar(trabajo, resultado, self.utc())
                     if datos is not None and contexto is not None:
                         entrada = aplicar_riesgo_visual(datos.evaluacion, contexto, exigir_inspeccion_con_fotos=True)
+                        estado_visual = estado_riesgo_visual(entrada, contexto)
+                        if datos.evaluacion.riesgo.contradictorio and estado_visual != "grave_confirmado":
+                            estado_visual = "evidencia_contradictoria"
+                        entrada = entrada.model_copy(update={"estado_riesgo_visual": estado_visual})
                         datos = Preparacion(evaluacion=entrada, autoridad=datos.autoridad)
-            return self._despues_acreditar, (identidad, Preparacion.model_validate(datos) if datos is not None else None, renovar)
+            preparacion = Preparacion.model_validate(datos) if datos is not None else None
+            return self._despues_acreditar, (identidad, preparacion, renovar, trabajo_id, revision_fuente)
         return self._escribir_nodo(nodo, estado, checkpoint.deadline)
 
     def _diagnostico_acreditado(self, estado):
@@ -357,12 +392,22 @@ class WorkflowOrdenes:
         diagnostico = estado.diagnostico
         if perfil is None or diagnostico is None or diagnostico.analisis is None or revision is None:
             return False
-        if not revision.favorable or revision.capa != "semantica" or revision.veredicto != "favorable":
+        favorable = revision.favorable and revision.veredicto == "favorable"
+        if revision.capa != "semantica" or (not favorable and not self._citas_revision_inspeccion(estado)):
             return False
         return all(t is not None and t.etapa in etapas and t.huella_configuracion == perfil.huella
                    and t.artefacto == perfil.digest and t.modelo_verificado == perfil.referencia_ollama
                    and t.estado_verificacion == "manifiesto_http" and t.resultado == "ok"
                    for t, etapas in ((diagnostico.traza, ("diagnostico", "correccion")), (revision.traza, ("revisor",))))
+
+    def _citas_revision_inspeccion(self, estado):
+        diagnostico, revision = estado.diagnostico, estado.revision_agente
+        if (not isinstance(self.adaptadores, AdaptadorDiagnostico) or revision is None or diagnostico is None
+                or revision.veredicto != "incierto" or revision.favorable or revision.capa != "semantica"
+                or revision.traza is None or revision.traza.prompt != PROMPT_REVISOR_COMPACTO
+                or diagnostico.traza is None or diagnostico.traza.prompt != PROMPT_INSPECCION_COMPACTA):
+            return ()
+        return self.adaptadores.citas_inspeccion_revisable(estado.caso, estado.contexto, diagnostico)
 
     def _confirmar_evidencia(self, db, caso):
         if self.inbox.fijar_revision(db, caso.correlation_id) != caso.recibidas:
@@ -379,7 +424,9 @@ class WorkflowOrdenes:
             if ahora >= deadline:
                 raise AcreditacionObsoleta("plazo_operativo_agotado")
             entrada = datos.evaluacion
-            fuentes = (entrada.continuidad.fuente, entrada.ejecutor.fuente, entrada.riesgo.fuente)
+            fuentes = (entrada.continuidad.fuente, entrada.ejecutor.fuente, entrada.riesgo.fuente,
+                       entrada.plan.aplicabilidad.fuente,
+                       *(r.repuestos.fuente for r in entrada.plan.requisitos_materiales))
             if not datos.autoridad.vigente(ahora) or any(f and not f.vigente(ahora) for f in fuentes):
                 raise AcreditacionObsoleta("hechos_operativos_vencidos")
             return ahora
@@ -432,6 +479,8 @@ class WorkflowOrdenes:
                 nodo, motivo = clasificar_diagnostico(estado.caso.observado, estado.contexto, estado.diagnostico)
                 return self._cerrar(previo, estado, nodo, motivo)
             return self._guardar(previo, estado, "acreditar")
+        if revision.veredicto == "incierto" and self._diagnostico_acreditado(estado):
+            return self._guardar(previo, estado, "acreditar")
         if estado.correccion is not None:
             return self._cerrar(previo, estado, "espera_evidencia", "revision_correctiva_agotada")
         return self._guardar(previo, estado.model_copy(update={
@@ -439,30 +488,51 @@ class WorkflowOrdenes:
         }), "diagnostico")
 
     def _despues_acreditar(self, previo, estado, resultado):
-        identidad, datos, renovar = resultado
+        identidad, datos, renovar, trabajo_id, revision_fuente = resultado
         if datos is None:
+            estado = estado.model_copy(update={"id_acreditacion": trabajo_id, "revision_fuente": revision_fuente})
             return self._cerrar(previo, estado, "espera_evidencia", "hechos_operativos_ausentes")
         entrada, propuesta = datos.evaluacion, estado.diagnostico.propuesta
         try:
             materiales_compatibles = propuesta.materiales is None or entrada.plan.materiales is not None and (
                 consolidar_repuestos(propuesta.materiales) == consolidar_repuestos(entrada.plan.materiales)
             )
+            if propuesta.tareas == ("I-VAL",) and propuesta.materiales == () and entrada.plan.materiales:
+                materiales_compatibles = any(
+                    (r.equipo, r.tarea) == (propuesta.equipo, "I-VAL")
+                    and r.repuestos.leer(entrada.instante, "planificacion") == entrada.plan.materiales
+                    for r in entrada.plan.requisitos_materiales
+                )
         except ValueError:
             materiales_compatibles = False
         if (entrada.identidad != identidad or entrada.plan.equipo != propuesta.equipo or entrada.plan.tareas != propuesta.tareas
                 or not materiales_compatibles or datos.autoridad.rol != "sistema" or not datos.autoridad.vigente(entrada.instante)):
             return self._cerrar(previo, estado, "espera_evidencia", "acreditacion_incompatible")
+        citas = self._citas_revision_inspeccion(estado)
+        if citas:
+            revision = RevisionInspeccion(
+                motivo=estado.revision_agente.motivo,
+                huella=huella({"caso": documento(estado.caso), "contexto": documento(estado.contexto),
+                              "diagnostico": documento(estado.diagnostico), "revision": documento(estado.revision_agente)}),
+            )
+            entrada = EvaluacionAprobacion.model_validate(entrada.model_dump() | {
+                "plan": entrada.plan.model_dump() | {"citas": citas}, "revision_inspeccion": revision,
+            })
+            datos = Preparacion(evaluacion=entrada, autoridad=datos.autoridad)
+        estado = estado.model_copy(update={"id_acreditacion": trabajo_id, "revision_fuente": revision_fuente})
         if renovar:
             solicitud = preparar_solicitud(datos, "reevaluar_pendiente")
             return self._guardar(previo, estado.model_copy(update={"solicitud": solicitud}), "renovar_pendiente")
         return self._guardar(previo, estado.model_copy(update={"preparacion": datos, "orden_id": identidad.id}), "borrador")
 
     def _despues_borrador(self, previo, estado, orden):
-        if orden.plan is None:
+        if orden.plan is None and not orden.evaluacion.inspeccion_pendiente_local:
             estado = estado.model_copy(update={"motivos_dominio": self._motivos(orden.evaluacion)})
             return self._cerrar(previo, estado, "espera_evidencia", "borrador_no_publicable")
-        solicitud = preparar_solicitud(estado.preparacion, "aprobar_automaticamente")
-        return self._guardar(previo, estado.model_copy(update={"preparacion": None, "solicitud": solicitud}), "decidir")
+        revision_humana = estado.preparacion.evaluacion.revision_inspeccion is not None
+        solicitud = preparar_solicitud(estado.preparacion, "enviar_revision" if revision_humana else "aprobar_automaticamente")
+        return self._guardar(previo, estado.model_copy(update={"preparacion": None, "solicitud": solicitud}),
+                             "revision" if revision_humana else "decidir")
 
     def _despues_comando(self, previo, estado, resultado):
         comando_id = estado.solicitud.comando.id
@@ -474,12 +544,16 @@ class WorkflowOrdenes:
         if actual == EstadoOrden.aprobada:
             return self._cerrar(previo, estado, "aprobada", "aprobacion_confirmada", comandos)
         if actual == EstadoOrden.pendiente and resultado.bloqueo is None:
+            if previo.aportes_inspeccion:
+                previo = previo.model_copy(update={"aportes_procesados": huella(previo.aportes_inspeccion)})
             return self._cerrar(previo, estado, "pendiente", "revision_humana_confirmada", comandos)
         if (previo.nodo == "decidir" and decision is not None and decision.estado_propuesto == EstadoOrden.pendiente
                 and decision.plan_publicable == resultado.orden.plan):
             datos = Preparacion(evaluacion=estado.solicitud.evaluacion, autoridad=estado.solicitud.autoridad)
             solicitud = preparar_solicitud(datos, "enviar_revision")
             return self._guardar(previo, estado.model_copy(update={"solicitud": solicitud}), "revision", comandos=comandos)
+        if previo.nodo == "renovar_pendiente" and actual == EstadoOrden.pendiente:
+            return self._cerrar(previo, estado, "pendiente", resultado.bloqueo or "evaluacion_pendiente", comandos)
         return self._cerrar(previo, estado, "espera_evidencia", resultado.bloqueo or "decisiones_no_confirmadas", comandos)
 
     @staticmethod
@@ -491,6 +565,7 @@ class WorkflowOrdenes:
                              nodo, comandos=comandos)
 
     def _guardar(self, previo, estado, nodo, *, intentos=0, comandos=None):
+        estado = EstadoWorkflow.model_validate(estado)
         siguiente = previo.model_copy(update={
             "revision": previo.revision + 1, "nodo": nodo, "estado": documento(estado), "espera": _ESPERAS.get(nodo),
             "intentos": intentos, "comandos_confirmados": previo.comandos_confirmados if comandos is None else comandos,

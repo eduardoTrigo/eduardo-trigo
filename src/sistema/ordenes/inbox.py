@@ -40,7 +40,7 @@ class InboxOrdenes:
 
     def incidentes_listos(self, version_workflow: str, *, limite: int,
                           observar: Callable[[int, float | None], None] | None = None,
-                          solo_contexto: bool = False) -> tuple[str, ...]:
+                          solo_contexto: bool = False, fuentes_nuevas: tuple[str, ...] = ()) -> tuple[str, ...]:
         """Incluye commits de inbox sin checkpoint y esperas con evidencia nueva."""
         with self.repositorio.transaccion() as db:
             filas = db.execute("""
@@ -55,12 +55,13 @@ class InboxOrdenes:
                     c.documento->>'espera' IS NULL AND c.documento->>'nodo' NOT IN ('aprobada', 'rechazada', 'sin_orden', 'bloqueado')
                     OR c.documento->>'nodo' IN ('espera_evidencia', 'sin_orden', 'pendiente')
                        AND e.recibidas > (c.documento #>> '{estado,caso,recibidas}')::bigint
+                    OR c.documento->>'nodo' IN ('espera_evidencia', 'pendiente') AND c.thread_id = ANY(%s)
                 ))) AND (NOT %s OR c.thread_id IS NULL OR (
                     c.documento->>'nodo' IN ('contexto', 'espera_evidencia', 'sin_orden')
                     AND c.documento #>> '{estado,huella_modelo}' IS NULL
                     AND c.documento #>> '{estado,acreditacion_operativa}' IS DISTINCT FROM 'true'
                 )) ORDER BY e.primera, e.correlation_id LIMIT %s
-            """, (version_workflow, solo_contexto, limite)).fetchall()
+            """, (version_workflow, list(fuentes_nuevas), solo_contexto, limite)).fetchall()
         if observar is not None:
             cantidad, edad = filas[0][1:] if filas else (0, None)
             observar(cantidad, edad)
@@ -83,7 +84,8 @@ class InboxOrdenes:
                             correlation_id=correlation_id) for evento, revision, evidencia, _ in filas
         )
 
-    def fijar_revision(self, db, correlation_id: str) -> int:
+    @staticmethod
+    def fijar_revision(db, correlation_id: str) -> int:
         """Mantener estable la evidencia hasta el commit de la transacción del llamador."""
         bloquear(db, f"evidencia:{correlation_id}")
         recibidas, = db.execute("""

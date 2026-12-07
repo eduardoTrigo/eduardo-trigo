@@ -170,6 +170,11 @@ class AlmacenPartes:
             WHERE estado IN ('aclaracion_pendiente', 'borrador_pendiente') AND interacciones >= ?
         """, (self.MAX_INTERACCIONES,))
 
+    @staticmethod
+    def bloqueo_transitorio(error: sqlite3.OperationalError) -> bool:
+        codigo = getattr(error, "sqlite_errorcode", 0)
+        return codigo & 0xff in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+
     def siguiente(self, *, timeout: float = 5.0) -> tuple[NotaRecorrida, str | None] | None:
         with closing(sqlite3.connect(self.ruta, timeout=timeout)) as db:
             fila = db.execute("""
@@ -184,9 +189,13 @@ class AlmacenPartes:
                     )
                   )
                   AND NOT EXISTS (SELECT 1 FROM partes WHERE partes.nota_id = notas.id)
+                  AND NOT EXISTS (
+                    SELECT 1 FROM ejecucion_partes e
+                    WHERE e.nota_id = notas.id AND e.estado = 'en_curso' AND e.vence > ?
+                  )
                 ORDER BY notas.rowid
                 LIMIT 1
-            """).fetchone()
+            """, (time.time(),)).fetchone()
         if fila is None:
             return None
         return NotaRecorrida.model_validate_json(fila[0]), fila[1]
@@ -378,9 +387,13 @@ class AlmacenPartes:
         with closing(sqlite3.connect(self.ruta, timeout=timeout)) as db:
             fila = db.execute("""
                 SELECT payload, resultado, texto_stt FROM respuestas_parte
-                WHERE resultado IS NULL OR resultado IN ('stt_listo', 'stt_agotado')
+                WHERE (resultado IS NULL OR resultado IN ('stt_listo', 'stt_agotado'))
+                  AND NOT EXISTS (
+                    SELECT 1 FROM partes p JOIN ejecucion_partes e ON e.nota_id = p.nota_id
+                    WHERE p.mensaje_id = respuestas_parte.mensaje_id AND e.estado = 'en_curso' AND e.vence > ?
+                  )
                 ORDER BY rowid LIMIT 1
-            """).fetchone()
+            """, (time.time(),)).fetchone()
         if fila is None:
             return None
         payload, fase, texto_stt = fila

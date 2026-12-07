@@ -31,7 +31,7 @@ class LectorPlanta:
     def __call__(self, url: str, params: dict | None):
         ruta = url.removeprefix(self.destino)
         if not url.startswith(self.destino) or (
-            ruta not in {"/api/planta", "/api/historial-ordenes"} and _HISTORIAN.fullmatch(ruta) is None
+            ruta not in {"/api/planta", "/api/estado", "/api/historial-ordenes"} and _HISTORIAN.fullmatch(ruta) is None
         ):
             raise ErrorTool("argumentos_invalidos", "Ruta de consulta no autorizada")
         return asyncio.run(self._leer(url, params))

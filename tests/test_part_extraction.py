@@ -145,3 +145,14 @@ def test_catalogo_solo_consulta_api_planta(monkeypatch):
     assert len(llamadas) == 1
     assert llamadas[0][0] == "http://sim:8100/api/planta"
     assert 0 < llamadas[0][1]["timeout"] <= 5
+
+
+def test_disparo_y_fallo_de_arranque_son_una_observacion():
+    from sistema.part_classification import clasificar_parte
+    from sistema.part_extraction import extraer_parte
+
+    catalogo = definicion_planta()
+    resultado = extraer_parte("La uno está disparada, no arranca.", catalogo)
+    assert not resultado.no_interpretada and not resultado.dudas
+    assert [(f.tag, f.variable) for f in resultado.filas] == [("B-101", "estado")]
+    assert clasificar_parte(resultado.filas, catalogo)[0].resultado == "Escalado"

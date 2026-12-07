@@ -1,7 +1,7 @@
 import asyncio
 import json
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from hashlib import sha256
 from time import monotonic
@@ -19,6 +19,8 @@ from sistema.context_builder_models import (
     Alcance, Contradiccion, DatosDiagnostico, Lectura, LimiteDocumental, RelacionDiagnostico, SolicitudContextoDiagnostico,
 )
 from sistema.contexto_diagnostico import CORPUS_DIAGNOSTICO, seleccionar_evidencia
+from sistema.execution_budget import CorteEjecucion
+from sistema.ordenes.acreditacion import AcreditadorOperativo
 from sistema.ordenes.catalogo import cargar_catalogo_ordenes
 from sistema.ordenes.configuracion_modelo import CONTROL_HISTORICO, ConfiguracionModeloLocal
 from sistema.ordenes.diagnostico import AdaptadorDiagnostico, validar_diagnostico
@@ -35,7 +37,7 @@ from sistema.ordenes.workflow_modelos import (
 )
 from sistema.part_ollama import DIGEST, MODELO, VERSION
 from sistema.postgres import ConfiguracionPostgres
-from sistema.rag_corpus import Aplicabilidad
+from sistema.rag_corpus import CITAS_INSPECCION_MBP, AlcanceInspeccion, Aplicabilidad, alcance_inspeccion_mbp
 from sistema.rag_retrieval import ResolucionCita, ResultadoManual, ResultadoManuales
 
 from test_contexto_diagnostico import captura
@@ -94,6 +96,33 @@ def mock_ollama(salidas, peticiones, *, version=VERSION, digest=DIGEST, configur
         })
 
     return DiagnosticoOllama("http://127.0.0.1:11434", configuracion=configuracion, transporte=httpx.MockTransport(responder))
+
+
+@pytest.mark.parametrize(("vram", "motivo"), [(0, None), (1, "residencia_no_verificada")])
+def test_precarga_exige_residencia_del_mismo_modelo_en_cpu(vram, motivo):
+    async def interceptar(peticion):
+        if peticion.url.path == "/api/ps":
+            return httpx.Response(200, json={
+                "models": [{"digest": DIGEST, "size_vram": vram, "size": 2048}],
+            })
+        if peticion.url.path == "/api/chat":
+            solicitud = json.loads(peticion.content)
+            assert solicitud["messages"] == []
+            assert solicitud["keep_alive"] == "10m"
+            assert solicitud["options"]["num_ctx"] == CONTROL_HISTORICO.ventana
+            assert solicitud["options"]["num_gpu"] == 0
+            return httpx.Response(200, json={
+                "model": CONTROL_HISTORICO.referencia_ollama, "done": True, "done_reason": "load",
+            })
+        return None
+
+    motor = mock_ollama([], [], interceptar=interceptar)
+    if motivo is None:
+        assert motor.precargar()["residente_bytes"] == 2048
+    else:
+        with pytest.raises(CorteEjecucion) as error:
+            motor.precargar()
+        assert error.value.motivo == motivo
 
 
 @pytest.mark.parametrize("motivo", ("ok", "salida_invalida", "inferencia_timeout", "modelo_incompatible"))
@@ -308,6 +337,101 @@ class ContextoEnsayo:
             presupuesto=Presupuesto(tope_documentos=1) if self.omitidos else Presupuesto(),
         ))
         return ContextoCaso(referencias=caso.referencias, diagnostico=resultado)
+
+
+@pytest.mark.parametrize(("decision", "tarea", "vigente"), [(0, None, True), (1, "I-VIB", True), (2, None, False)])
+def test_inspeccion_compacta_respeta_abstencion_y_citas(decision, tarea, vigente):
+    muestras = [{
+        "ts": (CORTE - timedelta(seconds=segundos)).isoformat(),
+        "nivel": "alta", "calidad": "buena", "valor_canonico": 8 - segundos / 300,
+        "unidad_canonica": "mm/s", "alarma_alta": 7.1,
+    } for segundos in (120, 60, 0)]
+    evento = captura("compacta", ts=CORTE, variable="vibracion",
+                     episodio={"direccion": "alta", "evidencia": muestras})
+    caso = _caso(evento)
+    fuente = _documento(caso.observado, vigente=vigente,
+                        texto="Para vibración fuera de rango corresponde medir el espectro de la bomba.")
+    llamadas = []
+    respuestas = [{"message": {"role": "assistant", "content": str(decision)},
+                   "prompt_eval_count": 201, "eval_count": 2},
+                  {"message": {"role": "assistant", "content": "1"},
+                   "prompt_eval_count": 215, "eval_count": 2}]
+    adaptador = AdaptadorDiagnostico(ContextoEnsayo((fuente,)), mock_ollama(respuestas, llamadas),
+                                    inspeccion_compacta=True)
+    contexto = adaptador.contextualizar(caso, (evento,), monotonic() + 3)
+    r = adaptador.diagnosticar(caso, contexto, None, monotonic() + 3)
+    assert r.referencias == caso.referencias
+    assert llamadas[0]["options"]["num_predict"] == 8
+    assert "alarma alta 7.1" in llamadas[0]["messages"][1]["content"]
+    if tarea is None:
+        assert r.ruta == "insuficiente" and r.propuesta is None
+    else:
+        assert r.ruta == "inspeccion" and r.propuesta.tareas == (tarea,) and r.analisis.causas == ()
+        revision = adaptador.revisar(caso, contexto, r, monotonic() + 3)
+        assert not revision.favorable and revision.motivo == "falta_respaldo_documental_inspeccion"
+        sin_corrob = contexto.model_copy(update={"corroboraciones": ()})
+        assert adaptador.diagnosticar(caso, sin_corrob, None, monotonic() + 3).ruta == "insuficiente"
+        assert len(llamadas) == 1
+
+
+@pytest.mark.parametrize(("limite", "juicio"), [(7.1, 1), (7.1, 0), (7.1, 2), (7.0, 1)])
+def test_inspeccion_compacta_vincula_umbral_tarea_y_procedimiento(limite, juicio):
+    muestras = [{"ts": (CORTE - timedelta(seconds=segundos)).isoformat(), "nivel": "alta", "calidad": "buena",
+                 "valor_canonico": 8, "unidad_canonica": "mm/s", "alarma_alta": limite}
+                for segundos in (120, 60, 0)]
+    evento = captura("compacta", ts=CORTE, variable="vibracion",
+                     episodio={"direccion": "alta", "evidencia": muestras})
+    caso = _caso(evento)
+    alcance = AlcanceInspeccion(variable="vibracion", tarea="I-VIB", modelo="TX-350")
+    textos = (
+        "TAG | Variable | Unidad | Alarma baja | Alarma alta | Disparo\nB-101 | Vibración | mm/s | - | 7,1 | 11,2",
+        "Código | Tarea | Detiene | Horas | Ejecutor\nI-VIB | Análisis con colector | No | 1 | contratista",
+        "Tarea | Procedimiento del fabricante\nI-VIB | TX-350 P-11",
+    )
+    documentos = []
+    for posicion, (cita, texto) in enumerate(zip(CITAS_INSPECCION_MBP, textos, strict=True), 1):
+        item = ResultadoManual(documento="MBP-4", titulo_documento="Manual", tipo_documento="manual_operadora",
+                               seccion=cita.split("§")[1], titulo="Referencia", cita=cita, pagina=posicion, revision="4",
+                               texto=texto, texto_truncado=False, vigente=True, posicion=posicion, puntaje=0.0,
+                               aplicabilidad=Aplicabilidad(estado="indeterminada"))
+        heredado = alcance_inspeccion_mbp(item, caso.observado, alcance)
+        assert heredado is not None
+        documentos.append((item, ResolucionCita(
+            cita=cita, corpus=CORPUS_DIAGNOSTICO, equipo=caso.observado, estado="verificada", inspeccion=alcance,
+            alcance_heredado=heredado, sha_texto=sha256(texto.encode()).hexdigest(),
+            huella_contenido=item.huella_contenido(),
+        )))
+    llamadas = []
+    respuestas = [{"message": {"role": "assistant", "content": str(opcion)},
+                   "prompt_eval_count": 250, "eval_count": 2} for opcion in (2, juicio)]
+    adaptador = AdaptadorDiagnostico(ContextoEnsayo(documentos), mock_ollama(respuestas, llamadas),
+                                    inspeccion_compacta=True)
+    contexto = adaptador.contextualizar(caso, (evento,), monotonic() + 3)
+    diagnostico = adaptador.diagnosticar(caso, contexto, None, monotonic() + 3)
+    if limite != 7.1:
+        assert diagnostico.ruta == "insuficiente" and diagnostico.propuesta is None
+        assert "P-11" not in llamadas[0]["messages"][1]["content"]
+    else:
+        assert diagnostico.propuesta.citas == CITAS_INSPECCION_MBP
+        assert not diagnostico.analisis.causas and not diagnostico.propuesta.materiales
+        revision = adaptador.revisar(caso, contexto, diagnostico, monotonic() + 3)
+        assert revision.favorable == (juicio == 1) and revision.capa == "semantica"
+        assert "P-11" in llamadas[1]["messages"][1]["content"]
+        flujo = WorkflowOrdenes(RepositorioOrdenes(ConfiguracionPostgres("127.0.0.1", 1, "pia3", "prueba", "prueba")),
+                                adaptador, modelo_acreditado=adaptador.configuracion_modelo,
+                                acreditador=AcreditadorOperativo(None, None, adaptador.catalogo))
+        estado = EstadoWorkflow(caso=caso, limites=flujo.limites, diagnostico=diagnostico,
+                                revision_agente=revision, contexto=contexto)
+        assert flujo._diagnostico_acreditado(estado) == (juicio in (0, 1))
+        if juicio == 0:
+            contexto_invalido = contexto.model_copy(update={"corroboraciones": ()})
+            assert not flujo._diagnostico_acreditado(estado.model_copy(update={"contexto": contexto_invalido}))
+            reparacion = diagnostico.model_copy(update={"ruta": "candidato"})
+            assert not flujo._diagnostico_acreditado(estado.model_copy(update={"diagnostico": reparacion}))
+            propuesta_invalida = diagnostico.propuesta.model_copy(update={"citas": ("TX350-C §5.1",)})
+            analisis_invalido = diagnostico.analisis.model_copy(update={"propuesta": propuesta_invalida})
+            cita_invalida = diagnostico.model_copy(update={"propuesta": propuesta_invalida, "analisis": analisis_invalido})
+            assert not flujo._diagnostico_acreditado(estado.model_copy(update={"diagnostico": cita_invalida}))
 
 
 def _propuesta(caso, *, equipo=None, codigo="T-B-VAL", material="TX-VAL-KIT", cantidad=1, cita="TX350-D §8.4",

@@ -15,7 +15,7 @@ from sistema import rag_embeddings, rag_retrieval
 from sistema.plant_tool_models import ErrorTool
 from sistema.plant_tools import CatalogoToolsPlanta
 from sistema.postgres import ConfiguracionPostgres, ErrorConexionPostgres
-from sistema.rag_corpus import CORPUS_PIA3
+from sistema.rag_corpus import CITA_ALCANCE_MBP, CITAS_INSPECCION_MBP, CORPUS_PIA3, AlcanceInspeccion
 from sistema.rag_embeddings import ModeloEmbedding
 from sistema.rag_retrieval import (
     ConsultaManuales, RecuperadorPostgres, ResultadoManuales, _fusion_rrf, _parametros, _resultado,
@@ -67,6 +67,35 @@ def test_resolucion_documental_hereda_solo_alcance_acreditado(caso, esperado):
     assert resuelta.aplica_a(candidato) is (esperado == "verificada")
     if resuelta.alcance_heredado:
         assert resuelta.alcance_heredado.cita == "MBP-4 §1.1"
+
+
+@pytest.mark.parametrize("falla", [None, "otro_equipo", "otro_modelo", "fuera_del_corte", "texto_alterado"])
+def test_recuperacion_de_inspeccion_exige_alcance_y_filas_conjuntas(monkeypatch, falla):
+    equipo = "B-102"
+    corte = date(2025, 8, 10)
+    recuperador = RecuperadorPostgres(CONFIG, CORPUS_PIA3, fecha_corte=corte)
+    alcance = AlcanceInspeccion(variable="vibracion", tarea="I-VIB", modelo="TX-350")
+    ancla = "Planta | Bombas | Filtración | Inyección programada\nPIA-3 | 3 triplex TX-350 | FC-48 | 2.400"
+    textos = (
+        ancla,
+        "TAG | Variable | Unidad | Alarma baja | Alarma alta | Disparo\n"
+        f"{'B-103' if falla == 'otro_equipo' else equipo} | Vibración | mm/s | - | 7,1 | 11,2",
+        "Código | Tarea | Detiene | Horas | Ejecutor\nI-VIB | Análisis con colector | No | 1 | contratista",
+        f"Tarea | Procedimiento del fabricante\nI-VIB | {'TX-250' if falla == 'otro_modelo' else 'TX-350'} P-11",
+    )
+    filas = {}
+    for cita, texto in zip((CITA_ALCANCE_MBP, *CITAS_INSPECCION_MBP), textos, strict=True):
+        aplicabilidad = "confirmada" if cita == CITA_ALCANCE_MBP else "indeterminada"
+        datos = ("MBP-4", "Manual", "manual_operadora", cita.split("§")[1], "Referencia", cita, 1,
+                 texto, False, True, "4", {"estado": aplicabilidad}, 0.0)
+        filas[cita] = (*datos, sha256(texto.encode()).hexdigest(), falla != "texto_alterado", True,
+                       date(2025, 9, 1) if falla == "fuera_del_corte" else corte, True)
+    monkeypatch.setattr(recuperador, "_leer_citas", lambda tag, citas: filas)
+    resultados = recuperador.buscar_inspeccion(equipo, alcance)
+    assert bool(resultados) is (falla is None)
+    if resultados:
+        assert tuple(item.cita for item, _ in resultados) == CITAS_INSPECCION_MBP
+        assert all(resolucion.aplica_a(item) for item, resolucion in resultados)
 
 
 @pytest.mark.parametrize("datos", [

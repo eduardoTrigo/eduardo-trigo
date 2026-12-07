@@ -40,6 +40,8 @@ EVIDENCIA_SECCION = {
 CORPUS_PIA3 = "83cfec46e9d62b88fcf0ee2767f794fa0fd64ce7277ad41e1d0ccfd20991d1a2"
 CITA_ALCANCE_MBP = "MBP-4 §1.1"
 ALCANCE_MBP = "PIA-3 | 3 triplex TX-350"
+CITAS_INSPECCION_MBP = ("MBP-4 §5.1", "MBP-4 §13.2", "MBP-4 §13.3")
+INSPECCION_POR_VARIABLE = {"vibracion": "I-VIB", "presion_descarga": "I-VAL", "caudal": "I-VAL"}
 _EQUIPOS_MBP = {
     "Bombas": frozenset({"B-101", "B-102", "B-103"}),
     "Bombas B-101, B-102, B-103": frozenset({"B-101", "B-102", "B-103"}),
@@ -161,6 +163,40 @@ class Aplicabilidad(Contrato):
     referencias: tuple[str, ...] = ()
     cita: str | None = None
     evidencia: str | None = None
+
+
+class AlcanceInspeccion(Contrato):
+    variable: NoVacio
+    tarea: NoVacio
+    modelo: NoVacio
+
+
+def fila_manual(texto, encabezado, *prefijo):
+    filas = [tuple(c.strip() for c in linea.split("|")) for linea in texto.splitlines() if "|" in linea]
+    if not filas or filas[0] != encabezado:
+        return None
+    candidatas = [f for f in filas[1:] if len(f) == len(encabezado) and f[:len(prefijo)] == prefijo]
+    return candidatas[0] if len(candidatas) == 1 else None
+
+
+def alcance_inspeccion_mbp(item, equipo, alcance):
+    if (item.documento != "MBP-4" or item.revision != "4" or item.tipo_documento != "manual_operadora"
+            or item.vigente is not True or item.texto_truncado or item.aplicabilidad.referencias
+            or item.aplicabilidad.estado != "indeterminada" or item.cita != f"MBP-4 §{item.seccion}"
+            or INSPECCION_POR_VARIABLE.get(alcance.variable) != alcance.tarea):
+        return None
+    fila = None
+    if item.cita == CITAS_INSPECCION_MBP[0]:
+        variable = {"vibracion": "Vibración", "presion_descarga": "Presión de descarga", "caudal": "Caudal"}
+        fila = fila_manual(item.texto, ("TAG", "Variable", "Unidad", "Alarma baja", "Alarma alta", "Disparo"),
+                           equipo, variable[alcance.variable])
+    elif item.cita == CITAS_INSPECCION_MBP[1]:
+        fila = fila_manual(item.texto, ("Código", "Tarea", "Detiene", "Horas", "Ejecutor"), alcance.tarea)
+    elif item.cita == CITAS_INSPECCION_MBP[2]:
+        fila = fila_manual(item.texto, ("Tarea", "Procedimiento del fabricante"), alcance.tarea)
+        if fila and not re.fullmatch(rf"{re.escape(alcance.modelo)} [A-Z]+-[0-9]+", fila[1]):
+            fila = None
+    return Aplicabilidad(estado="confirmada", cita=CITA_ALCANCE_MBP, evidencia=" | ".join(fila)) if fila else None
 
 
 def alcance_diagnostico_mbp(item, equipo):

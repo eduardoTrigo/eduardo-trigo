@@ -146,6 +146,8 @@ class EstadoWorkflow(ContratoOrden):
     tokens_entrada: Revision = Field(default=0, exclude_if=lambda valor: not valor)
     tokens_salida: Revision = Field(default=0, exclude_if=lambda valor: not valor)
     ultima_inferencia: TrazaInferencia | None = Field(default=None, exclude_if=lambda valor: valor is None)
+    id_acreditacion: Sha256 | None = Field(default=None, exclude_if=lambda valor: valor is None)
+    revision_fuente: Sha256 | None = Field(default=None, exclude_if=lambda valor: valor is None)
 
 
 class AdaptadoresWorkflow(Protocol):

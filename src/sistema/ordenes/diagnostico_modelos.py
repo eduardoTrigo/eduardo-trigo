@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, Field, model_validator
+from pydantic import AfterValidator, Field, RootModel, model_validator
 
 from sistema.execution_budget import CorteEjecucion
 from sistema.ordenes.modelos import ContratoOrden, Identificador, PropuestaOrden, Revision
@@ -82,6 +82,14 @@ class HipotesisBreve(ContratoOrden):
 
 class JuicioBreve(JuicioSemantico):
     motivo: TextoBreve
+
+
+class DecisionCompacta(RootModel[Annotated[int, Field(strict=True, ge=0, le=2)]]):
+    """0 abstención, 1 inspección por medición, 2 inspección con la cita visible."""
+
+
+class RevisionCompacta(RootModel[Annotated[int, Field(strict=True, ge=0, le=2)]]):
+    """0 incierto, 1 favorable, 2 desfavorable."""
 
 
 class TrazaInferencia(ContratoOrden):
