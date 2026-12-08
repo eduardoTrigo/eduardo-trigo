@@ -489,6 +489,7 @@ class WorkflowOrdenes:
             entrada = datos.evaluacion
             fuentes = (entrada.continuidad.fuente, entrada.ejecutor.fuente, entrada.riesgo.fuente,
                        entrada.plan.aplicabilidad.fuente,
+                       entrada.impacto_inspeccion.fuente if entrada.impacto_inspeccion is not None else None,
                        *(r.repuestos.fuente for r in entrada.plan.requisitos_materiales))
             if not datos.autoridad.vigente(ahora) or any(f and not f.vigente(ahora) for f in fuentes):
                 raise AcreditacionObsoleta("hechos_operativos_vencidos")
@@ -579,7 +580,10 @@ class WorkflowOrdenes:
                 or not materiales_compatibles or datos.autoridad.rol != "sistema" or not datos.autoridad.vigente(entrada.instante)):
             return self._cerrar(previo, estado, "espera_evidencia", "acreditacion_incompatible")
         citas = self._citas_revision_inspeccion(estado)
+        estado = estado.model_copy(update={"id_acreditacion": trabajo_id, "revision_fuente": revision_fuente})
         if citas:
+            if entrada.plan.materiales is None:
+                return self._cerrar(previo, estado, "espera_evidencia", "hechos_operativos_ausentes")
             revision = RevisionInspeccion(
                 motivo=estado.revision_agente.motivo,
                 huella=huella({"caso": documento(estado.caso), "contexto": documento(estado.contexto),
@@ -589,7 +593,6 @@ class WorkflowOrdenes:
                 "plan": entrada.plan.model_dump() | {"citas": citas}, "revision_inspeccion": revision,
             })
             datos = Preparacion(evaluacion=entrada, autoridad=datos.autoridad)
-        estado = estado.model_copy(update={"id_acreditacion": trabajo_id, "revision_fuente": revision_fuente})
         if renovar:
             solicitud = preparar_solicitud(datos, "reevaluar_pendiente")
             return self._guardar(previo, estado.model_copy(update={"solicitud": solicitud}), "renovar_pendiente")

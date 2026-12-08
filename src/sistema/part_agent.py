@@ -398,7 +398,9 @@ class AgentePartes:
                     raise CorteEjecucion("salida_invalida")
                 return
             except (ModeloNoDisponible, TimeoutError):
-                if control.plazo_lectura() > _RESERVA_FALLBACK_S and control.reintentar():
+                # El residual no debe consumir otro turno si ya hay un borrador válido.
+                conservar_borrador = self._solo_residual and bool(turno.plan.filas) and turno.plan.mensaje is not None
+                if not conservar_borrador and control.plazo_lectura() > _RESERVA_FALLBACK_S and control.reintentar():
                     continue
                 motivo = "reintentos_agotados" if control.consumo.reintentos else "modelo_no_disponible"
             except PropuestaRechazada as error:

@@ -292,7 +292,7 @@ def _evaluar_transicion(orden, cmd, evaluacion, destino) -> DecisionAutomatica:
         or evaluacion.instante.astimezone(timezone.utc) != cmd.ts.astimezone(timezone.utc)
     ):
         raise TransicionInvalida("La decisión requiere una evaluación de esta revisión en el instante del comando")
-    decision = evaluar_aprobacion(evaluacion)
+    decision = evaluar_aprobacion(evaluacion, para_ejecucion=destino == EstadoOrden.aprobada)
     if cmd.accion != "reevaluar_pendiente" and decision.revision_inspeccion != orden.revision_inspeccion:
         raise TransicionInvalida("La evaluación cambió la revisión de la inspección")
     pendiente_local = cmd.accion == "enviar_revision" and decision.inspeccion_pendiente_local

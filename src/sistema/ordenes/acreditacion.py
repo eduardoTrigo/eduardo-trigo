@@ -35,6 +35,7 @@ class TrabajoAcreditacion(ContratoOrden):
 
 class HechosOperativos(ContratoOrden):
     continuidad: Hecho[ContinuidadVerificada] = Hecho[ContinuidadVerificada]()
+    impacto_inspeccion: Hecho[ContinuidadVerificada] | None = Field(default=None, exclude_if=lambda valor: valor is None)
     ejecutor: Hecho[Ejecutor] = Hecho[Ejecutor]()
     riesgo: Hecho[RiesgoEstructural] = Hecho[RiesgoEstructural]()
     aplicabilidad: Hecho[AplicabilidadTareas] = Hecho[AplicabilidadTareas]()
@@ -92,15 +93,20 @@ class AcreditadorOperativo:
             return None
         propuesta = trabajo.propuesta
         materiales = propuesta.materiales
-        if propuesta.tareas == ("I-VAL",) and materiales == () and len(hechos.requisitos_materiales) == 1:
-            requisito, = hechos.requisitos_materiales
-            if (requisito.equipo, requisito.tarea) == (propuesta.equipo, "I-VAL"):
-                materiales = requisito.repuestos.leer(instante, "planificacion") or materiales
+        if propuesta.tareas in (("I-VIB",), ("I-VAL",)) and materiales in (None, ()):
+            requisitos = [r for r in hechos.requisitos_materiales if (r.equipo, r.tarea) == (
+                propuesta.equipo, propuesta.tareas[0],
+            )]
+            if len(requisitos) == 1:
+                acreditados = requisitos[0].repuestos.leer(instante, "planificacion")
+                if acreditados is not None and (propuesta.tareas == ("I-VAL",) or not acreditados):
+                    materiales = acreditados
         plan = PlanOrden(equipo=propuesta.equipo, tareas=propuesta.tareas, materiales=materiales,
                          citas=propuesta.citas, aplicabilidad=hechos.aplicabilidad,
                          requisitos_materiales=hechos.requisitos_materiales)
         entrada = EvaluacionAprobacion(
             identidad=trabajo.identidad, instante=instante, plan=plan, catalogo=self.catalogo,
-            continuidad=hechos.continuidad, ejecutor=hechos.ejecutor, riesgo=hechos.riesgo,
+            continuidad=hechos.continuidad, impacto_inspeccion=hechos.impacto_inspeccion,
+            ejecutor=hechos.ejecutor, riesgo=hechos.riesgo,
         )
         return Preparacion(evaluacion=entrada, autoridad=self.autoridad)
