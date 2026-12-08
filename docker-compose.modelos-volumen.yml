@@ -1,4 +1,11 @@
 services:
+  ordenes-operativo:
+    volumes:
+      - type: volume
+        source: modelos_llm
+        target: /modelos
+        read_only: true
+
   ollama-llm:
     volumes: !override
       - type: volume

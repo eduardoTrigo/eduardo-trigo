@@ -16,7 +16,7 @@ Referencia 7/12/2026, `ab94c40`. Estados: acreditado (en alcance indicado), impl
 | E2 C/F09/F10 | Inspección fundada, raíz cruzada, deriva aislada; `diagnostico`, `workflow` | Parcial, tests; D2 50% | R02 P0 |
 | E2 C/D | Orden completa, tareas, parada, impacto, ejecutor, repuestos, stock/costo, eventos | Parcial; una orden medida | R02/R04 P0 |
 | E2 D1 | 5 reglas + motivos, límites 2499/2500, reserva, stock, propio; `reglas_aprobacion`, `servicio` | Parcial D1 100% muestra pequeña | R02/R05 P0 |
-| E2 multimodal | 5 clases visuales, daño grave, revisión humana, alerta independiente | Implementado sin acreditar; ensayos negativos, no integración real | R03 P0 |
+| E2 multimodal | 5 clases visuales, daño grave, revisión humana, alerta independiente | Paso visual integrado bajo activación explícita, veto probado con dobles | Contraste Q8_0, cinco clases, corte de enlace y seguridad bajo carga en R03 |
 | E2 durabilidad | Checkpoint PostgreSQL, correlation ID, mismo estado/ID tras apagón | Parcial; reinicio informado PR, F3 sin datos | R05 P0 |
 | E2 HITL | Planificador aprueba/rechaza, supervisor, inspector; `central` | Parcial: aprobación humana demostrada, otros roles por probar | R04 P0 |
 | E2 G1 | NotaCierre, voz, extracción tareas/repuestos/horas/prueba, Ejecutada | Implementado sin acreditar; G1 sin datos | R04 P0 |

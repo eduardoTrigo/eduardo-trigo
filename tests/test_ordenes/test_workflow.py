@@ -1,13 +1,23 @@
-import pytest
-from pydantic import ValidationError
+from datetime import timedelta
 from unittest.mock import Mock
 
+import pytest
+from pydantic import ValidationError
+from test_vision import salida, trabajo
+from test_vision_evidencia import caso_visual, contexto_visual
+
+from sistema.ordenes.checkpoint import CheckpointOrdenes, VERSION_WORKFLOW
+from sistema.ordenes.configuracion_modelo import CONTROL_COMPACTO
 from sistema.ordenes.modelos import PropuestaOrden
+from sistema.ordenes.persistencia import desde_jsonb, documento
+from sistema.ordenes.reglas_aprobacion import evaluar_aprobacion
 from sistema.ordenes.workflow import WorkflowOrdenes
 from sistema.ordenes.workflow_modelos import (
     CasoOrdenes, ContextoCaso, Diagnostico, EstadoWorkflow, Hallazgo, LimitesWorkflow, ReferenciaEvidencia,
     clasificar_diagnostico,
 )
+from sistema.vision_evidencia import aplicar_riesgo_visual, estado_riesgo_visual
+from sistema.vision_modelos import ConfiguracionVisionLocal, ConsumoVision, ObservacionVisualLocal, ResultadoVision
 
 
 @pytest.mark.parametrize(("ruta", "equipo", "hallazgos", "esperado"), [
@@ -70,3 +80,64 @@ def test_entrypoint_e1_por_defecto_y_laboratorio_explicito(monkeypatch):
     assert main.call_count == 1
     with pytest.raises(SystemExit, match="desconocido"):
         security_integrated.ejecutar(["--laboratorio"])
+
+
+def test_revision_del_inbox_conserva_veto_de_foto_grave(entrada, instante, monkeypatch):
+    configuracion = ConfiguracionVisionLocal(proveedor="ollama", endpoint="http://127.0.0.1:11434",
+                                             motor=CONTROL_COMPACTO, pesos="a" * 64,
+                                             prompt="vision-local.compacta.v1")
+    caso_id = entrada.identidad.correlation_id
+    evento_id = entrada.identidad.evento_ids[0]
+    t = trabajo(configuracion=configuracion, equipo=entrada.identidad.equipo_observado, correlation_id=caso_id,
+                evento_id=evento_id, capturada_en=instante, corte=instante)
+    resultado = ResultadoVision(trabajo=t, consumo=ConsumoVision(latencia_ms=1),
+                                observacion=ObservacionVisualLocal(**salida(
+                                    t, hallazgos=(), incertidumbres=(), contradicciones=(), evaluacion_estructural={
+                                    "estado": "indicios_graves", "componente": "acople",
+                                    "zona": "Frente del acople", "evidencia": "Separación irregular en el centro",
+                                })))
+    fuente = caso_visual(t)
+    ref = ReferenciaEvidencia(evento_id=evento_id, revision=t.revision)
+    caso = CasoOrdenes(correlation_id=caso_id, evento_id=evento_id, observado=t.equipo, origen="sensor",
+                      instante_evento=instante, recibidas=1, referencias=(ref,))
+    estado = EstadoWorkflow(caso=caso, limites=LimitesWorkflow())
+    previo = CheckpointOrdenes(thread_id=caso_id, correlation_id=caso_id, revision=0, nodo="vision",
+                              version_workflow=VERSION_WORKFLOW, estado=documento(estado),
+                              deadline=instante + timedelta(minutes=2))
+    flujo = WorkflowOrdenes(Mock(), Mock(), utc=lambda: instante, visualizar=Mock(return_value=(resultado,)))
+    flujo.checkpoints = Mock()
+    flujo.checkpoints.obtener.return_value = previo
+    monkeypatch.setattr(flujo, "_capturas", Mock())
+    monkeypatch.setattr(flujo, "_caso", Mock(return_value=caso))
+    monkeypatch.setattr("sistema.ordenes.workflow.seleccionar_evidencia", Mock(return_value=fuente))
+    observado = flujo._avanzar_vision(previo, estado)
+    guardado = desde_jsonb(EstadoWorkflow, observado.estado)
+    assert (observado.nodo, observado.revision) == ("contexto", 2)
+    assert guardado.resultados_visuales == (resultado,)
+    assert guardado.antecedentes_visuales == (t,)
+
+    contexto = contexto_visual(fuente, *guardado.resultados_visuales)
+    acreditada = aplicar_riesgo_visual(entrada, contexto)
+    assert {m.codigo for m in evaluar_aprobacion(acreditada).motivos} == {"danio_estructural_grave"}
+
+    # La nueva revisión puede quedar sin fotografía elegible. El antecedente sigue en el checkpoint.
+    contexto_caso = ContextoCaso(referencias=(ref,), diagnostico=contexto)
+    espera = flujo._cerrar(observado, guardado.model_copy(update={"contexto": contexto_caso}),
+                          "espera_evidencia", "hechos_operativos_ausentes")
+    flujo.checkpoints.obtener.return_value = espera
+    flujo._caso.return_value = caso.model_copy(update={"recibidas": 2})
+    nuevo = flujo._avanzar(caso_id)
+    recuperado = desde_jsonb(EstadoWorkflow, nuevo.estado)
+    assert nuevo.nodo == "vision" and recuperado.resultados_visuales == ()
+    assert recuperado.antecedentes_visuales == (t,)
+    sin_foto = contexto_visual(fuente.model_copy(update={"evidencias": (
+        fuente.evidencias[0].model_copy(update={"fotos": ()}),
+    )}))
+    vigente = aplicar_riesgo_visual(entrada, sin_foto, antecedentes=recuperado.antecedentes_visuales)
+    assert estado_riesgo_visual(vigente, sin_foto) == "grave_confirmado"
+    expirada = entrada.model_copy(update={"instante": instante + timedelta(hours=3)})
+    pendiente = aplicar_riesgo_visual(expirada, sin_foto, antecedentes=recuperado.antecedentes_visuales)
+    assert estado_riesgo_visual(pendiente, sin_foto, recuperado.antecedentes_visuales) == "indicios_danio"
+    f10 = Diagnostico(ruta="f10", observado=t.equipo, motivo="Contraste instrumental", referencias=(ref,))
+    decision = flujo._despues_diagnostico(nuevo, recuperado, f10)
+    assert (decision.nodo, decision.estado["motivo"]) == ("espera_evidencia", "danio_estructural_grave")

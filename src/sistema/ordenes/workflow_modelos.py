@@ -19,7 +19,7 @@ from sistema.ordenes.reglas_aprobacion import EvaluacionAprobacion
 from sistema.ordenes.servicio import SolicitudComando
 from sistema.plant_tool_models import Codigo, Sha256
 from sistema.vision_evidencia import coincide_vision, resultados_visuales
-from sistema.vision_modelos import ConfiguracionVisionLocal
+from sistema.vision_modelos import ConfiguracionVisionLocal, ResultadoVision, TrabajoVision
 
 
 MAX_EVIDENCIAS = 100
@@ -148,6 +148,12 @@ class EstadoWorkflow(ContratoOrden):
     pasos: Revision = 0
     activo_ms: Revision = 0
     contexto: ContextoCaso | None = None
+    resultados_visuales: Annotated[tuple[ResultadoVision, ...], Field(max_length=6)] = Field(
+        default=(), exclude_if=lambda valor: not valor,
+    )
+    antecedentes_visuales: Annotated[tuple[TrabajoVision, ...], Field(max_length=MAX_EVIDENCIAS)] = Field(
+        default=(), exclude_if=lambda valor: not valor,
+    )
     diagnostico: Diagnostico | None = None
     primera_huella: Identificador | None = None
     correccion: Motivo | None = None
@@ -166,7 +172,8 @@ class EstadoWorkflow(ContratoOrden):
 
 
 class AdaptadoresWorkflow(Protocol):
-    def contextualizar(self, caso: CasoOrdenes, evidencia: tuple[CapturaEscalado, ...], plazo: float) -> ContextoCaso: ...
+    def contextualizar(self, caso: CasoOrdenes, evidencia: tuple[CapturaEscalado, ...], plazo: float, *,
+                       resultados_visuales: tuple[ResultadoVision, ...] = ()) -> ContextoCaso: ...
 
     def diagnosticar(self, caso: CasoOrdenes, contexto: ContextoCaso, correccion: str | None,
                      plazo: float) -> Diagnostico: ...
@@ -212,7 +219,15 @@ def clasificar_diagnostico(observado: str, contexto: ContextoCaso, diagnostico: 
             visuales = tuple(r for r in resultados_visuales(contexto.diagnostico) if r.trabajo.equipo == observado)
             if any(r.estado_visual == "grave" for r in visuales):
                 return "espera_evidencia", "danio_estructural_grave"
-            if any(isinstance(r.trabajo.configuracion, ConfiguracionVisionLocal) and r.revision_humana for r in visuales):
+            evidencias = contexto.diagnostico.contexto.entrada_actual.caso.evidencias
+            fotos_resueltas = {(r.trabajo.evento_id, r.trabajo.ruta) for r in visuales
+                               if r.observacion and not r.revision_humana}
+            if (any(isinstance(r.trabajo.configuracion, ConfiguracionVisionLocal) and r.revision_humana for r in visuales)
+                    or any(
+                        any((e.evento_id, f.ruta) not in fotos_resueltas for f in e.fotos)
+                        or (not e.fotos and e.detalle.get("estado_fotos") == "con_referencias")
+                        for e in evidencias if e.equipo == observado
+                    )):
                 return "espera_evidencia", "riesgo_estructural_no_verificado"
         sensores = {h.referencia for h in hallazgos if h.tipo == "f10" and h.equipo == observado
                     and h.referencia in diagnostico.referencias}
