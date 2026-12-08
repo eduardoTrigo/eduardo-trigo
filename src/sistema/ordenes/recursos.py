@@ -147,7 +147,7 @@ def _bloquear_bombas(db, compromiso: CompromisoBombas) -> None:
 
 
 def capturar_recursos(db, entrada: EvaluacionAprobacion, plan: PlanPublicable, almacen: Almacen,
-                      vigente_en: datetime | None = None) -> Recursos:
+                      vigente_en: datetime | None = None, *, para_ejecucion: bool = True) -> Recursos:
     """Acotar la aprobación a hechos actuales y compromisos que controla PostgreSQL."""
     instante = max(entrada.instante, vigente_en) if vigente_en is not None else entrada.instante
     # Bajo READ COMMITTED la consulta posterior al bloqueo ve el commit del competidor anterior.
@@ -176,7 +176,7 @@ def capturar_recursos(db, entrada: EvaluacionAprobacion, plan: PlanPublicable, a
             materiales.append(elegido)
 
     entrada = entrada.model_copy(update={"inventario": tuple(inventario)})
-    decision = evaluar_aprobacion(entrada)
+    decision = evaluar_aprobacion(entrada, para_ejecucion=para_ejecucion)
     bombas, motivo = _compromiso_bombas(entrada, plan, decision)
     if motivo:
         faltantes.append(motivo)
@@ -194,7 +194,7 @@ def capturar_recursos(db, entrada: EvaluacionAprobacion, plan: PlanPublicable, a
             reserva = impacto.reserva.model_copy(update={"comprometida": True})
             continuidad = entrada.continuidad.model_copy(update={"valor": impacto.model_copy(update={"reserva": reserva})})
             entrada = entrada.model_copy(update={"continuidad": continuidad})
-            decision = evaluar_aprobacion(entrada)
+            decision = evaluar_aprobacion(entrada, para_ejecucion=para_ejecucion)
     return Recursos(entrada, decision, tuple(materiales), bombas, tuple(faltantes))
 
 

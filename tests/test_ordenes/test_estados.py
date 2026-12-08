@@ -147,7 +147,8 @@ def test_servicio_conserva_el_alcance_de_antecedentes_graves(entrada, instante, 
                                  autoridad=autoridad("planificador" if accion == "aprobar" else "sistema"))
     recursos = SimpleNamespace(entrada=evaluacion, decision=evaluar_aprobacion(evaluacion), faltantes=(),
                                materiales=(), comprometer=Mock())
-    monkeypatch.setattr("sistema.ordenes.servicio.capturar_recursos", lambda *_: recursos)
+    capturar = Mock(return_value=recursos)
+    monkeypatch.setattr("sistema.ordenes.servicio.capturar_recursos", capturar)
     repo = RepositorioOrdenes(None)
     monkeypatch.setattr(repo, "_snapshot", lambda *_: graves[0])
     monkeypatch.setattr(repo, "_avanzar", Mock())
@@ -157,6 +158,7 @@ def test_servicio_conserva_el_alcance_de_antecedentes_graves(entrada, instante, 
     db.execute.return_value.fetchall.return_value = [(documento(h),) for h in historicas]
 
     resultado = ServicioOrdenes(repo)._ejecutar(db, orden, solicitud)
+    capturar.assert_called_once_with(db, evaluacion, orden.plan, solicitud.almacen, None, para_ejecucion=True)
     assert resultado.orden == orden and resultado.bloqueo == "riesgo_estructural_no_resuelto"
     recursos.comprometer.assert_not_called()
     repo._encolar.assert_not_called()

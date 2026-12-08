@@ -104,6 +104,7 @@ class EvaluacionAprobacion(ContratoOrden):
     plan: PlanOrden
     catalogo: CatalogoOrdenes
     continuidad: Hecho[ContinuidadVerificada] = Hecho[ContinuidadVerificada]()
+    impacto_inspeccion: Hecho[ContinuidadVerificada] | None = Field(default=None, exclude_if=lambda valor: valor is None)
     inventario: Annotated[tuple[InventarioMaterial, ...], Field(max_length=100)] = ()
     ejecutor: Hecho[Ejecutor] = Hecho[Ejecutor]()
     riesgo: Hecho[RiesgoEstructural] = Hecho[RiesgoEstructural]()
@@ -385,12 +386,12 @@ def _resultado(regla: Regla, motivos: list[MotivoAprobacion], *incumplimientos: 
     return ResultadoRegla(regla=regla, resultado=resultado)
 
 
-def evaluar_aprobacion(entrada: EvaluacionAprobacion) -> DecisionAutomatica:
-    """Evaluar las cinco reglas y el riesgo sin IO ni reloj implícito."""
+def evaluar_aprobacion(entrada: EvaluacionAprobacion, *, para_ejecucion: bool = False) -> DecisionAutomatica:
+    """Evaluar reglas y riesgo. La ejecución exige continuidad operativa acreditada."""
     if not isinstance(entrada, EvaluacionAprobacion):
         raise TypeError("Se requiere un snapshot de evaluación de órdenes")
     with localcontext(Context(prec=48)):
-        return _evaluar(EvaluacionAprobacion.model_validate(entrada))
+        return _evaluar(EvaluacionAprobacion.model_validate(entrada), para_ejecucion=para_ejecucion)
 
 
 def riesgo_acreditado(entrada: EvaluacionAprobacion) -> RiesgoEstructural | None:
@@ -443,7 +444,7 @@ def riesgo_resuelto(
     return True
 
 
-def _evaluar(entrada: EvaluacionAprobacion) -> DecisionAutomatica:
+def _evaluar(entrada: EvaluacionAprobacion, *, para_ejecucion: bool) -> DecisionAutomatica:
     tareas, motivos_tareas = _verificar_tareas(entrada)
     completas = bool(tareas) and all(m.codigo == "tarea_no_estandar" for m in motivos_tareas)
     detiene = any(t.detiene for t in tareas) if completas else None
@@ -481,6 +482,19 @@ def _evaluar(entrada: EvaluacionAprobacion) -> DecisionAutomatica:
     )
     if entrada.revision_inspeccion is not None:
         motivos += (MotivoAprobacion(codigo="inspeccion_revision_humana"),)
+    impacto_presentacion = None
+    if (
+        reduce is None and detiene is not None and not para_ejecucion
+        and entrada.revision_inspeccion is not None and entrada.impacto_inspeccion is not None
+    ):
+        origen = "planta" if detiene else "planificacion"
+        impacto = entrada.impacto_inspeccion.leer(entrada.instante, origen)
+        if impacto is not None and (impacto.equipo, impacto.tareas, impacto.detiene_equipo) == (
+            entrada.plan.equipo, entrada.plan.tareas, detiene,
+        ):
+            reduce = impacto.reduce_inyeccion
+            if reduce is not None:
+                impacto_presentacion = entrada.impacto_inspeccion
     plan = None
     if detiene is not None and reduce is not None and ejecutor is not None and repuestos is not None:
         plan = PlanPublicable(
@@ -490,9 +504,10 @@ def _evaluar(entrada: EvaluacionAprobacion) -> DecisionAutomatica:
     fuentes = tuple(dict.fromkeys(
         o.fuente for o in (
             entrada.continuidad, entrada.ejecutor, entrada.riesgo, entrada.plan.tarea_manual, entrada.plan.aplicabilidad,
+            impacto_presentacion,
             *(r.repuestos for r in entrada.plan.requisitos_materiales),
             *(i.saldo for i in entrada.inventario),
-        ) if o.fuente is not None
+        ) if o is not None and o.fuente is not None
     ))
     estado = EstadoOrden.aprobada if plan and not motivos else EstadoOrden.pendiente
     return DecisionAutomatica(

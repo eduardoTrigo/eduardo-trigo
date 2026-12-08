@@ -452,7 +452,9 @@ class ServicioOrdenes:
             if plan is None:
                 decision = evaluar_aprobacion(entrada)
             else:
-                recursos = capturar_recursos(db, entrada, plan, solicitud.almacen, vigente_en)
+                recursos = capturar_recursos(
+                    db, entrada, plan, solicitud.almacen, vigente_en, para_ejecucion=aprobacion,
+                )
                 entrada, decision = recursos.entrada, recursos.decision
             if reevaluar and decision.plan_publicable is None:
                 return ResultadoComando(orden=actual, evaluacion=decision, bloqueo="evaluacion_pendiente")
