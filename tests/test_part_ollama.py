@@ -33,12 +33,13 @@ def _servidor(respuesta=None, *, version=VERSION, digest=DIGEST, chat=None):
     return ExtraccionOllama("http://ollama-llm:11434", transporte=httpx.MockTransport(responder))
 
 
-def test_ollama_contrato_estructurado_y_limites():
+@pytest.mark.parametrize(("perfil", "ventana"), [("historico", 8192), ("historico-compacto", 4096)])
+def test_ollama_contrato_estructurado_y_limites(perfil, ventana, monkeypatch):
     async def chat(datos):
         assert datos["model"] == MODELO and datos["runner"] == "llamacpp"
         assert datos["stream"] is datos["think"] is datos["truncate"] is datos["shift"] is False
         assert datos["options"] == {
-            "temperature": 0, "num_ctx": 8192, "num_predict": 900, "num_thread": 1, "num_gpu": 0,
+            "temperature": 0, "num_ctx": ventana, "num_predict": 900, "num_thread": 1, "num_gpu": 0,
         }
         assert list(datos["format"]["properties"]) == ["filas"]
         assert datos["format"]["additionalProperties"] is False
@@ -48,7 +49,10 @@ def test_ollama_contrato_estructurado_y_limites():
         assert usuario == {"role": "user", "content": CONTEXTO}
         return httpx.Response(200, json=RESPUESTA)
 
-    proveedor = _servidor(chat=chat)
+    monkeypatch.setenv("PIA3_LLM_PARTES_RESIDUAL", "1")
+    monkeypatch.setenv("PIA3_ORDENES_MODELO", perfil)
+    proveedor = proveedor_experimental()
+    proveedor._transporte = _servidor(chat=chat)._transporte
     salida = SalidaModelo.model_validate(proveedor.extraer(CONTEXTO, timeout=0.5, max_tokens=900))
     assert salida.filas == []
     assert (salida.tokens_entrada, salida.tokens_salida) == (120, 20)

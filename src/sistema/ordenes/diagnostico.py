@@ -14,10 +14,10 @@ from sistema.contexto_diagnostico import CORPUS_DIAGNOSTICO
 from sistema.ordenes.catalogo import cargar_catalogo_ordenes, consolidar_repuestos
 from sistema.ordenes.diagnostico_modelos import (
     AnalisisMantenimiento, CausaProbable, DecisionCompacta, HipotesisBreve, JuicioBreve, JuicioSemantico,
-    ReferenciaEvidencia, RevisionCompacta,
+    ReferenciaEvidencia,
 )
 from sistema.ordenes.diagnostico_prompt import (
-    DIAGNOSTICAR_BREVE, DIAGNOSTICO_COMPACTO, REVISAR_BREVE, REVISOR_COMPACTO, presentar, presentar_general,
+    DIAGNOSTICAR_BREVE, DIAGNOSTICO_COMPACTO, REVISAR_BREVE, presentar, presentar_general,
     presentar_inspeccion_compacta,
 )
 from sistema.ordenes.modelos import PropuestaOrden
@@ -29,6 +29,7 @@ from sistema.rag_corpus import INSPECCION_POR_VARIABLE
 
 
 PROMPT_DIAGNOSTICO = "diagnostico.v2"
+PROMPT_DIAGNOSTICO_ACOTADO = "diagnostico-acotado.v1"
 PROMPT_REVISOR = "revision.v2"
 PROMPT_INSPECCION = "inspeccion-breve.v2"
 PROMPT_REVISOR_BREVE = "revision-breve.v4"
@@ -214,6 +215,11 @@ class AdaptadorDiagnostico:
                     and not entrada.raiz_candidata and contexto.corroboraciones
                     and all(p.hallazgo.tipo == "inspeccion" for p in contexto.corroboraciones))
 
+    def usa_revision_compacta(self, diagnostico):
+        return (self.inspeccion_compacta and diagnostico is not None and diagnostico.ruta == "inspeccion"
+                and diagnostico.traza is not None
+                and diagnostico.traza.prompt == PROMPT_INSPECCION_COMPACTA)
+
     def contextualizar(self, caso, evidencia, plazo):
         contexto = self.lecturas.contextualizar(caso, evidencia, plazo)
         entrada = _entrada(caso, contexto)
@@ -245,15 +251,24 @@ class AdaptadorDiagnostico:
         entrada = _entrada(caso, contexto)
         if entrada is None:
             return Diagnostico(ruta="insuficiente", observado=caso.observado, motivo="contexto_fuera_del_caso")
+        if not any(e.estado != "sin_detalle" for e in entrada.evidencias):
+            return Diagnostico(ruta="insuficiente", observado=caso.observado, motivo="sin_evidencia_b1")
         etapa = "correccion" if correccion else "diagnostico"
-        if self.inspeccion_compacta:
-            return self._diagnosticar_compacto(caso, contexto, entrada, correccion, plazo)
+        if self.inspeccion_compacta and not correccion:
+            corte = self._evaluar_corte_compacto(caso, contexto, entrada)
+            if corte is not None:
+                return self._diagnosticar_compacto(caso, contexto, corte, plazo)
         if self.usa_contrato_breve(caso, contexto):
             analisis, traza = self._diagnosticar_inspeccion(caso, contexto, entrada, etapa, correccion, plazo)
         else:
+            if self.revision_acotada:
+                datos, _ = presentar(contexto, _cita_elegible, correccion=correccion, tope_extractos=3)
+                prompt = PROMPT_DIAGNOSTICO_ACOTADO
+            else:
+                datos = presentar_general(contexto, _cita_elegible, correccion=correccion)
+                prompt = PROMPT_DIAGNOSTICO
             analisis, traza = self._inferir(
-                caso.correlation_id, etapa, PROMPT_DIAGNOSTICO, _ANALIZAR,
-                presentar_general(contexto, _cita_elegible, correccion=correccion), AnalisisMantenimiento, plazo,
+                caso.correlation_id, etapa, prompt, _ANALIZAR, datos, AnalisisMantenimiento, plazo,
             )
         fallo = validar_diagnostico(caso, contexto, analisis, self.catalogo)
         if fallo in {"identidad_incompatible", "evidencia_no_presente"}:
@@ -294,10 +309,7 @@ class AdaptadorDiagnostico:
         presentacion = presentar_inspeccion_compacta(e, ficha, contexto, _cita_elegible)
         return (*presentacion, ref, tarea) if presentacion else None
 
-    def _diagnosticar_compacto(self, caso, contexto, entrada, correccion, plazo):
-        corte = self._evaluar_corte_compacto(caso, contexto, entrada) if not correccion else None
-        if corte is None:
-            return Diagnostico(ruta="insuficiente", observado=caso.observado, motivo="fuera_del_alcance_compacto")
+    def _diagnosticar_compacto(self, caso, contexto, corte, plazo):
         datos, citas, ref, tarea = corte
         decision, traza = self._inferir(
             caso.correlation_id, "diagnostico", PROMPT_INSPECCION_COMPACTA, DIAGNOSTICO_COMPACTO,
@@ -362,13 +374,13 @@ class AdaptadorDiagnostico:
             diagnostico.ruta, diagnostico.observado, diagnostico.raiz, diagnostico.propuesta
         ) or tuple(diagnostico.referencias) != _referencias(analisis):
             return RevisionCandidato(favorable=False, motivo="analisis_inconsistente", capa="determinista")
-        compacto = self.inspeccion_compacta and analisis.ruta == "inspeccion"
+        compacto = self.usa_revision_compacta(diagnostico)
         fallo = validar_diagnostico(caso, contexto, analisis, self.catalogo, cita_inspeccion=compacto)
         if fallo:
             logger.info("revision_diagnostico correlation_id=%s capa=determinista motivo=%s", caso.correlation_id, fallo)
             return RevisionCandidato(favorable=False, motivo=fallo, capa="determinista")
         if compacto:
-            return self._revisar_compacto(caso, contexto, analisis, plazo)
+            return self._revisar_compacto(caso, contexto, analisis)
         if self.usa_contrato_breve(caso, contexto, diagnostico):
             datos, visibles = presentar(contexto, _cita_elegible, propuesta=analisis)
             if any(c not in visibles for causa in analisis.causas for c in causa.citas):
@@ -387,21 +399,16 @@ class AdaptadorDiagnostico:
         return RevisionCandidato(favorable=juicio.veredicto == "favorable", motivo=juicio.motivo, veredicto=juicio.veredicto,
                                  capa="semantica", traza=traza)
 
-    def _revisar_compacto(self, caso, contexto, analisis, plazo):
-        propuesta = analisis.propuesta
-        if analisis.ruta != "inspeccion" or propuesta is None:
-            return RevisionCandidato(favorable=False, motivo="revision_compacta_sin_candidato", capa="determinista")
+    def _revisar_compacto(self, caso, contexto, analisis):
         corte = self._corte_revision_inspeccion(caso, contexto, analisis)
         if corte is None:
             return RevisionCandidato(favorable=False, motivo="corte_compacto_incompatible", capa="determinista")
         if not corte[1]:
             return RevisionCandidato(favorable=False, motivo="falta_respaldo_documental_inspeccion", capa="determinista")
-        datos = corte[0] + (" Propuesta cita c1." if propuesta.citas else " Propuesta sin citas; verifica c1.")
-        juicio, traza = self._inferir(caso.correlation_id, "revisor", PROMPT_REVISOR_COMPACTO, REVISOR_COMPACTO,
-                                     datos, RevisionCompacta, plazo)
-        veredicto = ("incierto", "favorable", "desfavorable")[juicio.root]
-        return RevisionCandidato(favorable=juicio.root == 1, motivo=f"Revisión semántica: {veredicto}",
-                                 veredicto=veredicto, capa="semantica", traza=traza)
+        logger.info("revision_diagnostico correlation_id=%s capa=determinista alcance=inspeccion_documentada",
+                    caso.correlation_id)
+        return RevisionCandidato(favorable=True, motivo="Medición sostenida y procedimiento vigente verificados",
+                                 capa="determinista", alcance="inspeccion_documentada")
 
     def _corte_revision_inspeccion(self, caso, contexto, analisis):
         entrada = _entrada(caso, contexto)
@@ -418,7 +425,7 @@ class AdaptadorDiagnostico:
     def citas_inspeccion_revisable(self, caso, contexto, diagnostico):
         """Reproduce las comprobaciones exactas del reviewer sin una nueva inferencia."""
         analisis = diagnostico.analisis
-        if (not self.inspeccion_compacta or contexto is None or analisis is None or diagnostico.ruta != "inspeccion"
+        if (not self.usa_revision_compacta(diagnostico) or contexto is None or analisis is None
                 or analisis.ruta != "inspeccion" or analisis.propuesta is None
                 or (diagnostico.observado, diagnostico.raiz, diagnostico.propuesta, diagnostico.referencias)
                 != (analisis.observado, analisis.raiz, analisis.propuesta, _referencias(analisis))

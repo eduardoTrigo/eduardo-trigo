@@ -6,6 +6,7 @@ Fuentes: enunciado A/B, Anexo 1, contrato MQTT y rúbrica A/B/F. Componentes: `s
 - `planta/recorridas`: NotaRecorrida; descargar audio/fotos por API local. Whisper small CPU INT8; hora del mensaje, no reloj del host. `FilaParte` estricta: una fila por equipo/variable, unidad, valor, observación y fotos pertinentes. Aliases y unidades del catálogo; aclarar ambigüedad real, diferencial ambiguo y lectura fuera de histórico de 45 días.
 - Tablet `sistema/tablet`: borrador, opciones cuando correspondan; `planta/respuestas` texto o voz. Corrección conserva otras filas y exige confirmación de la revisión activa. Notas VIVO pueden no contener datos. No inventar valores; respuestas vencidas o duplicadas no alteran el estado vigente.
 - Extracción actual por reglas y ruta residual Qwen cuando se activa. LangChain y structured output validado para lo agéntico; fallback explícito, no confundir una salida parcial con éxito. Presupuestos y límites internos revisables según mediciones, sin loops infinitos.
+- En Compose, el perfil `historico-compacto` comparte la ventana Ollama de 4096 tokens entre el diagnóstico y la extracción residual del parte. Se conservan el digest, la validación estricta y los límites de ejecución de cada tarea.
 - SQLite: identidad de nota, revisiones, respuestas, fotos por hash y outbox en transacciones; PostgreSQL memoria conversacional versionada. Reconciliar revisiones sin sobreescribir una más nueva; retención propuesta histórica de 90 días desde cierre conocido, no limpieza automática sin autorización.
 
 ## B1 determinista

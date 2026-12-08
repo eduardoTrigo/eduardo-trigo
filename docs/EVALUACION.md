@@ -32,6 +32,24 @@ B1: TK-301 sin publicación y notas sin confirmar; D2 B-102 sin orden. Ningún c
 
 - **CI del PR #78.** 1586 pruebas aprobadas, 148 omitidas y 0 fallos. Gitleaks, Ruff, Bandit, pip-audit y las validaciones Docker Compose satisfactorias. Los 41 documentos históricos fueron verificados mediante hashes Git, sin diferencias.
 
+## E2-R02 — evidencia dirigida del issue #65
+
+8/12/2026 (Buenos Aires), diff sobre `3336f06`. Simulador y Mosquitto reales en LAN aislada con SQLite y PostgreSQL propios. Contrato 0.2.0, corpus `83cfec46e9d62b88fcf0ee2767f794fa0fd64ce7277ad41e1d0ccfd20991d1a2`, Ollama 0.40.19 y Qwen3.5 2B Q8_0 desde el volumen local de solo lectura. Se conservó el perfil `historico-compacto` (digest `0689d44085e06d165161a8a9a1731344278cfb5aade63a3c3dbdb48ab54b130a`, 4096 de ventana, 4 CPU y 7,4375 GiB agregados, cero GPU).
+
+| Caso | Evidencia | Resultado |
+|---|---|---|
+| B1 B-101, B-102 y TK-301 | Borrador con filas sintéticas, confirmación por MQTT y límites de `/api/planta` | B-101 110 kg/cm² publicó `SinNovedad`. B-102 132 kg/cm² publicó `Escalado` por umbral 125. TK-301 quedó `Indeterminado/sin_limites`. El catálogo público declara el nivel como lectura local y carece de umbral. |
+| B-101, I-VIB | Escenario `contratista`, F03 introducida mediante el control oficial del simulador, serie MQTT real | B1 escaló tras 120 s simulados, con 8,82 mm/s frente a 7,1. Qwen propuso inspección en 12,893 s (233 tokens de entrada y 2 de salida). Reviewer determinista favorable con MBP-4 §§5.1, 13.2 y 13.3. `OT-e5b21894659b5d6d9675d97bbb5520a6` se publicó con acuse MQTT en `Borrador` y `PendienteAprobacion` para Servipat. El checkpoint dejó constancia de tarea no estándar, ejecutor externo y riesgo estructural sin verificar. |
+| B-102, I-VAL | Serie de descarga sintética, límites oficiales y recuperación FTS real | Qwen propuso `I-VAL` en 10,825 s. Reviewer determinista favorable con las tres secciones MBP-4. La sonda concluyó antes de acreditar hechos de dominio o emitir órdenes. La extracción residual y esta llamada usaron 4096 en el mismo runner. |
+| F09 | Presión de succión de B-102 y diferencial de F-201A sintéticos, con contexto del simulador y corpus | El Context Builder identificó a F-201A como candidato y verificó MBP-4 §6.11. El diagnóstico acotado estimó 2639 tokens y agotó el plazo de 60 s. La relación causal operativa quedó sin acreditar. |
+| F10 | Alarma sintética de un sensor sin contraste local corroborado | El diagnóstico acotado estimó 3065 tokens y agotó el plazo de 60 s. Las pruebas con dobles verificaron que la deriva corroborada y aislada termina sin orden y que una anomalía coexistente o la falta de corroboración mantiene la espera. |
+
+- El modo compacto anterior descartaba un parte confirmado antes de inferir y podía agotar cuotas al recibir revisiones parciales. Al abrir la ruta general, el primer contexto B-102 estimó 4214 tokens sobre 3600. En las llamadas posteriores se observaron recargas del runner al alternar 8192 en partes y 4096 en el diagnóstico. El perfil operativo comparte 4096 entre estos dos consumidores y mantiene los límites de inferencia.
+- S1 con audio local y MQTT se publicó en 9,054 s durante la validación. Las pruebas con dobles cubren picos, ausencia de límites, citas ausentes, vencidas o inaplicables, BOM, inspecciones y las cinco reglas de aprobación. La corrida focalizada final obtuvo 511 aprobadas, 43 omitidas por integraciones condicionadas y 0 fallos. Pasaron Ruff, `pip check`, `git diff --check` y Compose.
+- F09 y F10 quedaron pendientes de un diagnóstico real con corroboración suficiente. La siguiente estrategia es seleccionar por caso el contraste temporal y sus citas antes de inferir, y pedir una salida tipada breve que referencie esas fuentes. Conservar abstención y revisión humana cuando falte una fuente autorizada. La regresión completa, CI y el corrector siguen a cargo del alumno.
+
+Desde PowerShell en la raíz del repo, `docker logs pia3-e2-r02-dirigido-ordenes-operativo-1` permite cotejar `INC-10891d09867a597996ce59dd675a037a`, el diagnóstico compacto y el checkpoint pendiente. Las sondas locales y sus salidas están en el directorio ignorado `tmp/e2-r02-lab`.
+
 ## RAG (E1/E2 reutilizable en E3)
 71 preguntas, #67 histórico; latencia p95 según ese ensayo:
 | Método | Hit@5 | Recall@5 | p95 |

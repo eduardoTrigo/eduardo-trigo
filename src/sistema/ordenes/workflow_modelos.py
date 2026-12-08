@@ -102,11 +102,14 @@ class RevisionCandidato(ContratoOrden):
     capa: Literal["determinista", "semantica"] | None = Field(default=None, exclude_if=lambda valor: valor is None)
     traza: TrazaInferencia | None = Field(default=None, exclude_if=lambda valor: valor is None)
     veredicto: VeredictoSemantico | None = Field(default=None, exclude_if=lambda valor: valor is None)
+    alcance: Literal["inspeccion_documentada"] | None = Field(default=None, exclude_if=lambda valor: valor is None)
 
     @model_validator(mode="after")
     def veredicto_coherente(self):
         if self.veredicto is not None and (self.capa != "semantica" or self.favorable != (self.veredicto == "favorable")):
             raise ValueError("El veredicto debe corresponder a la decisión semántica")
+        if self.alcance is not None and (self.capa != "determinista" or not self.favorable or self.traza is not None):
+            raise ValueError("La inspección documentada requiere verificación determinista favorable")
         return self
 
 

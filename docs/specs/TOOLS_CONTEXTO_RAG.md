@@ -8,6 +8,8 @@ Consultas de equipos, historian, historial de órdenes, inventario, stock, mater
 ## Context Engineering
 Construir contexto tipado por tarea, incidente, equipo y revisión. Separar instrucciones de datos no confiables (voz, manuales, historial, fotos). Seleccionar parte confirmado, evidencia B1, historial y tendencias relevantes, citas y hechos autorizados. Conservar corte temporal, calidad, cobertura, procedencia, vigencia y motivos de faltantes. No mezclar referencias futuras o ajenas. Compactar priorizando evidencia útil; no truncar silenciosamente datos necesarios para una decisión. Registrar presupuesto y abstención.
 
+La presentación operativa del diagnóstico general usa hasta tres extractos elegibles y conserva las referencias B1, el historial disponible, las contradicciones y las faltas de fuente. El checkpoint conserva el contexto completo validado para el caso. El límite de entrada y los plazos del perfil siguen vigentes cuando la evidencia acotada supera el presupuesto.
+
 ## Ingesta y retrieval
 - PostgreSQL 16/pgvector, migración 003; corpus oficial versionado, chunks con fabricante, equipo, documento, sección, cita y vigencia. Conservar revisiones históricas, excluir Rev. C vencida y secciones ajenas (TX-250/500, FC-24/96, PIA-1/2). Códigos de fabricante a F01–F10 según MBP-4 §6.
 - BGE-M3 F16 1024 dimensiones acreditado en laboratorio (701 vectores). FTS operativo actual; coseno y RRF medidos, no acreditar su activación por mera presencia de índice. Selección según evidencia y presupuesto; verificar citas exactas, aplicabilidad y contenido. Cada conclusión referencia evidencia y sección real.

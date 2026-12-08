@@ -354,8 +354,8 @@ def test_inspeccion_compacta_respeta_abstencion_y_citas(decision, tarea, vigente
     llamadas = []
     respuestas = [{"message": {"role": "assistant", "content": str(decision)},
                    "prompt_eval_count": 201, "eval_count": 2},
-                  {"message": {"role": "assistant", "content": "1"},
-                   "prompt_eval_count": 215, "eval_count": 2}]
+                  AnalisisMantenimiento(ruta="insuficiente", observado=caso.observado,
+                                        motivo="Sin corroboración").model_dump_json()]
     adaptador = AdaptadorDiagnostico(ContextoEnsayo((fuente,)), mock_ollama(respuestas, llamadas),
                                     inspeccion_compacta=True)
     contexto = adaptador.contextualizar(caso, (evento,), monotonic() + 3)
@@ -371,22 +371,31 @@ def test_inspeccion_compacta_respeta_abstencion_y_citas(decision, tarea, vigente
         assert not revision.favorable and revision.motivo == "falta_respaldo_documental_inspeccion"
         sin_corrob = contexto.model_copy(update={"corroboraciones": ()})
         assert adaptador.diagnosticar(caso, sin_corrob, None, monotonic() + 3).ruta == "insuficiente"
-        assert len(llamadas) == 1
+        assert len(llamadas) == 2 and llamadas[1]["options"]["num_predict"] > 8
 
 
-@pytest.mark.parametrize(("limite", "juicio"), [(7.1, 1), (7.1, 0), (7.1, 2), (7.0, 1)])
-def test_inspeccion_compacta_vincula_umbral_tarea_y_procedimiento(limite, juicio):
+@pytest.mark.parametrize(("variable", "tarea", "unidad", "alarma", "fila", "ficha", "procedimiento"), [
+    ("vibracion", "I-VIB", "mm/s", 7.1, "B-101 | Vibración | mm/s | - | 7,1 | 11,2",
+     "I-VIB | Análisis con colector | No | 1 | contratista", "P-11"),
+    ("presion_descarga", "I-VAL", "kg/cm2", 125, "B-101 | Presión de descarga | kg/cm2 | 95 | 125 | -",
+     "I-VAL | Revisión de válvulas | Sí | 2 | propio", "P-09"),
+])
+@pytest.mark.parametrize(("umbral_coincide", "decision"), [(True, 1), (True, 2), (False, 2)])
+def test_inspeccion_compacta_vincula_umbral_tarea_y_procedimiento(
+    variable, tarea, unidad, alarma, fila, ficha, procedimiento, umbral_coincide, decision,
+):
+    limite = alarma if umbral_coincide else alarma - 1
     muestras = [{"ts": (CORTE - timedelta(seconds=segundos)).isoformat(), "nivel": "alta", "calidad": "buena",
-                 "valor_canonico": 8, "unidad_canonica": "mm/s", "alarma_alta": limite}
+                 "valor_canonico": alarma + 1, "unidad_canonica": unidad, "alarma_alta": limite}
                 for segundos in (120, 60, 0)]
-    evento = captura("compacta", ts=CORTE, variable="vibracion",
+    evento = captura("compacta", ts=CORTE, variable=variable,
                      episodio={"direccion": "alta", "evidencia": muestras})
     caso = _caso(evento)
-    alcance = AlcanceInspeccion(variable="vibracion", tarea="I-VIB", modelo="TX-350")
+    alcance = AlcanceInspeccion(variable=variable, tarea=tarea, modelo="TX-350")
     textos = (
-        "TAG | Variable | Unidad | Alarma baja | Alarma alta | Disparo\nB-101 | Vibración | mm/s | - | 7,1 | 11,2",
-        "Código | Tarea | Detiene | Horas | Ejecutor\nI-VIB | Análisis con colector | No | 1 | contratista",
-        "Tarea | Procedimiento del fabricante\nI-VIB | TX-350 P-11",
+        f"TAG | Variable | Unidad | Alarma baja | Alarma alta | Disparo\n{fila}",
+        f"Código | Tarea | Detiene | Horas | Ejecutor\n{ficha}",
+        f"Tarea | Procedimiento del fabricante\n{tarea} | TX-350 {procedimiento}",
     )
     documentos = []
     for posicion, (cita, texto) in enumerate(zip(CITAS_INSPECCION_MBP, textos, strict=True), 1):
@@ -402,36 +411,41 @@ def test_inspeccion_compacta_vincula_umbral_tarea_y_procedimiento(limite, juicio
             huella_contenido=item.huella_contenido(),
         )))
     llamadas = []
-    respuestas = [{"message": {"role": "assistant", "content": str(opcion)},
-                   "prompt_eval_count": 250, "eval_count": 2} for opcion in (2, juicio)]
+    respuestas = [{"message": {"role": "assistant", "content": str(decision)},
+                   "prompt_eval_count": 250, "eval_count": 2}]
     adaptador = AdaptadorDiagnostico(ContextoEnsayo(documentos), mock_ollama(respuestas, llamadas),
                                     inspeccion_compacta=True)
     contexto = adaptador.contextualizar(caso, (evento,), monotonic() + 3)
     diagnostico = adaptador.diagnosticar(caso, contexto, None, monotonic() + 3)
-    if limite != 7.1:
+    if not umbral_coincide:
         assert diagnostico.ruta == "insuficiente" and diagnostico.propuesta is None
-        assert "P-11" not in llamadas[0]["messages"][1]["content"]
+        assert procedimiento not in llamadas[0]["messages"][1]["content"]
     else:
-        assert diagnostico.propuesta.citas == CITAS_INSPECCION_MBP
+        assert diagnostico.propuesta.citas == (CITAS_INSPECCION_MBP if decision == 2 else ())
         assert not diagnostico.analisis.causas and not diagnostico.propuesta.materiales
         revision = adaptador.revisar(caso, contexto, diagnostico, monotonic() + 3)
-        assert revision.favorable == (juicio == 1) and revision.capa == "semantica"
-        assert "P-11" in llamadas[1]["messages"][1]["content"]
+        assert revision.favorable and revision.capa == "determinista"
+        assert revision.alcance == "inspeccion_documentada" and revision.traza is None
+        assert len(llamadas) == 1 and procedimiento in llamadas[0]["messages"][1]["content"]
         flujo = WorkflowOrdenes(RepositorioOrdenes(ConfiguracionPostgres("127.0.0.1", 1, "pia3", "prueba", "prueba")),
                                 adaptador, modelo_acreditado=adaptador.configuracion_modelo,
                                 acreditador=AcreditadorOperativo(None, None, adaptador.catalogo))
         estado = EstadoWorkflow(caso=caso, limites=flujo.limites, diagnostico=diagnostico,
                                 revision_agente=revision, contexto=contexto)
-        assert flujo._diagnostico_acreditado(estado) == (juicio in (0, 1))
-        if juicio == 0:
-            contexto_invalido = contexto.model_copy(update={"corroboraciones": ()})
-            assert not flujo._diagnostico_acreditado(estado.model_copy(update={"contexto": contexto_invalido}))
-            reparacion = diagnostico.model_copy(update={"ruta": "candidato"})
-            assert not flujo._diagnostico_acreditado(estado.model_copy(update={"diagnostico": reparacion}))
-            propuesta_invalida = diagnostico.propuesta.model_copy(update={"citas": ("TX350-C §5.1",)})
-            analisis_invalido = diagnostico.analisis.model_copy(update={"propuesta": propuesta_invalida})
-            cita_invalida = diagnostico.model_copy(update={"propuesta": propuesta_invalida, "analisis": analisis_invalido})
-            assert not flujo._diagnostico_acreditado(estado.model_copy(update={"diagnostico": cita_invalida}))
+        assert flujo._diagnostico_acreditado(estado)
+        assert flujo._citas_revision_inspeccion(estado) == CITAS_INSPECCION_MBP
+        assert flujo._cuota(estado, "revisar")[1] is None
+        contexto_invalido = contexto.model_copy(update={"corroboraciones": ()})
+        assert not flujo._diagnostico_acreditado(estado.model_copy(update={"contexto": contexto_invalido}))
+        reparacion = diagnostico.model_copy(update={"ruta": "candidato"})
+        assert not flujo._diagnostico_acreditado(estado.model_copy(update={"diagnostico": reparacion}))
+        propuesta_invalida = diagnostico.propuesta.model_copy(update={"citas": ("TX350-C §5.1",)})
+        analisis_invalido = diagnostico.analisis.model_copy(update={"propuesta": propuesta_invalida})
+        cita_invalida = diagnostico.model_copy(update={"propuesta": propuesta_invalida, "analisis": analisis_invalido})
+        assert not flujo._diagnostico_acreditado(estado.model_copy(update={"diagnostico": cita_invalida}))
+        traza_invalida = diagnostico.traza.model_copy(update={"estado_verificacion": "sin_verificar"})
+        sin_traza = diagnostico.model_copy(update={"traza": traza_invalida})
+        assert not flujo._diagnostico_acreditado(estado.model_copy(update={"diagnostico": sin_traza}))
 
 
 def _propuesta(caso, *, equipo=None, codigo="T-B-VAL", material="TX-VAL-KIT", cantidad=1, cita="TX350-D §8.4",
@@ -535,6 +549,17 @@ def test_diagnostico_general_conserva_evidencia_y_restringe_el_texto_a_documento
     assert "texto" not in entrada["documentos"]["TX350-D §8.5"]
     assert entrada["contradicciones"] == [conflicto.model_dump(mode="json")]
     assert "contratos_tools" not in peticiones[0]["messages"][1]["content"]
+
+
+def test_evento_sin_revision_de_detalle_espera_sin_consumir_inferencia():
+    evento = captura("sin-detalle", revision=0)
+    caso = _caso(evento)
+    llamadas = []
+    adaptador = AdaptadorDiagnostico(ContextoEnsayo(), mock_ollama([], llamadas), inspeccion_compacta=True)
+    contexto = adaptador.contextualizar(caso, (evento,), monotonic() + 2)
+    diagnostico = adaptador.diagnosticar(caso, contexto, None, monotonic() + 2)
+    assert diagnostico.ruta == "insuficiente" and diagnostico.motivo == "sin_evidencia_b1"
+    assert diagnostico.traza is None and not llamadas
 
 
 def test_banco_de_fases_envia_el_contexto_general_del_adaptador(tmp_path):
@@ -792,12 +817,16 @@ def test_f09_y_f10_exigen_corroboracion_independiente(tipo, corroborada):
                          material="FC-CART-10", cantidad=48, unidad="unidad") if tipo == "f09" else (
         AnalisisMantenimiento(ruta="f10", observado="B-101", motivo="Lectura inconsistente", referencias=(ref,))
     )
-    adaptador = AdaptadorDiagnostico(base, mock_ollama([analisis.model_dump_json()], []),
-                                     corroboraciones=pruebas, inspeccion_breve=True)
+    llamadas = []
+    adaptador = AdaptadorDiagnostico(base, mock_ollama([analisis.model_dump_json()], llamadas),
+                                     corroboraciones=pruebas, inspeccion_breve=True, inspeccion_compacta=True,
+                                     revision_acotada=True)
     contexto = adaptador.contextualizar(caso, eventos, monotonic() + 2)
     resultado = adaptador.diagnosticar(caso, contexto, None, monotonic() + 2)
     esperado = ("revisar" if tipo == "f09" else "sin_orden") if corroborada else "espera_evidencia"
     assert clasificar_diagnostico(caso.observado, contexto, resultado)[0] == esperado
+    assert len(llamadas) == 1
+    assert resultado.traza.prompt == "diagnostico-acotado.v1"
     assert validar_diagnostico(caso, contexto, resultado.analisis, adaptador.catalogo) is None
 
 
