@@ -48,9 +48,11 @@ class ExtraccionOllama:
     nombre = MODELO
     revision = f"sha256:{DIGEST}"
 
-    def __init__(self, url: str, *, transporte: httpx.AsyncBaseTransport | None = None, ventana: int = 8192):
+    def __init__(self, url: str, *, transporte: httpx.AsyncBaseTransport | None = None, ventana: int | None = None):
         self._url = _url_local(url)
         self._transporte = transporte
+        if ventana is None:
+            ventana = VENTANA_OPERATIVA if os.getenv("PIA3_ORDENES_MODELO") == "historico-compacto" else 8192
         self._ventana = ventana
 
     @property
@@ -141,8 +143,7 @@ def proveedor_experimental() -> ExtraccionOllama | None:
     if os.getenv("PIA3_LLM_EXPERIMENTAL") != "1" and os.getenv("PIA3_LLM_PARTES_RESIDUAL") != "1":
         return None
     try:
-        ventana = VENTANA_OPERATIVA if os.getenv("PIA3_ORDENES_MODELO") == "historico-compacto" else 8192
-        return ExtraccionOllama(os.getenv("PIA3_LLM_URL", "http://ollama-llm:11434"), ventana=ventana)
+        return ExtraccionOllama(os.getenv("PIA3_LLM_URL", "http://ollama-llm:11434"))
     except ErrorEmbedding:
         logger.warning("Ollama experimental desactivado por configuración inválida")
         return None

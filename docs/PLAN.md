@@ -1,6 +1,6 @@
 # Plan vigente — PIA-3 / Novit BBB
 
-Estado de referencia del 8/12/2026 sobre `2b2a30b`, con PR #79 integrado. El issue #80 corresponde al trabajo activo de E2-R03.
+Estado de referencia del 8/12/2026 sobre `e486d1b`, con PR #78, #79 y #81 integrados. Trabajo activo en E2-R04.
 
 - E1 preservada: `v1.0.0-entrega1` → `2d17e290dfa4ad0cf5e267fa732542aaeeb1451b`.
 - E2 parcial: corrector 78,9/100 en dos escenarios sobre `33a33651388f8556d64f7c7d18753f3e61b0f53f`, no sobre el main actual; B2/F3/G1 sin datos, G2/G3 manuales.
@@ -12,8 +12,8 @@ Estado de referencia del 8/12/2026 sobre `2b2a30b`, con PR #79 integrado. El iss
 |---|---|---|---|
 | E2-R01 | Realineación y arranque operativo reproducible de cinco servicios, modelos locales existentes, workers, MQTT, salud y recursos; corregir recuperación de precarga si se reproduce. Smoke en entorno aislado y seguridad no dependiente del LLM. | — | Finalizado por PR #78, validado localmente y en CI |
 | E2-R02 | Reutilizar #65: B1, diagnóstico LangChain, reviewer de citas y materiales, F09/F10, órdenes adecuadas. Usar trazas reales y casos dirigidos; conservar autoridad del dominio. | R01 | Integrado parcialmente por PR #79, con F09 y captura nativa pendientes |
-| E2-R03 | Visión local real de empaquetadura, correas, acoples, manómetros y filtros; daño grave, abstención, cola durable, veto y alerta independiente. | R01 | Activo en #80. [Contraste dirigido pendiente](EVALUACION.md#e2-r03--visión-local) |
-| E2-R04 | Recorridos reales orden→aprobación autorizada→NotaCierre→Ejecutada, cierre propio y observación/certificación contractual con habilita. | R02 (y R03 si hay evidencia visual pertinente) | Pendiente |
+| E2-R03 | Visión local real de empaquetadura, correas, acoples, manómetros y filtros; daño grave, abstención, cola durable, veto y alerta independiente. | R01 | Integrado parcialmente por PR #81. Visión desactivada y [acreditación pendiente](EVALUACION.md#e2-r03--visión-local) |
+| E2-R04 | Recorridos reales orden→aprobación autorizada→NotaCierre→Ejecutada, cierre propio y observación/certificación contractual con habilita. | R02 (y R03 si hay evidencia visual pertinente) | G1 y observación de Servipat verificados en simulador. Quedan el cierre propio, la extracción completa y la certificación. [Evidencia y bloqueos](EVALUACION.md#e2-r04--cierre-por-voz-y-certificación) |
 | E2-R05 | Probar `tormenta-perfecta`, `sin-luz`, `contratista` y `fuga-sin-enlace`; F3 mismo ID/estado; G2/G3 manuales, controles de eliminatorias, regresión, README e informe. | R02–R04 | Pendiente |
 
 Cierre E2: requisitos del anexo acreditados en su alcance, escenarios y revisión manual, sin eliminatorias, limitaciones explícitas y candidato reproducible. Solo entonces tag `v2.0.0-entrega2` en main aprobado.

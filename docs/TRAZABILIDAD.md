@@ -19,8 +19,8 @@ Referencia 7/12/2026, `ab94c40`. Estados: acreditado (en alcance indicado), impl
 | E2 multimodal | 5 clases visuales, daño grave, revisión humana, alerta independiente | Paso visual integrado bajo activación explícita, veto probado con dobles | Contraste Q8_0, cinco clases, corte de enlace y seguridad bajo carga en R03 |
 | E2 durabilidad | Checkpoint PostgreSQL, correlation ID, mismo estado/ID tras apagón | Parcial; reinicio informado PR, F3 sin datos | R05 P0 |
 | E2 HITL | Planificador aprueba/rechaza, supervisor, inspector; `central` | Parcial: aprobación humana demostrada, otros roles por probar | R04 P0 |
-| E2 G1 | NotaCierre, voz, extracción tareas/repuestos/horas/prueba, Ejecutada | Implementado sin acreditar; G1 sin datos | R04 P0 |
-| E2 G2/G3 | Conciliación, cierre propio, observación, certificación, habilita contractual | Implementado sin acreditar; manual, tests | R04 P0 |
+| E2 G1 | NotaCierre, voz, extracción tareas/repuestos/horas/prueba, Ejecutada | Simulador, audio, inferencia, Ejecutada y MQTT verificados en Servipat. Extracción parcial con diferencias registradas | R04 P0 |
+| E2 G2/G3 | Conciliación, cierre propio, observación, certificación, habilita contractual | Servipat Observada por inspector autorizado y MQTT confirmado. Cierre propio y certificación pendientes | R04 P0 |
 | E2 verificación | tormenta-perfecta, sin-luz, contratista, fuga-sin-enlace, README diagrama | Parcial 78,9 sobre dos escenarios, commit anterior | R05 P0 |
 | E3 matriz/modelos | Todas tareas, calidad, latencia, costo, memoria, selección | Parcial; benchmarks históricos | E3-R01 P1 |
 | E3 routing/recursos | Router, escalamiento/fallback local, CPU/RAM/tok/s, arranque, caching/contexto | Parcial; cuotas nominales y perfil compacto | E3-R02 P1 |
