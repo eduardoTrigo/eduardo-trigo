@@ -71,6 +71,17 @@ def test_mqtt_resuscripcion_y_recepcion_liviana(tmp_path, monkeypatch):
     respuestas.assert_not_called()
 
 
+def test_duplicado_normal_no_retrocede_el_timestamp_de_la_serie(tmp_path):
+    _, almacen, worker, _ = preparar(tmp_path)
+    procesar(worker, mensaje(0, 110), mensaje(60, 110), mensaje(60, 110))
+    procesar(worker, mensaje(30, 130))
+    assert almacen.leer(CLAVE).serie.ultimo.ts == ts(60)
+    procesar(worker, mensaje(90, 130), mensaje(150, 130))
+    assert episodios(almacen) == []
+    procesar(worker, mensaje(210, 130))
+    assert episodios(almacen)[0]["inicio"] == ts(90).isoformat()
+
+
 @pytest.mark.parametrize("defecto", ["json", "tópico", "ts", "NaN", "bool"])
 def test_marco_invalido_interrumpe_la_serie_sin_normalizarlo_a_cero(tmp_path, defecto):
     _, almacen, worker, _ = preparar(tmp_path)

@@ -241,6 +241,10 @@ class WorkerSensoresB1:
         historial = self._historial(muestra, limites, serie, intervalo) if intervalo and not requiere_estado else ()
         cambio = avanzar(serie, punto, epoca=self.almacen.epoca, clave=clave, huella=huella, historial=historial)
         if generacion == self._generacion:
+            if normal is anterior and cambio.serie == serie:
+                # Un duplicado no debe descartar el último timestamp normal en memoria.
+                self._normales[clave] = anterior
+                return
             if (nueva and serie.ultimo is not None and serie.ultimo.nivel == punto.nivel == "normal"
                     and not serie.interrumpida and serie.activo is None and not serie.ventana and serie.huella == huella):
                 # La última lectura normal sirve para ordenar muestras. La evidencia que cambia el estado va a SQLite.
