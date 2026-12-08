@@ -208,7 +208,12 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-      - name: Validar configuración principal y perfil experimental
+      - name: Validar arranque completo y contingencia
         run: |
           docker compose --env-file .env.example config --quiet
-          docker compose --env-file .env.example --profile llm-experimental config --quiet
+          test "$(docker compose --env-file .env.example config --services | sort | paste -sd ' ')" = \
+            "agente-planta central-ordenes ollama-llm ordenes-operativo postgres"
+          contingencia=(docker compose --env-file .env.example -f docker-compose.yml -f docker-compose.contingencia.yml)
+          "${contingencia[@]}" config --quiet
+          test "$("${contingencia[@]}" config --services | sort | paste -sd ' ')" = "agente-planta postgres"
+          docker compose --env-file .env.example -f docker-compose.yml -f docker-compose.modelos-volumen.yml config --quiet

@@ -1,0 +1,13 @@
+services:
+  agente-planta:
+    environment:
+      PIA3_LLM_LOCAL: "0"
+      PIA3_LLM_PARTES_RESIDUAL: "0"
+      PIA3_PUBLICAR_ORDENES: "0"
+      PIA3_CIERRES: "0"
+  ordenes-operativo:
+    profiles: [operacion-completa]
+  central-ordenes:
+    profiles: [operacion-completa]
+  ollama-llm:
+    profiles: [operacion-completa]

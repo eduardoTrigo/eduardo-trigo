@@ -211,7 +211,7 @@ class RuntimeCierres:
             logger.error("PostgreSQL de órdenes sin configuración; el ingreso de cierres continúa")
             return
         extraer = None
-        if os.getenv("PIA3_LLM_EXPERIMENTAL") == "1":
+        if os.getenv("PIA3_LLM_LOCAL", os.getenv("PIA3_LLM_EXPERIMENTAL", "0")) == "1":
             from sistema.ordenes.cierre_agente import AgenteCierre
             from sistema.rag_ollama import ErrorEmbedding
 
