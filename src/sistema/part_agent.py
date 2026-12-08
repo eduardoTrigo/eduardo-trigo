@@ -279,21 +279,39 @@ class AgentePartes:
 
     def _ensamblar(self, turno):
         plan = turno.plan
-        residual = self._solo_residual and self._modelo is not None and turno.parte is None and not turno.nota.id.startswith("VIVO-")
-        if not turno.texto.strip() or plan.estado not in _ESPERA and not (
-            residual and (plan.contexto or {}).get("segmentos_no_interpretados")
-        ):
+        usa_modelo = self._usa_modelo(turno)
+        residual = self._solo_residual and usa_modelo and not turno.nota.id.startswith("VIVO-")
+        if not turno.texto.strip() or plan.estado not in _ESPERA and not residual:
             return turno
+        cfg = turno.control.presupuesto
+        ventana = getattr(self._modelo, "ventana", None) if usa_modelo else None
+        if type(ventana) is not int or ventana <= 0:
+            ventana = None
+        presupuesto = Presupuesto(entrada=cfg.tokens_contexto, reserva_salida=cfg.reserva_salida, ventana=ventana)
+
+        def construir():
+            try:
+                return self._contexto(turno, presupuesto), False
+            except ErrorContexto as error:
+                if error.codigo != "presupuesto_insuficiente" or presupuesto.disponible == presupuesto.entrada:
+                    raise
+                # Conserva el límite original del parte cuando el contexto solo excede la ventana del modelo.
+                determinista = presupuesto.model_copy(update={"ventana": None})
+                return self._contexto(turno, determinista), True
+
         try:
-            turno.contexto = turno.control.paso("construir_contexto", lambda: self._contexto(turno),
-                                               aislador=self._aislador)
+            contexto, fallback = turno.control.paso("construir_contexto", construir, aislador=self._aislador)
         except ErrorContexto as error:
             motivo = "contexto_insuficiente" if error.codigo == "presupuesto_insuficiente" else "salida_invalida"
             raise CorteEjecucion(motivo) from None
-        turno.control.consumo.tokens_contexto += turno.contexto.uso.tokens
+        turno.control.consumo.tokens_contexto += contexto.uso.tokens
+        if fallback:
+            turno.control.fallback = "contexto_insuficiente"
+        else:
+            turno.contexto = contexto
         return turno
 
-    def _contexto(self, turno):
+    def _contexto(self, turno, presupuesto):
         ahora = max(datetime.now(timezone.utc), turno.nota.ts)
         filas = turno.plan.filas or []
         tags = {f.tag for f in filas}
@@ -306,20 +324,24 @@ class AgentePartes:
                 tags.add(duda["tag"])
         variables = {_VARIABLE_SENSOR.get(f.variable, f.variable) for f in filas}
         equipos, series, fallos = _proyectar_fuentes(turno, tags, ahora)
-        cfg = turno.control.presupuesto
         return construir_contexto(EntradaContexto(
             nota=NotaContexto.desde_recorrida(turno.nota, turno.texto),
             tarea="parte" if turno.parte is None else "aclaracion", evaluado_en=ahora,
             alcance=Alcance(equipos=tuple(sorted(tags)), variables=tuple(sorted(variables))),
             datos=DatosContexto(equipos=equipos, historian=series, fallos=fallos),
-            presupuesto=Presupuesto(entrada=cfg.tokens_contexto, reserva_salida=cfg.reserva_salida),
+            presupuesto=presupuesto,
         ))
 
+    def _usa_modelo(self, turno):
+        if self._modelo is None or turno.parte is not None:
+            return False
+        if self._solo_residual:
+            return bool((turno.plan.contexto or {}).get("segmentos_no_interpretados"))
+        return turno.plan.mensaje is not None
+
     def _validar_salida(self, turno):
-        if self._modelo is not None and turno.parte is None and turno.contexto is not None:
-            residual = bool((turno.plan.contexto or {}).get("segmentos_no_interpretados"))
-            if self._solo_residual and residual or not self._solo_residual and turno.plan.mensaje is not None:
-                self._proponer(turno)
+        if turno.contexto is not None and self._usa_modelo(turno):
+            self._proponer(turno)
         if turno.plan.mensaje is not None:
             turno.control.paso("validar_tablet", lambda: MensajeTablet.model_validate_json(
                 turno.plan.mensaje.model_dump_json(), strict=True,

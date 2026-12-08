@@ -2,14 +2,18 @@ import asyncio
 import json
 import logging
 from threading import Event
+from time import monotonic
 
 import httpx
 import pytest
 
-from sistema.execution_budget import CorteEjecucion, PresupuestoEjecucion
-from sistema.part_agent import ModeloNoDisponible, SalidaModelo
+from sistema.context_builder import _estimar_tokens
+from sistema.execution_budget import ConsumoEjecucion, ControlEjecucion, CorteEjecucion, PresupuestoEjecucion
+from sistema.part_agent import AgentePartes, ModeloNoDisponible, SalidaModelo
 from sistema.part_ollama import DIGEST, MODELO, VERSION, ExtraccionOllama, proveedor_experimental
 from test_agent_runtime import _fila_modelo, _nota_modelo
+from test_part_extraction import definicion_planta
+from test_security_messages import crear_nota
 
 
 CONTEXTO = '{"entrada_actual":{"nota":"INYECCION DE PRUEBA"}}'
@@ -56,6 +60,50 @@ def test_ollama_contrato_estructurado_y_limites(perfil, ventana, monkeypatch):
     salida = SalidaModelo.model_validate(proveedor.extraer(CONTEXTO, timeout=0.5, max_tokens=900))
     assert salida.filas == []
     assert (salida.tokens_entrada, salida.tokens_salida) == (120, 20)
+
+
+@pytest.mark.parametrize(("perfil", "repeticiones", "ventana", "fallback"), [
+    ("historico", 300, 8192, "salida_invalida"),
+    ("historico-compacto", 300, 4096, "salida_invalida"),
+    ("historico-compacto", 500, 4096, "contexto_insuficiente"),
+])
+def test_presupuesto_residual_respeta_ventana_del_proveedor(perfil, repeticiones, ventana, fallback, monkeypatch):
+    peticiones = []
+
+    async def chat(datos):
+        peticiones.append(datos)
+        return httpx.Response(200, json=RESPUESTA)
+
+    monkeypatch.setenv("PIA3_LLM_PARTES_RESIDUAL", "1")
+    monkeypatch.setenv("PIA3_ORDENES_MODELO", perfil)
+    proveedor = proveedor_experimental()
+    proveedor._transporte = _servidor(chat=chat)._transporte
+    catalogo = definicion_planta()
+    catalogo["equipos"][1]["descripcion"] = "Bomba del medio y manómetro de descarga. " * 90
+    texto = "Recorrida normal. " * repeticiones + "La dos está en 1640 de descarga. Oigo un sonido que no identifico."
+    nota = crear_nota()
+    cfg = PresupuestoEjecucion()
+    control = ControlEjecucion(nota.id, "prueba-ventana", cfg, ConsumoEjecucion(), inicio=monotonic(),
+                              reloj=monotonic, cancelada=lambda: False)
+
+    plan = AgentePartes(lambda: catalogo, modelo=proveedor, solo_residual=True).nota(control, nota, texto)
+
+    assert plan.estado == "borrador_pendiente" and [fila.valor for fila in plan.filas] == [1640]
+    assert control.fallback == fallback
+    limite_compacto = 3 * 4096 // 4 - cfg.reserva_salida
+    if fallback == "contexto_insuficiente":
+        assert not peticiones and limite_compacto < control.consumo.tokens_contexto <= cfg.tokens_contexto
+        return
+    peticion, = peticiones
+    assert peticion["options"]["num_ctx"] == ventana and peticion["options"]["num_predict"] == cfg.reserva_salida
+    enviado = peticion["messages"][1]["content"]
+    assert json.loads(enviado)["entrada_actual"]["nota"]["texto"] == texto
+    tokens = _estimar_tokens(enviado)
+    assert tokens == control.consumo.tokens_contexto
+    if ventana == 4096:
+        assert tokens <= limite_compacto
+    else:
+        assert limite_compacto < tokens <= cfg.tokens_contexto
 
 
 @pytest.mark.parametrize("contenido", [

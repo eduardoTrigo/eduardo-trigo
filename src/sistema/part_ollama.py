@@ -53,6 +53,10 @@ class ExtraccionOllama:
         self._transporte = transporte
         self._ventana = ventana
 
+    @property
+    def ventana(self) -> int:
+        return self._ventana
+
     def extraer(self, contexto_json: str, *, timeout: float, max_tokens: int) -> dict:
         if timeout <= 0:
             raise TimeoutError("Plazo Ollama agotado")
