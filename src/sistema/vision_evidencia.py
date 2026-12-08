@@ -1,9 +1,13 @@
 """Vincula fotos y resultados visuales con evidencia B1 y el dominio."""
 
 import json
+import logging
+from asyncio import run
 from datetime import timedelta, timezone
 from hashlib import sha256
 from itertools import combinations
+from sqlite3 import OperationalError
+from time import monotonic
 from typing import TYPE_CHECKING
 
 from pydantic import ValidationError
@@ -18,6 +22,7 @@ from sistema.vision_modelos import ConfiguracionVision, ConfiguracionVisionLocal
 
 
 VIGENCIA_VISUAL = timedelta(hours=3)
+logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from sistema.context_builder_models import CasoDiagnostico, ResultadoContexto
@@ -99,6 +104,33 @@ async def analizar_foto_local(
     return await proveedor.analizar(trabajo, imagen, plazo=plazo, vigente=vigente)
 
 
+def analizar_fotos_locales(proveedor, caso, partes, eventos, *, obtener_caso_vigente, presupuesto, plazo):
+    """Consume hasta seis fotos B1 dentro de un único plazo de mantenimiento."""
+    async def analizar():
+        resultados = []
+        for evidencia in caso.evidencias:
+            for foto in evidencia.fotos:
+                if len(resultados) == 6 or monotonic() >= plazo:
+                    return tuple(resultados)
+                if foto.estado != "recuperada":
+                    continue
+                try:
+                    resultado = await analizar_foto_local(
+                        proveedor, caso, evidencia.evento_id, foto.ruta, partes, eventos,
+                        obtener_caso_vigente=obtener_caso_vigente, presupuesto=presupuesto, plazo=plazo,
+                    )
+                except (ErrorFotoVision, OperationalError) as error:
+                    motivo = str(error) if isinstance(error, ErrorFotoVision) else "sqlite_indisponible"
+                    logger.info("foto_b1 omitida correlation_id=%s motivo=%s", caso.correlation_id, motivo)
+                    continue
+                resultados.append(resultado)
+                if resultado.fallo and resultado.fallo.codigo == "revision_obsoleta":
+                    return tuple(resultados)
+        return tuple(resultados)
+
+    return run(analizar())
+
+
 def trabajo_visual_vigente(trabajo, instante):
     instante = instante.astimezone(timezone.utc)
     captura = trabajo.capturada_en.astimezone(timezone.utc)
@@ -159,8 +191,18 @@ def contradiccion_visual(resultados):
                for (a, foto_a, gravedad_a), (b, foto_b, gravedad_b) in combinations(hallazgos, 2))
 
 
-def estado_riesgo_visual(entrada, contexto):
+def antecedentes_no_descartados(entrada, antecedentes):
+    return tuple(t for t in antecedentes if t.correlation_id == entrada.identidad.correlation_id
+                 and t.equipo in (entrada.plan.equipo, entrada.identidad.equipo_observado)
+                 and t.evento_id in entrada.identidad.evento_ids
+                 and t.capturada_en <= entrada.instante
+                 and not inspeccion_descarta_riesgo(entrada, t.equipo, t.capturada_en))
+
+
+def estado_riesgo_visual(entrada, contexto, antecedentes=()):
     riesgo = riesgo_acreditado(entrada)
+    if riesgo is None and antecedentes_no_descartados(entrada, antecedentes):
+        return "indicios_danio"
     if riesgo is not None:
         return "grave_confirmado" if riesgo.resultado == "grave" else "descartado"
     caso = getattr(contexto.contexto.entrada_actual, "caso", None)
@@ -196,7 +238,7 @@ def estado_riesgo_visual(entrada, contexto):
 
 
 def aplicar_riesgo_visual(entrada: EvaluacionAprobacion, contexto: "ResultadoContexto", *,
-                          exigir_inspeccion_con_fotos: bool = False) -> EvaluacionAprobacion:
+                          exigir_inspeccion_con_fotos: bool = False, antecedentes=()) -> EvaluacionAprobacion:
     """Aporta un veto. La evaluación y las transiciones siguen en el dominio."""
     caso = getattr(contexto.contexto.entrada_actual, "caso", None)
     if caso is None or (caso.correlation_id, caso.equipo_observado) != (
@@ -206,8 +248,9 @@ def aplicar_riesgo_visual(entrada: EvaluacionAprobacion, contexto: "ResultadoCon
     equipos = (entrada.plan.equipo, entrada.identidad.equipo_observado)
     vigente = riesgo_acreditado(entrada)
     grave = vigente if vigente and vigente.resultado == "grave" and vigente.equipo in equipos else None
-    candidatos = []
-    incertidumbre_local = exigir_inspeccion_con_fotos and any(
+    anteriores = antecedentes_no_descartados(entrada, antecedentes)
+    candidatos = [(t.capturada_en, t) for t in anteriores if trabajo_visual_vigente(t, entrada.instante)]
+    incertidumbre_local = bool(anteriores) or exigir_inspeccion_con_fotos and any(
         e.evento_id in entrada.identidad.evento_ids and e.equipo in equipos
         and (e.fotos or e.detalle.get("estado_fotos") == "con_referencias")
         and not inspeccion_descarta_riesgo(entrada, e.equipo, caso.corte)
@@ -223,16 +266,17 @@ def aplicar_riesgo_visual(entrada: EvaluacionAprobacion, contexto: "ResultadoCon
             if isinstance(trabajo.configuracion, ConfiguracionVisionLocal) and resultado.revision_humana:
                 incertidumbre_local = True
             continue
-        # Mantener el antecedente vigente si el único hecho disponible pertenece a otro equipo.
-        if grave and (trabajo.equipo != grave.equipo
-                      or observada <= entrada.riesgo.fuente.observada_en.astimezone(timezone.utc)):
-            continue
         candidatos.append((observada, trabajo))
+    # Mantener el hecho grave vigente si el único aporte pertenece a otro equipo o es anterior.
+    if grave:
+        candidatos = [(ts, t) for ts, t in candidatos
+                      if t.equipo == grave.equipo and ts > entrada.riesgo.fuente.observada_en]
     if not candidatos:
         if incertidumbre_local and not grave:
             return entrada.model_copy(update={"riesgo": Hecho[RiesgoEstructural]()})
         return entrada
     observada, trabajo = max(candidatos, key=lambda candidato: (candidato[0], candidato[1].id))
+    observada = observada.astimezone(timezone.utc)
     riesgo = Hecho[RiesgoEstructural](
         valor=RiesgoEstructural(equipo=trabajo.equipo, resultado="grave"),
         fuente=Fuente(origen="vision_validada", referencia=trabajo.id, revision=str(trabajo.revision),

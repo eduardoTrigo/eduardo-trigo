@@ -34,13 +34,13 @@ class ConfiguracionVisionLocal(ContratoOrden):
     endpoint: Annotated[str, Field(max_length=64)]
     motor: ConfiguracionModeloLocal
     pesos: Sha256
-    prompt: Literal["vision-local.v1", "vision-local.breve.v1"] = "vision-local.v1"
-    residencia_s: Annotated[int, Field(ge=1, le=300)] = 60
+    prompt: Literal["vision-local.v1", "vision-local.breve.v1", "vision-local.compacta.v1"] = "vision-local.v1"
+    residencia_s: Annotated[int, Field(ge=1, le=600)] = 60
 
     @field_validator("endpoint")
     @classmethod
     def endpoint_local(cls, valor):
-        return normalizar_endpoint_ollama(valor)
+        return valor if valor == "http://ollama-llm:11434" else normalizar_endpoint_ollama(valor)
 
     @model_validator(mode="after")
     def exigir_proyector(self):
@@ -50,7 +50,7 @@ class ConfiguracionVisionLocal(ContratoOrden):
 
 
 class PresupuestoVision(ContratoOrden):
-    tiempo_ms: Annotated[int, Field(ge=1, le=15_000)] = 15_000
+    tiempo_ms: Annotated[int, Field(ge=1, le=45_000)] = 15_000
     entrada: Annotated[int, Field(ge=1, le=8192)] = 8192
     salida: Annotated[int, Field(ge=1, le=384)] = 384
 
@@ -105,6 +105,27 @@ class HallazgoVisual(ContratoOrden):
                 raise ValueError("Una lectura visual requiere manómetro y severidad indeterminada")
         elif self.lectura is not None:
             raise ValueError("Lectura incompatible con el hallazgo")
+        return self
+
+
+class SeleccionVisualCompacta(ContratoOrden):
+    componente: ComponenteVisual
+    condicion: Literal["sin_danio", "fractura", "fisura", "deformacion", "desprendimiento",
+                       "desgaste", "fuga", "obstruccion", "lectura_visible", "indeterminada"]
+    gravedad: Literal["ninguna", "leve", "moderada", "grave", "indeterminada"]
+    pertinencia: Literal["pertinente", "ajena", "indeterminada"]
+    rasgo: Annotated[str, Field(min_length=5, max_length=64, pattern=r"\S")] | None
+
+    @model_validator(mode="after")
+    def exigir_rasgo(self):
+        if self.condicion == "indeterminada":
+            if self.gravedad != "indeterminada":
+                raise ValueError("La condición indeterminada exige abstención")
+        elif (self.pertinencia != "pertinente" or self.componente == "otra" or not self.rasgo
+                or (self.condicion == "sin_danio") != (self.gravedad == "ninguna")):
+            raise ValueError("La condición exige una pieza, gravedad y rasgo visible compatibles")
+        if self.condicion == "lectura_visible" and (self.componente, self.gravedad) != ("manometro", "indeterminada"):
+            raise ValueError("La lectura provisional requiere manómetro y gravedad indeterminada")
         return self
 
 
@@ -212,6 +233,8 @@ class ResultadoVision(ContratoOrden):
                 or any(h.severidad == "indeterminada" and h.tipo != "lectura_visible" for h in o.hallazgos)):
             return "no_evaluable"
         if isinstance(o, ObservacionVisualLocal):
+            if o.evaluacion_estructural.estado == "indicios_graves":
+                return "grave"
             if (o.evaluacion_estructural.estado != "sin_indicios_visibles"
                     or any(h.certeza == "sospechada" and h.tipo in {
                         "fractura", "fisura", "deformacion", "desprendimiento",

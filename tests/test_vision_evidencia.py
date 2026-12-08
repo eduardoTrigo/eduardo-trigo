@@ -175,6 +175,11 @@ def test_checkpoint_y_f10_con_antecedente_visual_grave(antiguedad):
         "espera_evidencia", "danio_estructural_grave",
     )
     control = contexto_caso.model_copy(update={"diagnostico": contexto_visual(caso, normal)})
+    assert clasificar_diagnostico(t.equipo, control, diagnostico) == (
+        "espera_evidencia", "riesgo_estructural_no_verificado",
+    )
+    sin_fotos = caso.model_copy(update={"evidencias": (caso.evidencias[0].model_copy(update={"fotos": ()}),)})
+    control = contexto_caso.model_copy(update={"diagnostico": contexto_visual(sin_fotos)})
     assert clasificar_diagnostico(t.equipo, control, diagnostico) == ("sin_orden", "f10_corroborada")
     anomalia = corroboracion.model_copy(update={"hallazgo": Hallazgo(tipo="anomalia", equipo=t.equipo, referencia=ref)})
     coexistente = control.model_copy(update={"corroboraciones": (corroboracion, anomalia)})

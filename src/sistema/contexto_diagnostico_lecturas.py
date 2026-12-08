@@ -103,12 +103,15 @@ class LecturasDiagnostico:
         self.modo_documental, self.proveedor_embedding = modo_documental, proveedor_embedding
         self.inspeccion_compacta = inspeccion_compacta
 
-    def contextualizar(self, caso, evidencia, plazo) -> ContextoCaso:
+    def contextualizar(self, caso, evidencia, plazo, *, resultados_visuales=()) -> ContextoCaso:
         entrada = seleccionar_evidencia(caso, evidencia)
         causal = self._obtener_causal(entrada, plazo - 0.08) if self.inspeccion_compacta else None
         solicitud, contraste = causal if causal else (self.obtener(entrada, plazo - 0.08), None)
         if self.inspeccion_compacta:
             solicitud = solicitud.model_copy(update={"caso": _acotar_episodio(solicitud.caso, causal=contraste is not None)})
+        if resultados_visuales:
+            datos = solicitud.datos.model_copy(update={"evidencia_visual": resultados_visuales})
+            solicitud = solicitud.model_copy(update={"datos": datos})
         ensamblado = construir_contexto(solicitud)
         referencias = tuple(ReferenciaEvidencia(evento_id=e.evento_id, revision=r)
                             for e in entrada.evidencias for r in e.revisiones)

@@ -5,6 +5,7 @@ import logging
 from math import isfinite
 import os
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path
 from threading import Event, Thread
 from time import monotonic, sleep
@@ -12,8 +13,11 @@ from time import monotonic, sleep
 from psycopg import OperationalError
 from pydantic import AwareDatetime, model_validator
 
+from sistema.b1_event_store import AlmacenEventosB1
 from sistema.contexto_diagnostico_lecturas import LecturasDiagnostico
 from sistema.execution_budget import CorteEjecucion
+from sistema.note_store import AlmacenNotas
+from sistema.ollama_contratos import DIGEST, VENTANA_OPERATIVA
 from sistema.ordenes.acreditacion import AcreditadorOperativo, AporteRegistrado, HechosOperativos, ResultadoAcreditacion
 from sistema.ordenes.catalogo import cargar_catalogo_ordenes
 from sistema.ordenes.checkpoint import RepositorioCheckpoints
@@ -31,13 +35,19 @@ from sistema.ordenes.planta_operativa import admite_intervencion, validar_estado
 from sistema.ordenes.recursos import InventarioOrdenes, SaldoApertura
 from sistema.ordenes.reglas_aprobacion import RiesgoEstructural
 from sistema.ordenes.workflow import WorkflowOrdenes
+from sistema.part_store import AlmacenPartes
 from sistema.plant_tool_http import LectorPlanta
 from sistema.plant_tool_models import ErrorTool, Sha256
 from sistema.postgres import ConfiguracionPostgres, ErrorConexionPostgres
+from sistema.security_outbox import OutboxSeguridad
+from sistema.vision_evidencia import analizar_fotos_locales
+from sistema.vision_modelos import ConfiguracionVisionLocal
+from sistema.vision_ollama import PRESUPUESTO_COMPACTO, OllamaVision
 
 
 logger = logging.getLogger(__name__)
 INTERVALO_PRECARGA = 30
+PESOS_QWEN_2B_Q8 = "e8bf47d40c5ba68baf8f3e503ee36710da6e8641cb0a670a508cff5b3f0cfbf7"
 
 
 class AutorizacionOperativa(ContratoOrden):
@@ -246,9 +256,27 @@ def _precargar_en_continuo(motor: DiagnosticoOllama, disponible: Event, detener:
         detener.wait(INTERVALO_PRECARGA)
 
 
+def _visualizador(ruta, motor, almacen):
+    if (motor is None or (motor.configuracion.digest, motor.configuracion.ventana, motor.configuracion.hilos)
+            != (DIGEST, VENTANA_OPERATIVA, 1)):
+        raise ValueError("La visión operativa requiere el mismo perfil compacto de Qwen Q8_0 que el carril de partes")
+    configuracion = ConfiguracionVisionLocal(
+        proveedor="ollama", endpoint=motor.url, motor=motor.configuracion, pesos=PESOS_QWEN_2B_Q8,
+        prompt="vision-local.compacta.v1", residencia_s=600,
+    )
+    try:
+        proveedor = OllamaVision(configuracion, almacen, red_compose=True)
+    except (OSError, ValueError) as error:
+        logger.warning("Visión local indisponible por verificación del almacén: %s", type(error).__name__)
+        return None
+    partes = AlmacenPartes(AlmacenNotas(ruta), OutboxSeguridad(ruta, borradores=True))
+    eventos = AlmacenEventosB1(OutboxSeguridad(ruta, b1=True))
+    return partial(analizar_fotos_locales, proveedor, partes=partes, eventos=eventos, presupuesto=PRESUPUESTO_COMPACTO)
+
+
 def ejecutar(ruta: Path, config: ConfiguracionPostgres, *, limite: int, destino_planta: str, transporte=None,
              perfil=None, fuentes=None, continuo=False, precargar=False, inspeccion_compacta=False,
-             reanudar=None) -> None:
+             reanudar=None, almacen_vision: Path | None = None) -> None:
     if not ruta.is_file() or not 1 <= limite <= 100:
         raise ValueError("Se requiere un SQLite B1 existente y un límite entre 1 y 100")
     if config.host not in ("127.0.0.1", "::1"):
@@ -279,8 +307,9 @@ def ejecutar(ruta: Path, config: ConfiguracionPostgres, *, limite: int, destino_
         )
     adaptador = AdaptadorDiagnostico(lecturas, motor, revision_acotada=perfil is not None,
                                     inspeccion_compacta=inspeccion_compacta)
+    visualizar = _visualizador(ruta, motor, almacen_vision) if almacen_vision is not None else None
     flujo = WorkflowOrdenes(repo, adaptador, solo_contexto=motor is None, acreditador=acreditador,
-                           modelo_acreditado=perfil if acreditador else None)
+                           modelo_acreditado=perfil if acreditador else None, visualizar=visualizar)
     if reanudar is not None:
         if flujo.checkpoints.obtener(reanudar) is None:
             raise ValueError("No existe el checkpoint que se pidió reanudar")
@@ -329,6 +358,7 @@ def main() -> None:
     parser.add_argument("--continuo", action="store_true")
     parser.add_argument("--precargar", action="store_true")
     parser.add_argument("--inspeccion-compacta", action="store_true")
+    parser.add_argument("--almacen-vision", type=Path, help="Habilita visión local con el almacén existente de solo lectura")
     parser.add_argument("--reanudar", help="Avanza únicamente un incidente ya persistido")
     opciones = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
@@ -337,7 +367,8 @@ def main() -> None:
                  destino_planta=os.getenv("PLANTA_API_URL", "http://sim:8100"),
                  perfil=cargar_configuracion(opciones.modelo_config) if opciones.modelo_config else None,
                  fuentes=opciones.fuentes, continuo=opciones.continuo, precargar=opciones.precargar,
-                 inspeccion_compacta=opciones.inspeccion_compacta, reanudar=opciones.reanudar)
+                 inspeccion_compacta=opciones.inspeccion_compacta, reanudar=opciones.reanudar,
+                 almacen_vision=opciones.almacen_vision)
     except (OSError, ValueError) as error:
         parser.error(str(error))
 

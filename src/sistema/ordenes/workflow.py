@@ -10,6 +10,7 @@ from planta_contrato import EstadoOrden
 from pydantic import ValidationError
 
 from sistema.context_builder import ErrorContexto
+from sistema.contexto_diagnostico import seleccionar_evidencia
 from sistema.execution_budget import AisladorLecturas, ConsumoEjecucion, ControlEjecucion, CorteEjecucion, PresupuestoEjecucion
 from sistema.ordenes.acreditacion import AcreditacionObsoleta, AcreditadorOperativo, ResultadoAcreditacion, TrabajoAcreditacion
 from sistema.ordenes.catalogo import consolidar_repuestos
@@ -31,7 +32,8 @@ from sistema.ordenes.workflow_modelos import (
     enrutar_diagnostico, huella_diagnostico,
 )
 from sistema.postgres import conectar_postgres
-from sistema.vision_evidencia import aplicar_riesgo_visual, estado_riesgo_visual
+from sistema.vision_evidencia import aplicar_riesgo_visual, estado_riesgo_visual, seleccionar_visuales
+from sistema.vision_ollama import PRESUPUESTO_COMPACTO
 
 
 _QUIETOS = frozenset(("aprobada", "rechazada", "sin_orden", "pendiente", "bloqueado", "espera_evidencia"))
@@ -55,7 +57,7 @@ class WorkflowOrdenes:
     def __init__(self, repositorio: RepositorioOrdenes, adaptadores: AdaptadoresWorkflow, *,
                  limites: LimitesWorkflow = LimitesWorkflow(), reloj=monotonic, utc=None,
                  acreditador: AcreditadorOperativo | None = None, solo_contexto: bool = False,
-                 modelo_acreditado: ConfiguracionModeloLocal | None = None):
+                 modelo_acreditado: ConfiguracionModeloLocal | None = None, visualizar=None):
         self.repo = repositorio
         self.inbox = InboxOrdenes(repositorio)
         self.checkpoints = RepositorioCheckpoints(repositorio)
@@ -80,6 +82,8 @@ class WorkflowOrdenes:
         self.utc = utc or (lambda: datetime.now(timezone.utc))
         self.lecturas = AisladorLecturas()
         self.acreditador = acreditador
+        self.visualizar = visualizar
+        self.nodo_contexto = "vision" if visualizar is not None else "contexto"
 
     def _configuracion_activa(self):
         configuracion = getattr(self.adaptadores, "configuracion_modelo", None)
@@ -168,7 +172,7 @@ class WorkflowOrdenes:
             estado = EstadoWorkflow(caso=caso, limites=self.limites, acreditacion_operativa=self.acreditador is not None,
                                     huella_modelo=self.huella_modelo)
             inicial = CheckpointOrdenes(thread_id=correlation_id, correlation_id=correlation_id, revision=0,
-                                        version_workflow=VERSION_WORKFLOW, nodo="contexto", estado=documento(estado),
+                                        version_workflow=VERSION_WORKFLOW, nodo=self.nodo_contexto, estado=documento(estado),
                                         deadline=self.utc() + timedelta(seconds=self.limites.plazo_s))
             if caso.recibidas > MAX_EVIDENCIAS:
                 inicial = inicial.model_copy(update={"nodo": "bloqueado", "estado": documento(
@@ -208,12 +212,15 @@ class WorkflowOrdenes:
             nuevo = EstadoWorkflow(caso=caso, limites=estado.limites, pasos=estado.pasos, activo_ms=estado.activo_ms,
                                    orden_id=estado.orden_id, tokens_entrada=estado.tokens_entrada,
                                    tokens_salida=estado.tokens_salida, ultima_inferencia=estado.ultima_inferencia,
-                                   acreditacion_operativa=estado.acreditacion_operativa, huella_modelo=estado.huella_modelo)
+                                   acreditacion_operativa=estado.acreditacion_operativa, huella_modelo=estado.huella_modelo,
+                                   antecedentes_visuales=estado.antecedentes_visuales)
             if caso.recibidas > MAX_EVIDENCIAS:
                 return self._cerrar(previo, nuevo, "bloqueado", "limite_de_evidencias")
-            return self._guardar(previo, nuevo, "contexto")
+            return self._guardar(previo, nuevo, self.nodo_contexto)
         if nodo in _QUIETOS:
             return previo
+        if nodo == "vision":
+            return self._avanzar_vision(previo, estado)
 
         if previo.intentos and nodo == "borrador":
             confirmado = self.repo.recuperar_borrador(estado.preparacion.evaluacion)
@@ -321,16 +328,53 @@ class WorkflowOrdenes:
                            referencias=tuple(ReferenciaEvidencia(evento_id=e.evento.id, revision=e.revision)
                                              for e in entradas))
 
+    def _capturas(self, caso):
+        referencias = tuple((r.evento_id, r.revision) for r in caso.referencias)
+        total, evidencia = self.inbox.leer_incidente(caso.correlation_id, limite=MAX_EVIDENCIAS, referencias=referencias)
+        if total != len(referencias):
+            raise ConflictoOrden("Las referencias persistidas ya no están disponibles")
+        return evidencia
+
+    def _avanzar_vision(self, previo, estado):
+        # La visión tiene un plazo propio. Un fallo permite continuar el diagnóstico con riesgo sin verificar.
+        ms = min(PRESUPUESTO_COMPACTO.tiempo_ms, (previo.deadline - self.utc()).total_seconds() * 1000)
+        if self.visualizar is None or ms <= 0 or previo.intentos >= estado.limites.intentos_nodo:
+            return self._guardar(previo, estado, "contexto")
+        plazo = self.reloj() + ms / 1000
+        caso = estado.caso
+        try:
+            entrada = seleccionar_evidencia(caso, self._capturas(caso))
+        except ValidationError:
+            return self._cerrar(previo, estado, "espera_evidencia", "entrada_invalida")
+        if not any(foto.estado == "recuperada" for e in entrada.evidencias for foto in e.fotos):
+            return self._guardar(previo, estado, "contexto")
+
+        def vigente():
+            return entrada if self._caso(caso.correlation_id) == caso else None
+
+        reservado = self._guardar(previo, estado, "vision", intentos=previo.intentos + 1)
+        if reservado.nodo == "bloqueado":
+            return reservado
+        resultados = self.visualizar(entrada, obtener_caso_vigente=vigente, plazo=plazo)
+        resultados = seleccionar_visuales(entrada, resultados)
+        graves = {t.equipo: t for t in estado.antecedentes_visuales}
+        for r in resultados:
+            t = r.trabajo
+            if r.estado_visual == "grave" and (t.equipo not in graves or t.capturada_en >= graves[t.equipo].capturada_en):
+                graves[t.equipo] = t
+        actualizado = estado.model_copy(update={"antecedentes_visuales": tuple(graves.values())})
+        if vigente() is None:
+            return self._cerrar(reservado, actualizado, "espera_evidencia", "evidencia_visual_obsoleta")
+        return self._guardar(reservado, actualizado.model_copy(update={"resultados_visuales": resultados}), "contexto")
+
     def _ejecutar_nodo(self, checkpoint, estado, inicio, cuota):
         nodo = checkpoint.nodo
         caso = estado.caso
         plazo = inicio + cuota / 1000
         if nodo == "contexto":
-            referencias = tuple((r.evento_id, r.revision) for r in caso.referencias)
-            total, evidencia = self.inbox.leer_incidente(caso.correlation_id, limite=MAX_EVIDENCIAS, referencias=referencias)
-            if total != len(referencias):
-                raise ConflictoOrden("Las referencias persistidas ya no están disponibles")
-            contexto = self._leer(estado, plazo, lambda: self.adaptadores.contextualizar(caso, evidencia, plazo))
+            evidencia = self._capturas(caso)
+            opciones = {"resultados_visuales": estado.resultados_visuales} if estado.resultados_visuales else {}
+            contexto = self._leer(estado, plazo, lambda: self.adaptadores.contextualizar(caso, evidencia, plazo, **opciones))
             return self._despues_contexto, ContextoCaso.model_validate(contexto)
         if nodo == "diagnostico":
             propuesta = self._leer(estado, plazo, lambda: self.adaptadores.diagnosticar(
@@ -383,8 +427,10 @@ class WorkflowOrdenes:
                     self._confirmar_evidencia(db, caso)
                     datos = self.acreditador.preparar(trabajo, resultado, self.utc())
                     if datos is not None and contexto is not None:
-                        entrada = aplicar_riesgo_visual(datos.evaluacion, contexto, exigir_inspeccion_con_fotos=True)
-                        estado_visual = estado_riesgo_visual(entrada, contexto)
+                        antecedentes = estado.antecedentes_visuales
+                        entrada = aplicar_riesgo_visual(datos.evaluacion, contexto, exigir_inspeccion_con_fotos=True,
+                                                       antecedentes=antecedentes)
+                        estado_visual = estado_riesgo_visual(entrada, contexto, antecedentes)
                         if datos.evaluacion.riesgo.contradictorio and estado_visual != "grave_confirmado":
                             estado_visual = "evidencia_contradictoria"
                         entrada = entrada.model_copy(update={"estado_riesgo_visual": estado_visual})
@@ -475,7 +521,7 @@ class WorkflowOrdenes:
                 caso.correlation_id, caso.evento_id, caso.observado
             ) or entrada.corte != max((caso.instante_evento, *(e.ts for e in entrada.evidencias))):
                 return self._cerrar(previo, estado, "espera_evidencia", "contexto_fuera_del_caso")
-        estado = estado.model_copy(update={"contexto": contexto})
+        estado = estado.model_copy(update={"contexto": contexto, "resultados_visuales": ()})
         if self.solo_contexto:
             return self._cerrar(previo, estado, "espera_evidencia", "diagnostico_operativo_no_acreditado")
         return self._guardar(previo, estado, "diagnostico")
@@ -485,6 +531,8 @@ class WorkflowOrdenes:
         if firma == estado.primera_huella:
             return self._cerrar(previo, estado, "espera_evidencia", "diagnostico_repetido")
         estado = estado.model_copy(update={"diagnostico": diagnostico, "primera_huella": estado.primera_huella or firma})
+        if diagnostico.ruta == "f10" and any(t.equipo == estado.caso.observado for t in estado.antecedentes_visuales):
+            return self._cerrar(previo, estado, "espera_evidencia", "danio_estructural_grave")
         nodo, motivo = enrutar_diagnostico(estado.caso.observado, estado.contexto, diagnostico)
         return self._cerrar(previo, estado, nodo, motivo) if motivo else self._guardar(previo, estado, nodo)
 
@@ -496,6 +544,8 @@ class WorkflowOrdenes:
             return self._cerrar(previo, estado, "espera_evidencia", motivo)
         if revision.favorable:
             if estado.diagnostico.analisis is not None and estado.diagnostico.ruta == "f10":
+                if any(t.equipo == estado.caso.observado for t in estado.antecedentes_visuales):
+                    return self._cerrar(previo, estado, "espera_evidencia", "danio_estructural_grave")
                 nodo, motivo = clasificar_diagnostico(estado.caso.observado, estado.contexto, estado.diagnostico)
                 return self._cerrar(previo, estado, nodo, motivo)
             return self._guardar(previo, estado, "acreditar")

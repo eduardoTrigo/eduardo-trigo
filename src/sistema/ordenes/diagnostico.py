@@ -330,8 +330,8 @@ class AdaptadorDiagnostico:
     def usa_contraste_instrumental(contexto):
         return contexto is not None and contexto.contraste is not None and contexto.contraste.tipo == "instrumento"
 
-    def contextualizar(self, caso, evidencia, plazo):
-        contexto = self.lecturas.contextualizar(caso, evidencia, plazo)
+    def contextualizar(self, caso, evidencia, plazo, **opciones):
+        contexto = self.lecturas.contextualizar(caso, evidencia, plazo, **opciones)
         entrada = _entrada(caso, contexto)
         if entrada is None:
             return contexto

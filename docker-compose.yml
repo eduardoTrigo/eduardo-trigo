@@ -150,10 +150,19 @@ services:
         if [ "${PIA3_ORDENES_INSPECCION_COMPACTA:-1}" = 1 ]; then
           set -- --inspeccion-compacta
         fi
+        if [ "${PIA3_VISION_LOCAL:-0}" = 1 ]; then
+          set -- "$$@" --almacen-vision /modelos
+        fi
         exec python -m sistema.ordenes.operativo --continuo --precargar --sqlite /app/data_runtime/seguridad.sqlite3 \
           --modelo-config "${PIA3_ORDENES_MODELO:-historico-compacto}" --fuentes /operacion/fuentes.json "$$@"
     volumes:
       - pia3_datos:/app/data_runtime
+      - type: bind
+        source: ${PIA3_LLM_MODELOS:-./data_runtime/modelos_llm}
+        target: /modelos
+        read_only: true
+        bind:
+          create_host_path: false
       - type: bind
         source: ${PIA3_ORDENES_CONFIG_DIR:-./data_runtime/ordenes-config}
         target: /operacion

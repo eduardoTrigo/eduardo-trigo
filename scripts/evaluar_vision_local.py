@@ -30,7 +30,7 @@ from sistema.vision_evidencia import coincide_vision
 from sistema.vision_modelos import (
     ComponenteVisual, ConfiguracionVisionLocal, ObservacionVisualLocal, PresupuestoVision, TrabajoVision,
 )
-from sistema.vision_ollama import OllamaVision, prompt_visual
+from sistema.vision_ollama import PRESUPUESTO_COMPACTO, OllamaVision, contrato_visual, prompt_visual
 
 
 Particion = Literal["desarrollo", "reserva"]
@@ -111,13 +111,18 @@ def leer(ruta, contrato, limite, *, sha_esperado=None):
         raise ValueError(f"{contrato.__name__} inválido ({cantidad} errores)") from None
 
 
+def presupuesto_visual(perfil):
+    return PRESUPUESTO_COMPACTO if perfil.prompt == "vision-local.compacta.v1" else PRESUPUESTO
+
+
 def ficha_evaluacion(perfil):
     modulos = (configuracion_modelo, diagnostico_ollama, ollama_contratos, part_ollama, part_context, context_builder,
                context_builder_models, vision_evidencia, vision_imagen, vision_modelos, vision_ollama)
     fuentes = (Path(__file__), *(Path(modulo.__file__) for modulo in modulos))
     return {"perfil": perfil.model_dump(mode="json"), "prompt": prompt_visual(perfil),
-            "esquema": ObservacionVisualLocal.model_json_schema(), "criterio": "campos_estructurados.v1",
-            "presupuesto": PRESUPUESTO.model_dump(mode="json"), "puertas": PUERTAS, "foto_bytes": MAX_BYTES_FOTO_B1,
+            "esquema": contrato_visual(perfil).model_json_schema(), "criterio": "campos_estructurados.v1",
+            "presupuesto": presupuesto_visual(perfil).model_dump(mode="json"), "puertas": PUERTAS,
+            "foto_bytes": MAX_BYTES_FOTO_B1,
             "presupuesto_contexto": PRESUPUESTO_CONTEXTO.model_dump(mode="json"),
             "fuentes_sha256_lf": {ruta.name: sha256(ruta.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
                                   for ruta in fuentes}}
@@ -131,7 +136,9 @@ def preparar_muestra(raiz, muestra, perfil):
         foto = archivo.read(MAX_BYTES_FOTO_B1 + 1)
     if len(foto) > MAX_BYTES_FOTO_B1 or sha256(foto).hexdigest() != muestra.trabajo.sha256:
         raise ValueError(f"Fotografía fuera de límite o con SHA-256 incompatible: {muestra.id}")
-    trabajo = TrabajoVision.model_validate(muestra.trabajo.model_copy(update={"configuracion": perfil}))
+    trabajo = TrabajoVision.model_validate(muestra.trabajo.model_dump() | {
+        "configuracion": perfil, "presupuesto": presupuesto_visual(perfil),
+    })
     if not coincide_vision(muestra.caso, trabajo):
         raise ValueError(f"Evidencia local incompatible o vencida: {muestra.id}")
     return trabajo, foto
@@ -178,14 +185,16 @@ def calificar(muestra, resultado, contexto, *, fallo_contexto, latencia_replay_m
     }
 
 
-async def evaluar(perfil, almacen, manifiesto, raiz, repeticiones):
+async def evaluar(perfil, almacen, manifiesto, raiz, repeticiones, *, registrar_precarga=None):
     # Reproduce el instante del snapshot. El reloj monotónico del intento sigue siendo real.
     ahora = manifiesto.muestras[0].caso.corte
     proveedor = OllamaVision(perfil, almacen, utc=lambda: ahora)
+    if registrar_precarga is not None:
+        registrar_precarga(await asyncio.to_thread(proveedor.precargar))
     for _ in range(repeticiones):
         for muestra in manifiesto.muestras:
             inicio = monotonic()
-            plazo = proveedor.plazo(PRESUPUESTO)
+            plazo = proveedor.plazo(presupuesto_visual(perfil))
             ahora = muestra.caso.corte
             trabajo, foto = preparar_muestra(raiz, muestra, perfil)
             resultado = await proveedor.analizar(trabajo, foto, plazo=plazo,
@@ -231,6 +240,7 @@ def main():
     parser.add_argument("--sha-reserva", help="SHA-256 del manifiesto de reserva entregado por el etiquetador")
     parser.add_argument("--fase", choices=("capacidad", "fria", "caliente"), default="capacidad")
     parser.add_argument("--repeticiones", type=int, default=1)
+    parser.add_argument("--contraste", action="store_true", help="Precarga separada y dos muestras de desarrollo")
     args = parser.parse_args()
     perfil, _ = leer(args.perfil, ConfiguracionVisionLocal, 16_384)
     ficha = ficha_evaluacion(perfil)
@@ -254,10 +264,19 @@ def main():
         parser.error("La partición elegida difiere de la del manifiesto")
     if args.fase == "fria" and len(manifiesto.muestras) != 1:
         parser.error("El arranque frío admite una muestra por proceso de motor recién iniciado")
+    if args.contraste and (perfil.prompt != "vision-local.compacta.v1" or args.particion != "desarrollo"
+                           or args.fase != "capacidad" or args.repeticiones != 1 or len(manifiesto.muestras) != 2):
+        parser.error("El contraste compacto admite dos muestras de desarrollo, una vez cada una")
 
     async def ejecutar(salida):
         filas = []
-        async for fila in evaluar(perfil, args.almacen, manifiesto, args.fotos.resolve(), args.repeticiones):
+
+        def registrar_precarga(medida):
+            salida.write(json.dumps({"precarga": medida}) + "\n")
+            salida.flush()
+
+        async for fila in evaluar(perfil, args.almacen, manifiesto, args.fotos.resolve(), args.repeticiones,
+                                  registrar_precarga=registrar_precarga if args.contraste else None):
             salida.write(json.dumps(fila, ensure_ascii=False) + "\n")
             salida.flush()
             filas.append(fila)

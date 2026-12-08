@@ -18,7 +18,7 @@ from sistema.vision_modelos import (
     ConfiguracionVisionLocal, ObservacionVisual, ObservacionVisualLocal, ResultadoVision, TrabajoVision,
 )
 from sistema.vision_nvidia import NvidiaVision
-from sistema.vision_ollama import OllamaVision
+from sistema.vision_ollama import PRESUPUESTO_COMPACTO, OllamaVision
 
 
 @pytest.fixture
@@ -108,6 +108,49 @@ def test_vision_local_formato_identidad_y_fotografia(perfil):
     assert job.id == TrabajoVision.model_validate_json(job.model_dump_json()).id
     otro = trabajo(foto, configuracion=cfg.model_copy(update={"pesos": "b" * 64}))
     assert otro.id != job.id
+
+
+@pytest.mark.parametrize("perfil", ["vision-local.compacta.v1"], indirect=True)
+@pytest.mark.parametrize(("cambios", "estado"), [
+    ({}, "grave"),
+    ({"condicion": "sin_danio", "gravedad": "ninguna", "rasgo": "Tramo central continuo"}, "sin_grave_visible"),
+    ({"condicion": "indeterminada", "gravedad": "indeterminada", "rasgo": None}, "no_evaluable"),
+    ({"condicion": "indeterminada", "gravedad": "indeterminada", "pertinencia": "ajena", "rasgo": None}, "ajena"),
+    ({"componente": "manometro", "condicion": "lectura_visible", "gravedad": "indeterminada",
+      "rasgo": "Aguja entre las marcas 100 y 110"}, "no_evaluable"),
+    ({"condicion": "lectura_visible", "gravedad": "indeterminada"}, "respuesta_invalida"),
+    ({"rasgo": None}, "respuesta_invalida"),
+    ({"equipo": "B-103"}, "respuesta_invalida"),
+    ({"decision": "aprueba la orden"}, "respuesta_invalida"),
+])
+def test_compacta_solo_admite_evidencia_visible(perfil, cambios, estado):
+    cfg, almacen = perfil
+    foto = png()
+    job = trabajo(foto, configuracion=cfg, presupuesto=PRESUPUESTO_COMPACTO)
+    contenido = {"componente": "acople", "condicion": "fractura", "gravedad": "grave",
+                 "pertinencia": "pertinente", "rasgo": "Hueco irregular en el centro"}
+
+    def responder(peticion):
+        if peticion.url.path == "/api/chat":
+            datos = json.loads(peticion.content)
+            assert set(datos["format"]["required"]) == contenido.keys()
+            assert datos["options"]["num_predict"] == PRESUPUESTO_COMPACTO.salida
+            assert job.equipo.encode() not in peticion.content and job.id.encode() not in peticion.content
+        return respuesta(job, peticion, contenido=contenido | cambios)
+
+    motor = OllamaVision(cfg, almacen, transporte=httpx.MockTransport(responder), utc=lambda: AHORA)
+    resultado = asyncio.run(motor.analizar(job, foto))
+    if estado == "respuesta_invalida":
+        assert resultado.fallo.codigo == estado
+    else:
+        assert resultado.estado_visual == estado
+        assert (resultado.observacion.trabajo_id, resultado.observacion.equipo) == (job.id, job.equipo)
+        assert resultado.revision_humana == (estado != "sin_grave_visible")
+        if estado == "grave":
+            sin_duplicado = resultado.model_copy(update={
+                "observacion": resultado.observacion.model_copy(update={"hallazgos": ()}),
+            })
+            assert sin_duplicado.estado_visual == "grave"
 
 
 def test_contraste_de_prompt_con_arnes_sin_filtrar_etiquetas(perfil, monkeypatch):
