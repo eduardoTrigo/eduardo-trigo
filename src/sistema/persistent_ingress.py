@@ -20,7 +20,7 @@ def crear_entrada_persistente(
     def recibir_nota(nota: NotaRecorrida) -> bool:
         try:
             inicio = marca()
-            nueva = almacen.guardar(nota)
+            nueva = almacen.guardar(nota, timeout=0.25)
 
             if nueva:
                 registrar(nota.id, "ingreso_durable", inicio=inicio)

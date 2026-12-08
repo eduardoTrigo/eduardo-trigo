@@ -19,6 +19,17 @@ INTERVALO_HEARTBEAT = 30
 PREFIJO_SENSORES = Topicos.SENSORES.split("{", 1)[0]
 
 
+def _confirmar_recepcion(cliente, mensaje, aceptado, redelivery=None):
+    if aceptado:
+        if getattr(mensaje, "qos", 0) == 1:
+            cliente.ack(mensaje.mid, mensaje.qos)
+    elif getattr(mensaje, "qos", 0) == 1:
+        # El broker conserva el mensaje sin acuse en la sesión persistente.
+        cliente.disconnect()
+        if redelivery is not None:
+            redelivery.set()
+
+
 def cliente_cierres(identidad: str, ingresar: Callable[[bytes], bool] | None) -> mqtt.Client:
     """Sesión persistente dedicada, con PUBACK después de confirmar SQLite."""
     cliente = mqtt.Client(callback_api_version=mqtt.CallbackAPIVersion.VERSION2, client_id=identidad,
@@ -35,11 +46,7 @@ def cliente_cierres(identidad: str, ingresar: Callable[[bytes], bool] | None) ->
         cliente.conectado.clear()
 
     def recibir(client, _userdata, mensaje):
-        if mensaje.topic != Topicos.CIERRES or ingresar(mensaje.payload):
-            client.ack(mensaje.mid, mensaje.qos)
-        else:
-            # Conserva el mensaje del broker y pide redelivery en la misma sesión.
-            client.disconnect()
+        _confirmar_recepcion(client, mensaje, mensaje.topic != Topicos.CIERRES or ingresar(mensaje.payload))
 
     cliente.on_connect = conectar
     cliente.on_disconnect = desconectar
@@ -61,11 +68,14 @@ def conectar_mqtt(
     puerto = int(os.getenv("MQTT_PORT", "1883"))
 
     cliente = mqtt.Client(
-        callback_api_version=mqtt.CallbackAPIVersion.VERSION2
+        callback_api_version=mqtt.CallbackAPIVersion.VERSION2,
+        client_id=os.getenv("PIA3_MQTT_INGRESO_ID", f"pia3-ingreso-{os.getenv('SISTEMA_NOMBRE', 'Eduardo-Trigo')}"),
+        clean_session=False, manual_ack=True,
     )
 
     # Señal que indica si el broker confirmó la conexión.
     cliente.conectado = threading.Event()
+    cliente.redelivery = threading.Event()
 
     def on_connect(client, userdata, flags, reason_code, properties):
         """Se ejecuta cuando el broker responde a la conexión."""
@@ -78,7 +88,7 @@ def conectar_mqtt(
             )
 
             # Suscribirse nuevamente después de una reconexión.
-            resultado, _ = client.subscribe(Topicos.RECORRIDAS)
+            resultado, _ = client.subscribe(Topicos.RECORRIDAS, qos=1)
 
             if resultado == mqtt.MQTT_ERR_SUCCESS:
                 logger.info(
@@ -133,6 +143,7 @@ def conectar_mqtt(
             mensaje.topic.startswith(PREFIJO_SENSORES) or mensaje.topic == Topicos.ENERGIA
         ):
             encolar_sensor(mensaje.topic, mensaje.payload)
+            _confirmar_recepcion(client, mensaje, True)
             return
 
         if mensaje.topic == Topicos.RESPUESTAS and encolar_respuesta is not None:
@@ -140,19 +151,24 @@ def conectar_mqtt(
                 respuesta = RespuestaOperador.model_validate_json(mensaje.payload, strict=True)
             except ValidationError:
                 logger.warning("Mensaje MQTT inválido en %s", Topicos.RESPUESTAS)
+                _confirmar_recepcion(client, mensaje, True)
                 return
             try:
-                encolar_respuesta(respuesta)
+                aceptada = encolar_respuesta(respuesta)
             except Exception:
                 logger.exception("Error al persistir la respuesta %s", respuesta.id)
+                aceptada = False
+            _confirmar_recepcion(client, mensaje, aceptada, cliente.redelivery)
             return
 
-        if encolar_nota is not None:
-            recibir_nota_mqtt(
+        if encolar_nota is not None and mensaje.topic == Topicos.RECORRIDAS:
+            aceptada = recibir_nota_mqtt(
                 topico=mensaje.topic,
                 payload=mensaje.payload,
                 encolar=encolar_nota,
+                descartar_invalidas=True,
             )
+            _confirmar_recepcion(client, mensaje, aceptada, cliente.redelivery)
             return
 
         # Comportamiento anterior, cuando no hay worker.
@@ -166,6 +182,7 @@ def conectar_mqtt(
             mensaje.topic,
             contenido,
         )
+        _confirmar_recepcion(client, mensaje, True)
 
 
     cliente.on_connect = on_connect
@@ -181,6 +198,20 @@ def conectar_mqtt(
     cliente.connect(host, puerto, keepalive=60)
 
     return cliente
+
+
+def retomar_ingreso(cliente: mqtt.Client) -> None:
+    """Restablece la sesión después de una desconexión solicitada por el ingreso."""
+    if not cliente.redelivery.is_set():
+        return
+    cliente.loop_stop()
+    cliente.redelivery.clear()
+    try:
+        if cliente.reconnect() == mqtt.MQTT_ERR_SUCCESS and cliente.loop_start() == mqtt.MQTT_ERR_SUCCESS:
+            return
+    except OSError:
+        logger.warning("Broker MQTT de ingreso no disponible")
+    cliente.redelivery.set()
 
 
 def publicar_estado(cliente: mqtt.Client, leer_estado: LeerEstadoOperativo = estado_sin_sondeo) -> None:

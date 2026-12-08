@@ -21,7 +21,7 @@ from sistema.b1_event_store import AlmacenEventosB1
 from sistema.b1_event_worker import WorkerEventosB1
 from sistema.b1_evidence import EnriquecedorB1
 from sistema.estado_operativo import MonitorEstadoOperativo
-from sistema.mqtt_client import conectar_mqtt, ejecutar_heartbeat
+from sistema.mqtt_client import conectar_mqtt, ejecutar_heartbeat, retomar_ingreso
 from sistema.note_store import AlmacenNotas
 from sistema.security_outbox import OutboxSeguridad
 from sistema.persistent_ingress import crear_entrada_persistente
@@ -136,6 +136,11 @@ def main():
     )
 
     entrada = crear_entrada_persistente(almacen)
+
+    def entrada_respuesta(respuesta):
+        partes.guardar_respuesta(respuesta, timeout=0.25)
+        return True  # Un duplicado ya está persistido. Los fallos de SQLite se propagan.
+
     cierres = None
     recibir_cierres = os.getenv("PIA3_CIERRES") == "1"
     if recibir_cierres or publicar and os.getenv("PIA3_PUBLICAR_ORDENES") == "1":
@@ -166,7 +171,7 @@ def main():
 
         cliente = conectar_mqtt(
             encolar_nota=entrada,
-            encolar_respuesta=partes.guardar_respuesta,
+            encolar_respuesta=entrada_respuesta,
             encolar_sensor=worker_sensores.encolar,
             discontinuidad_sensores=worker_sensores.marcar_discontinuidad,
         )
@@ -209,7 +214,7 @@ def main():
         logger.info("Sistema integrado iniciado")
 
         while not detener_sistema.wait(0.5):
-            pass
+            retomar_ingreso(cliente)
 
     except KeyboardInterrupt:
         logger.info("Detencion solicitada")

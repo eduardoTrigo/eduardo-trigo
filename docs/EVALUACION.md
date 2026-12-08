@@ -5,6 +5,17 @@ Base `ab94c40`. No ejecutar pruebas sobre datos habituales. Cada resultado debe 
 ## E1
 Tag `v1.0.0-entrega1` → `2d17e290dfa4ad0cf5e267fa732542aaeeb1451b`. Corrector histórico 47,33 puntos sobre 63 medidos (75,1/100, 30/11; corrida previa #13: 47,26 y 75,0/100), conservar informe original y su alcance; consultar [evaluación final E1](https://github.com/eduardoTrigo/eduardo-trigo/blob/ab94c409a4126b6f4839892026f50baef096c701/docs/EVALUACION_FINAL_ENTREGA1.md). S1 real 8,106 s en fuga sin enlace histórico. Revalidar bajo carga E2.
 
+## E2-R05 — evaluaciones oficiales del 8/12/2026
+
+| Commit | Nota | Puntos medidos | Resultado automático | Evidencia local |
+|---|---|---|---|---|
+| `6927317` | 58,5/100 | 73 de 93 | No aprobado | `tmp/Evaluacion-E2-20261208-162822/` |
+| `ac5c1c3` | 65,7/100 | 88 de 93 | Aprobado | `tmp/Evaluacion-E2-20261208-184210/` |
+
+Ambas corridas usaron `tormenta-perfecta`, `contratista`, `fuga-sin-enlace` y `ataque`, con reloj por eventos, `--rapida 1800 --gracia 60` y cero eliminatorias. Referencias locales de cada corrida en `meta.json`, `informe.md` y `resultado.json`.
+
+D1 pasó de sin datos a 100% y D2 de 0% a 33%. B2, E3, F1 y F2 conservaron 100%. Persisten brechas en A2 (41%), A3 (42%), B1 (34%), E1 (50%) y E2 (50%). F3 y G1 quedaron sin datos en la última corrida. G2 y G3 requieren revisión manual. La visión local sigue sin acreditación efectiva.
+
 ## E2 — línea de base parcial
 Fuente: `REALINEACION-PIA3/04-evaluacion-E2.zip`, corrida `Evaluacion-E2-20261207-163805`, `meta.json`, `resultado.json`, `informe.md`. Commit evaluado `33a33651388f8556d64f7c7d18753f3e61b0f53f`, escenarios tormenta-perfecta y contratista, reloj por eventos 1800/5, gracia 60 s. 78,9/100 sobre 78 de 93 pesos activos, sin datos de cinco escenarios; no es resultado del main actual.
 

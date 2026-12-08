@@ -370,17 +370,20 @@ class AlmacenPartes:
             ).fetchone()
         return self.obtener(fila[0], timeout=timeout) if fila else None
 
-    def guardar_respuesta(self, respuesta: RespuestaOperador) -> bool:
+    def guardar_respuesta(self, respuesta: RespuestaOperador, *, timeout: float = 5.0) -> bool:
         contenido = json.dumps([
             respuesta.operador, " ".join(normalizar_texto(respuesta.texto).split()),
             respuesta.audio_url,
         ], default=str)
-        with closing(sqlite3.connect(self.ruta)) as db, db:
+        payload = respuesta.model_dump_json()
+        with closing(sqlite3.connect(self.ruta, timeout=timeout)) as db, db:
+            if db.execute("SELECT 1 FROM respuestas_parte WHERE id = ?", (respuesta.id,)).fetchone():
+                return False
             cursor = db.execute("""
                 INSERT INTO respuestas_parte (id, mensaje_id, payload, contenido)
                 VALUES (?, ?, ?, ?)
                 ON CONFLICT(id) DO NOTHING
-            """, (respuesta.id, respuesta.mensaje_id, respuesta.model_dump_json(), contenido))
+            """, (respuesta.id, respuesta.mensaje_id, payload, contenido))
             return cursor.rowcount == 1
 
     def siguiente_respuesta(self, *, timeout: float = 5.0) -> tuple[RespuestaOperador, str | None] | None:

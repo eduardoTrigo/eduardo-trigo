@@ -2,6 +2,8 @@
 """Transacción atómica entre notas y alertas PIA-3."""
 
 import sqlite3
+import time
+from contextlib import closing
 
 from planta_contrato import EventoSistema, MensajeTablet, Topicos
 
@@ -41,15 +43,22 @@ def completar_con_alertas(
             )
         )
 
-    with sqlite3.connect(almacen.ruta, timeout=5) as db:
-        db.execute("BEGIN IMMEDIATE")
+    try:
+        return _guardar(almacen, nota_id, transcripcion, publicaciones)
+    except sqlite3.OperationalError as error:
+        if (getattr(error, "sqlite_errorcode", 0) & 0xff) not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            raise
+        time.sleep(0.05)
+        return _guardar(almacen, nota_id, transcripcion, publicaciones, timeout=0.25)
 
-        fila = db.execute(
-            "SELECT estado FROM notas WHERE id = ?",
-            (nota_id,),
-        ).fetchone()
 
-        if fila is None or fila[0] != "procesando":
+def _guardar(almacen, nota_id, transcripcion, publicaciones, *, timeout=5.0):
+    with closing(sqlite3.connect(almacen.ruta, timeout=timeout)) as db, db:
+        cambio = db.execute("""
+            UPDATE notas SET estado = 'completada', transcripcion = ?, ultimo_error = NULL,
+                actualizado = CURRENT_TIMESTAMP WHERE id = ? AND estado = 'procesando'
+            """, (transcripcion, nota_id))
+        if cambio.rowcount != 1:
             return False
 
         for identificador, topico, payload in publicaciones:
@@ -76,21 +85,5 @@ def completar_con_alertas(
                 """,
                 (identificador, topico, payload),
             )
-
-        cursor = db.execute(
-            """
-            UPDATE notas
-            SET estado = 'completada',
-                transcripcion = ?,
-                ultimo_error = NULL,
-                actualizado = CURRENT_TIMESTAMP
-            WHERE id = ? AND estado = 'procesando'
-            """,
-            (transcripcion, nota_id),
-        )
-
-        if cursor.rowcount != 1:
-            db.rollback()
-            return False
 
         return True

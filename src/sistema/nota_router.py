@@ -16,6 +16,7 @@ def recibir_nota_mqtt(
     topico: str,
     payload: bytes,
     encolar: Callable[[NotaRecorrida], bool],
+    *, descartar_invalidas: bool = False,
 ) -> bool:
     """Valida una nota MQTT y solicita su ingreso a la cola."""
 
@@ -31,7 +32,7 @@ def recibir_nota_mqtt(
             "Mensaje MQTT inválido en %s",
             topico,
         )
-        return False
+        return descartar_invalidas
 
     registrar(nota.id, "recepcion_mqtt", fin=recepcion, ts_nota=nota.ts.isoformat())
     if not nota.audio_url and not nota.id.startswith("VIVO-"):
@@ -39,7 +40,7 @@ def recibir_nota_mqtt(
             "Nota %s sin audio: requiere tratamiento separado",
             nota.id,
         )
-        return False
+        return descartar_invalidas
 
     try:
         aceptada = encolar(nota)

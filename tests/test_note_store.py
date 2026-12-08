@@ -2,6 +2,7 @@
 """Pruebas de persistencia y recuperación de notas PIA-3."""
 
 import sqlite3
+from contextlib import closing
 
 from sistema.note_store import AlmacenNotas
 from test_security_messages import crear_nota
@@ -17,6 +18,15 @@ def test_contencion_wal_otorga_prioridad_a_seguridad(tmp_path, monkeypatch):
 
     monkeypatch.setattr(sqlite3, "connect", conexion_ocupada)
     assert almacen.hay_seguridad_lista()
+
+
+def test_reclamo_vacio_no_adquiere_bloqueo_de_escritura(tmp_path, monkeypatch):
+    almacen = AlmacenNotas(tmp_path / "notas.sqlite3")
+    conectar = almacen._conectar
+    monkeypatch.setattr(almacen, "_conectar", lambda: conectar(timeout=0))
+    with closing(sqlite3.connect(almacen.ruta)) as escritor, escritor:
+        escritor.execute("BEGIN IMMEDIATE")
+        assert almacen.reclamar_siguiente() is None
 
 
 def test_guardar_y_evitar_duplicados(tmp_path):

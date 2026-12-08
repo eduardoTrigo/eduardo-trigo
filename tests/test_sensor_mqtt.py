@@ -65,7 +65,7 @@ def test_mqtt_resuscripcion_y_recepcion_liviana(tmp_path, monkeypatch):
     assert [p.ts for p in almacen.leer(CLAVE).serie.ventana] == [ts(60)]
     suscripciones = [(x.args[0], x.kwargs.get("qos", 0)) for x in broker.subscribe.call_args_list]
     assert suscripciones == [
-        (Topicos.RECORRIDAS, 0), (Topicos.RESPUESTAS, 1), ("planta/sensores/#", 0), (Topicos.ENERGIA, 1),
+        (Topicos.RECORRIDAS, 1), (Topicos.RESPUESTAS, 1), ("planta/sensores/#", 0), (Topicos.ENERGIA, 1),
     ] * 2
     notas.assert_not_called()
     respuestas.assert_not_called()

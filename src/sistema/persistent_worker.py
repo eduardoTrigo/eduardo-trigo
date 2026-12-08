@@ -60,8 +60,12 @@ class WorkerPersistente:
     def _ejecutar(self) -> None:
         """Consulta SQLite y procesa notas pendientes."""
 
+        por_reintentar = None
         while not self.detencion.is_set():
             try:
+                if por_reintentar is not None:
+                    self.almacen.reintentar(por_reintentar, "Procesamiento o finalización fallida")
+                    por_reintentar = None
                 nota = self.almacen.reclamar_siguiente()
 
                 if nota is None:
@@ -100,15 +104,9 @@ class WorkerPersistente:
                         nota.id,
                     )
                 else:
-                    if (
-                        self.almacen.obtener_estado(nota.id)
-                        == "procesando"
-                    ):
-                        self.almacen.reintentar(
-                            nota.id,
-                            "Procesamiento o finalización fallida",
-                        )
-
+                    por_reintentar = nota.id
+                    self.almacen.reintentar(por_reintentar, "Procesamiento o finalización fallida")
+                    por_reintentar = None
                     logger.warning(
                         "Nota %s requiere revisión o reintento",
                         nota.id,

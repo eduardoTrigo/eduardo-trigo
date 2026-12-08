@@ -122,8 +122,6 @@ class OutboxSeguridad:
         ahora = time.time()
 
         with self._db() as db:
-            db.execute("BEGIN IMMEDIATE")
-
             fila = db.execute(
                 """
                 SELECT id, topico, payload
@@ -142,18 +140,18 @@ class OutboxSeguridad:
             if fila is None:
                 return None
 
-            db.execute(
+            cambio = db.execute(
                 """
                 UPDATE outbox
                 SET estado = 'enviando',
                     intentos = intentos + 1,
                     actualizado = CURRENT_TIMESTAMP
-                WHERE id = ?
+                WHERE id = ? AND estado = 'pendiente' AND intentos < ? AND proximo_intento <= ?
                 """,
-                (fila["id"],),
+                (fila["id"], self.MAX_INTENTOS, ahora),
             )
 
-            return dict(fila)
+            return dict(fila) if cambio.rowcount == 1 else None
 
     def confirmar(self, id: str) -> bool:
         """Confirma una publicación reconocida por MQTT."""
