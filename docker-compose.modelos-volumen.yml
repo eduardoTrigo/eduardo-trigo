@@ -1,0 +1,12 @@
+services:
+  ollama-llm:
+    volumes: !override
+      - type: volume
+        source: modelos_llm
+        target: /modelos
+        read_only: true
+
+volumes:
+  modelos_llm:
+    external: true
+    name: ${PIA3_LLM_VOLUMEN:-pia3_modelos_llm}

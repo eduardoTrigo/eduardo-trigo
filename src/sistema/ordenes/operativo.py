@@ -6,6 +6,7 @@ from math import isfinite
 import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from threading import Event, Thread
 from time import monotonic, sleep
 
 from psycopg import OperationalError
@@ -36,6 +37,7 @@ from sistema.postgres import ConfiguracionPostgres, ErrorConexionPostgres
 
 
 logger = logging.getLogger(__name__)
+INTERVALO_PRECARGA = 30
 
 
 class AutorizacionOperativa(ContratoOrden):
@@ -226,6 +228,24 @@ def _autoridad_runtime(ahora):
     ))
 
 
+def _intentar_precarga(motor: DiagnosticoOllama) -> bool:
+    try:
+        residencia = motor.precargar()
+    except CorteEjecucion as error:
+        logger.warning("Precarga de Ollama fallida: %s. El ingreso B1 continúa disponible", error.motivo)
+        return False
+    logger.info("Residencia de Ollama comprobada: %s", residencia)
+    return True
+
+
+def _precargar_en_continuo(motor: DiagnosticoOllama, disponible: Event, detener: Event) -> None:
+    while not detener.is_set():
+        if _intentar_precarga(motor):
+            disponible.set()
+            return
+        detener.wait(INTERVALO_PRECARGA)
+
+
 def ejecutar(ruta: Path, config: ConfiguracionPostgres, *, limite: int, destino_planta: str, transporte=None,
              perfil=None, fuentes=None, continuo=False, precargar=False, inspeccion_compacta=False,
              reanudar=None) -> None:
@@ -274,26 +294,30 @@ def ejecutar(ruta: Path, config: ConfiguracionPostgres, *, limite: int, destino_
                         paso.estado.get("orden_id"), paso.estado.get("motivo"))
         return
     relay = TraspasoB1(ruta, flujo.inbox.recibir)
-    inferencia_disponible = True
-    if motor is not None and precargar:
-        relay.transferir_lote(limite)
-        try:
-            logger.info("Residencia de Ollama comprobada: %s", motor.precargar())
-        except CorteEjecucion as error:
-            inferencia_disponible = False
-            logger.error("Precarga de Ollama detenida: %s. El ingreso B1 continúa disponible", error.motivo)
-    while True:
-        try:
-            relay.transferir_lote(limite)
-            if inferencia_disponible:
-                flujo.procesar(limite=limite)
-        except (OperationalError, ErrorConexionPostgres, ConflictoOrden):
+    disponible, detener = Event(), Event()
+    requiere_precarga = motor is not None and precargar
+    if not requiere_precarga:
+        disponible.set()
+    elif continuo:
+        Thread(target=_precargar_en_continuo, args=(motor, disponible, detener),
+               name="pia3-precarga-ollama", daemon=True).start()
+    try:
+        while True:
+            try:
+                relay.transferir_lote(limite)
+                if not continuo and requiere_precarga and _intentar_precarga(motor):
+                    disponible.set()
+                if disponible.is_set():
+                    flujo.procesar(limite=limite)
+            except (OperationalError, ErrorConexionPostgres, ConflictoOrden):
+                if not continuo:
+                    raise
+                logger.warning("Lote de órdenes suspendido con evidencia durable", exc_info=True)
             if not continuo:
-                raise
-            logger.warning("Lote de órdenes suspendido con evidencia durable", exc_info=True)
-        if not continuo:
-            return
-        sleep(2)
+                return
+            sleep(2)
+    finally:
+        detener.set()
 
 
 def main() -> None:

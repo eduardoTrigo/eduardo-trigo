@@ -9,7 +9,7 @@ services:
       context: .
       dockerfile: Dockerfile
 
-    container_name: ${PIA3_AGENTE_CONTENEDOR:-pia3-agente}
+    container_name: ${PIA3_AGENTE_CONTENEDOR:-}
 
     restart: unless-stopped
 
@@ -41,14 +41,13 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
       POSTGRES_CONNECT_TIMEOUT: ${POSTGRES_CONNECT_TIMEOUT:-5}
       PIA3_RAG_CORPUS_ID: ${PIA3_RAG_CORPUS_ID:-}
-      PIA3_LLM_EXPERIMENTAL: ${PIA3_LLM_EXPERIMENTAL:-0}
+      PIA3_LLM_LOCAL: "1"
       PIA3_LLM_URL: http://ollama-llm:11434
-      PIA3_CIERRES: ${PIA3_CIERRES:-0}
-      PIA3_PUBLICAR_ORDENES: ${PIA3_PUBLICAR_ORDENES:-0}
-      PIA3_LLM_PARTES_RESIDUAL: ${PIA3_LLM_PARTES_RESIDUAL:-0}
+      PIA3_CIERRES: "1"
+      PIA3_PUBLICAR_ORDENES: "1"
+      PIA3_LLM_PARTES_RESIDUAL: "1"
 
-      # Publicacion de alertas desactivada
-      # durante las pruebas iniciales
+      # Publicación local de alertas, borradores y eventos B1
       PIA3_ENABLE_OUTBOX: "1"
 
       # Modelos STT preparados en el host antes del arranque
@@ -58,7 +57,7 @@ services:
       # Proxy de la planta
       HTTP_PROXY: http://enlace:3128
       HTTPS_PROXY: http://enlace:3128
-      NO_PROXY: broker,sim,localhost,127.0.0.1
+      NO_PROXY: broker,sim,postgres,central-ordenes,ollama-llm,localhost,127.0.0.1
       PIA3_ENLACE_DESTINO: ${PIA3_ENLACE_DESTINO:-example.com:443}
 
     volumes:
@@ -120,19 +119,18 @@ services:
       timeout: 5s
       retries: 5
       start_period: 10s
-    cpus: ${PIA3_POSTGRES_CPU:-0.75}
+    cpus: 0.75
     mem_limit: 1g
 
   ordenes-operativo:
-    profiles: [ordenes]
     image: ${PIA3_AGENTE_IMAGEN:-eduardo-trigo-agente-planta:latest}
+    pull_policy: never
     network_mode: service:postgres
     depends_on:
+      agente-planta:
+        condition: service_started
       postgres:
         condition: service_healthy
-      ollama-llm:
-        condition: service_healthy
-        required: false
     restart: unless-stopped
     labels:
       academia.planta: "pc"
@@ -171,8 +169,8 @@ services:
     mem_limit: 256m
 
   central-ordenes:
-    profiles: [ordenes]
     image: ${PIA3_AGENTE_IMAGEN:-eduardo-trigo-agente-planta:latest}
+    pull_policy: never
     networks: [planta-lan]
     labels:
       academia.planta: "pc"
@@ -209,9 +207,9 @@ services:
     mem_limit: 192m
 
   ollama-llm:
-    profiles: [llm-experimental]
     image: ollama/ollama:0.40.19@sha256:7e8c7ba387b11b09dcce1eff1118b1ab433564ed263434a7730c209f2ee346f4
     pull_policy: never
+    restart: unless-stopped
     networks:
       - planta-lan
     labels:
