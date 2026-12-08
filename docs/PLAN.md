@@ -11,7 +11,7 @@ Estado de referencia: 2026-12-07, `ab94c409a4126b6f4839892026f50baef096c701` (PR
 | Objetivo | Alcance y aceptación | Dependencia | Estado |
 |---|---|---|---|
 | E2-R01 | Realineación y arranque operativo reproducible de cinco servicios, modelos locales existentes, workers, MQTT, salud y recursos; corregir recuperación de precarga si se reproduce. Smoke en entorno aislado y seguridad no dependiente del LLM. | — | Arranque y recuperación verificados en laboratorio, CI pendiente |
-| E2-R02 | Reutilizar #65: B1, diagnóstico LangChain, reviewer de citas y materiales, F09/F10, órdenes adecuadas. Usar trazas reales y casos dirigidos; conservar autoridad del dominio. | R01 | Pendiente |
+| E2-R02 | Reutilizar #65: B1, diagnóstico LangChain, reviewer de citas y materiales, F09/F10, órdenes adecuadas. Usar trazas reales y casos dirigidos; conservar autoridad del dominio. | R01 | Validado localmente y en CI; pendiente de merge del PR #78. |
 | E2-R03 | Visión local real de empaquetadura, correas, acoples, manómetros y filtros; daño grave, abstención, cola durable, veto y alerta independiente. | R01 | Pendiente |
 | E2-R04 | Recorridos reales orden→aprobación autorizada→NotaCierre→Ejecutada, cierre propio y observación/certificación contractual con habilita. | R02 (y R03 si hay evidencia visual pertinente) | Pendiente |
 | E2-R05 | Probar `tormenta-perfecta`, `sin-luz`, `contratista` y `fuga-sin-enlace`; F3 mismo ID/estado; G2/G3 manuales, controles de eliminatorias, regresión, README e informe. | R02–R04 | Pendiente |
