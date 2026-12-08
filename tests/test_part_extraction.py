@@ -65,6 +65,14 @@ def definicion_planta():
         ("La tres hace un golpeteo metálico", [
             ("B-103", "ruido", None, None),
         ]),
+        ("La dos está en 1630 psi de descarga. Hace un golpeteo metálico.", [
+            ("B-102", "presion_descarga_local", 1630, "psi"),
+            ("B-102", "ruido", None, None),
+        ]),
+        ("La uno está en 113 kilos de descarga. Tiene un ruido raro de rodamiento.", [
+            ("B-101", "presion_descarga_local", 113, "kg/cm2"),
+            ("B-101", "ruido", None, None),
+        ]),
         ("La uno está en 115 de descarga y el rodamiento me dio veintiún grados", [
             ("B-101", "presion_descarga_local", 115, "kg/cm2"),
             ("B-101", "temperatura_rodamiento_ir", 21, "degC"),

@@ -591,9 +591,20 @@ def _clausulas_del_parte(texto, catalogo):
 
     bombas_mencionadas = {}
     bomba_sin_identificar = False
+    equipo_anterior = None
     for _, oracion, menciones in oraciones_con_fotos(texto):
         equipo = None
         candidatos = None
+        ultimo_equipo = None
+        # Whisper puede separar el ruido en una oración nueva. Solo se conserva
+        # el antecedente inmediato cuando identifica una única bomba sin dudas.
+        if (equipo_anterior is not None and equipo_anterior["tipo"] == "bomba"
+                and len(bombas_mencionadas) == 1 and not bomba_sin_identificar
+                and not menciones and not referencias.search(oracion)
+                and re.match(r"\s*(?:no\s+)?(?:(?:hace|tiene|hay|se\s+escucha)\s+(?:un\s+)?)?"
+                             r"(?:golpeteo|ruido|suena)\b", oracion)):
+            equipo = equipo_anterior
+            candidatos = [equipo]
         for frase, sujetos_foto in _fragmentos_de_oracion(oracion, referencias, menciones):
             frase = lugar_equipo.sub(quitar_lugar, frase).strip()
             if sujetos_foto and not referencias.match(frase):
@@ -623,7 +634,10 @@ def _clausulas_del_parte(texto, catalogo):
                     if (candidatos is None and sujetos_foto is None and len(bombas_mencionadas) == 1
                             and not bomba_sin_identificar and re.match(r"(?:el\s+)?rodamiento\b", clausula)):
                         equipo_clausula = next(iter(bombas_mencionadas.values()))
+                    if clausula:
+                        ultimo_equipo = equipo_clausula
                     yield clausula, equipo_clausula, opciones
+        equipo_anterior = ultimo_equipo if not menciones else None
 
 
 def extraer_parte(texto: str, catalogo: dict) -> ResultadoExtraccion:
