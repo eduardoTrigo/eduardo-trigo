@@ -77,6 +77,8 @@ Pasaron 40 pruebas focalizadas. Con dobles se verificaron selección positiva y 
 
 ## E2-R03 — visión local
 
+Integrado parcialmente por PR #81 sobre `e486d1b`. La visión experimental permanece desactivada y su acreditación funcional sigue pendiente.
+
 8/12/2026, rama `feat/e2-r03-operational-local-vision` sobre `2b2a30b`, issue #80. E2-R02 quedó integrado parcialmente mediante PR #79. F09 y la captura nativa siguen pendientes. EA-001 exige inferencia local y el Anexo 2 exige el veto, la revisión humana y la independencia de la alerta. Los 15 s del proveedor pertenecen al ensayo interno anterior. El nuevo límite de 45 s corresponde al lote visual y queda sujeto a medición.
 
 Se reutilizan las muestras de desarrollo autorizadas C01/C02, dos dibujos de acople de 384 × 256 px, el binario local Qwen3.5 2B Q8_0, el proyector fijado y Ollama 0.40.19. El replay usa el timestamp del caso guardado para evaluar vigencia y reloj monotónico real para latencia. Se mantienen los mismos píxeles del contraste histórico. Los valores de referencia se usan solamente después de la inferencia.
@@ -177,6 +179,82 @@ La evaluación de Moondream utilizó respuesta libre, sin contrato estructurado 
 Ninguno de los modelos acredita el reconocimiento visual requerido. Se conserva la infraestructura implementada, la abstención ante incertidumbre y el veto estructural determinista.
 
 La integración de visión automática queda pendiente de acreditación funcional. Se priorizan los objetivos restantes de Entrega 2 y se reutilizan estas evidencias para la matriz de capacidades de Entrega 3.
+
+## E2-R04 — cierre por voz y certificación
+
+8/12/2026, rama `feat/e2-r04-voice-closure-certification` sobre `e486d1b`. Se reutilizaron los laboratorios aislados `pia3-e2-r02-causal` y `pia3-i75-contratista-control`, el contrato 0.2.0, Whisper `small-536b066` y Qwen3.5 2B Q8_0 (`0689d44085e0`) en Ollama 0.40.19. Fuentes de aceptación: enunciado §G, Anexo 2 pp. 3–4, rúbrica G1–G3 y CT-SVP-2025 §§2–3.
+
+### Primer ensayo
+
+| Criterio | Evidencia y primer bloqueo |
+|---|---|
+| G1 | PostgreSQL conserva el acuse MQTT de `OT-1f8e6967d9035810af7586c04caa1633`, revisión 5 `Aprobada`, del 7/12 a las 12:39:29 de Buenos Aires. El simulador reiniciado carece de ese trabajo en ejecución y el inbox SQLite y el volumen de medios carecen de su NotaCierre y su WAV. `OT-709369acc7135643a7fa267b3faf31ce`, trabajo propio I-VAL, conserva `PendienteAprobacion`, revisión 1 publicada. Queda pendiente una ejecución nueva y autorizada hasta `Ejecutada` con acuse MQTT. |
+| G2 | La Central real devolvió HTTP 401 sin Bearer y 403 al rol planificador para `cerrar` la I-VAL. La consulta posterior devolvió la misma orden en revisión 1. El cierre efectivo queda pendiente de una orden propia ejecutada y conciliada y de la decisión del supervisor. El estado persistido del contrato se llama `Cerrada`. |
+| G3 | `test_cierres_ejemplo_oficiales` comprueba los ejemplos contractuales, incluidas lista anterior, movilización y horas fuera de lo autorizado. Para la orden Servipat del #75 faltan un cierre verificable y el registro comercial autorizado que vincule ingreso/egreso e inicio con su revisión aprobada. Quedan pendientes `Observada`, la aclaración y `Certificada` con habilita y monto. |
+
+El WAV de ensayo conservado en `tmp/i75-voz-ensayo-es.wav` (9,945 s, SHA-256 `abceae1b643cb61a76cb6b9d55b6d83a566d7d4cc678c73205a4d2ab386986f1`) se transcribió en 12,501 s incluyendo la carga de Whisper. La salida contiene cambio de rodamientos, un juego, 16 horas y la frase «Provea 110 kilos sin pérdida». Se usó como entrada de inferencia independiente, sin asociarla a un trabajo ejecutado.
+
+- El extractor de cierres solicitaba 8192 tokens con el perfil compacto de 4096 residente. Ollama abrió otro runner y la llamada agotó 45 s. El selector compartido ahora conserva 4096 para cierres y partes bajo `historico-compacto`.
+- Con 4096, el límite de 45 s todavía se agotó durante la generación. Con el nuevo plazo de 90 s, la respuesta estructurada llegó en 48,190 s y el runner conservó 4096 y cero VRAM. El conciliador detectó tareas incoherentes, cantidades tomadas de horas y presión, y ausencia de prueba. Al incorporar los nombres oficiales al contexto, en 50,707 s el extractor identificó `T-B-ROD`, `TX-ROD-CIG` y 16 horas, y dejó de declarar un sello que el audio no menciona. Aún agregó una tarea no sustentada, atribuyó 16 juegos al repuesto y dejó la prueba como pendiente. La conciliación conservó todas esas diferencias y la del sello que figura en el plan de contraste. Falta una extracción conforme de un cierre operativo.
+- Pruebas focalizadas en Python 3.12.10: 106 aprobadas. Pasaron Ruff, `git diff --check` y la validación de Compose base. Para reproducir la selección en PowerShell, usar una ruta temporal nueva y ejecutar `python -m pytest -o pythonpath=tests -p no:cacheprovider --basetemp tmp/e2-r04-verificacion tests/test_ordenes/test_cierres.py tests/test_ordenes/test_central.py tests/test_ordenes/test_estados.py tests/test_part_ollama.py -q -rs`. La regresión completa y la evaluación formal quedan pendientes.
+
+### Continuación funcional en el simulador
+
+Se reiniciaron los servicios previstos y se compararon las huellas SHA-256 de `cierre_agente.py`, `cierre_runtime.py` y `part_ollama.py` entre el agente y la rama. En `contratista`, el primer intento de adquirir la F03 como Escalado quedó bloqueado por la fecha de las series SQLite de la época `local`: llegaban hasta el 11/12 y el escenario empezó el 9/11 simulado. Se usó una época adicional en una adquisición puntual mediante `WorkerSensoresB1`, en el mismo contenedor y con MQTT real. La adquisición conservó las series y el historial previos. El agente habitual persistió el contexto del B1, publicó el Escalado válido y el worker de órdenes lo tomó por el recorrido normal.
+
+El Escalado `B1-SENSOR-eefd0137295d41042ac741b405ec95eb9fadf417b99ada68f7146fc3c097d52f` registró 13 muestras de B-101 en 120 s simulados, con pico de 9,12 mm/s ante un umbral de 7,1. Qwen propuso `I-VIB` en 11,295 s y el reviewer verificó la inspección documentada. El simulador aceptó `Borrador` y `PendienteAprobacion` por MQTT para `OT-654cc52bfc6d5b02b30e43aa3c7e6fc0`. El plan de Servipat carecía de repuestos, detención y reducción de inyección. Se renovaron las fuentes dos veces por el workflow. Tras el contraste público de planta, el alumno autorizó la inspección simulada sin fotos. La Central registró el comando `30631264caf44768987ce27e309d4f49` de `lab-planificador` y el simulador aceptó `Aprobada` (revisión 4) a las 14:46:24 de Buenos Aires.
+
+| Criterio | Resultado de la continuación |
+|---|---|
+| G1 | La cuadrilla inició a las 11:00 y terminó a las 11:54 del 9/11/2026 simulado. `CIERRE-OT-654cc52bfc6d5b02b30e43aa3c7e6fc0` llegó por `planta/cierres` y quedó en SQLite con el WAV original (806.618 bytes, SHA-256 `b0ae165f4277280b8fe0f57e5a7a207dc3e3736a6c8e31d408bc1110e72cfa19`, copia local en `tmp/e2-r04-CIERRE-OT-654cc52bfc6d5b02b30e43aa3c7e6fc0.wav`). El runtime extrajo `I-VIB` y registró la nota para revisión. El alumno autorizó la validación de procedencia y `lab-inspector` ejecutó el comando `1888a69cae414328b927fd0577677ae7`. SQLite quedó `completada` y la planta aceptó `Ejecutada` (revisión 5) por MQTT a las 14:51:48. |
+| G2 | La I-VAL `OT-709369acc7135643a7fa267b3faf31ce` permanece en revisión 1 `PendienteAprobacion`. Sus fuentes vencieron y `ordenes.saldo` carece de apertura para `TX-VAL-KIT`. En un caso nuevo de F01, B-102 llegó a 131,6 gotas/min. El simulador generó `NOTA-00008`; se reingresó su WAV por el canal oficial con el ID único `VIVO-20261208-175338-830` ante la colisión del ID nativo. El carril de partes la dejó en `revision_manual`. La vía alternativa F07 en F-201A no alcanzó los 1,6 kg/cm² usados para iniciar la adquisición de B1 durante el intervalo observado. Ambas vías quedaron antes de la generación de una orden propia nueva. |
+| G3 | El técnico declaró 0,9 h, prueba a 113 kilos sin pérdida y un sello de cárter fuera de la orden. Con autorización del alumno, `lab-inspector` ejecutó `65c57218fbb34829a41b2b4a39883f81` y dejó la orden `Observada` (revisión 6), aceptada por MQTT a las 14:51:50. El motivo incluye el sello y las diferencias de extracción. La aclaración respaldada y el registro autorizado de acceso de esa intervención siguen pendientes. Los hitos públicos del trabajo no acreditan por sí solos ese registro. La habilita y el importe no se emitieron. |
+
+El Whisper original confundió 0,9 h con 9 h y degradó la mención del sello y la prueba. Se ajustaron el haz a 3 y el vocabulario técnico solo en `transcribir_cierre`. La relectura del mismo WAV corrigió las horas y recuperó «sellos de cárter» en la transcripción. La salida de Qwen mantuvo el repuesto omitido y el veredicto de prueba indeterminado. Se conservó el detalle original en el ingreso y se registró el desvío en la observación. Resultado focalizado tras el cambio: 21 pruebas aprobadas en `tests/test_whisper_adapter.py` y `tests/test_ordenes/test_cierres.py`.
+
+El límite académico de 30 s aplica al carril de alertas. Durante la relectura del cierre, Ollama atendió la extracción entre las 14:52:10 y las 14:52:55 (45,05 s en el servidor). La muestra S1 del banco entró por MQTT a las 14:52:25,482 y recibió PUBACK a las 14:52:45,082, en 19,600 s. El simulador aceptó `SEG-VIVO-20261208-175224-868-S1`. En el primer S1 nativo, `NOTA-00004` colisionó con una nota histórica y el reingreso móvil de su WAV se procesó sin alerta por la transcripción «sale agua, presión». El S1 positivo utilizó el audio del banco ya validado y comprobó que el procesamiento de cierres con plazo de 90 s coexistió con la publicación de seguridad.
+
+Para G3 se verificaron los campos de orden, revisión aprobada 4, trabajo en B-101 e inicio simulado del 9/11 a las 11:00. La partida aplicable es SVP-03 para un equipo, con tarifa contractual de USD 320. Quedan por acreditar la permanencia mediante el registro autorizado de acceso y la aclaración de Servipat. Estos datos parciales permanecen fuera de la configuración comercial de Central.
+
+Se contrastaron el estado y el historial públicos del simulador, la planilla de recorridas, PostgreSQL y el corpus oficial. El historial devuelve 221 `Cerrada` y 26 `Certificada`, sin órdenes propias vigentes ni coincidencias con la orden Servipat del ensayo. La planilla pública contiene recorridas, mediciones y condiciones de planta. CT-SVP-2025 §3.1 exige un registro de acceso y `cierres_ejemplo.json` contiene referencias de otras órdenes. La revisión 6 quedó `Observada`.
+
+Para un caso propio sin repuestos, el catálogo asigna `I-VIB` a contratista y la revisión `I-VAL` de este caso requiere `TX-VAL-KIT`. `T-I-CAL` es propio y sin repuestos según `materiales.yaml` y MBP-4 §13.9. La ruta vigente para F10 corroborada termina en `sin_orden` y el laboratorio carece de una orden de calibración vigente. Se conserva esa decisión de dominio.
+
+### Ensayo dirigido F04 y contraste comercial
+
+- El catálogo oficial define `T-B-ACE` como reposición propia sin detención, 8 litros de `ACE-ISO220` a USD 9 por litro. PostgreSQL carecía de saldo y reservas para ese material. El alumno autorizó inicializar exclusivamente el inventario de ensayo con los 120 litros de referencia del yacimiento. Se aplicó `InventarioOrdenes.registrar_apertura`, con identificador `E2-R04-F04-ACE-20261208` y revisión del catálogo como procedencia. La apertura usa una inserción protegida que conserva saldos previos.
+- En el único caso F04, el simulador dejó B-102 en marcha y el visor pasó de 1,0 a 0,43. La temperatura se observó en 71,9 °C y no generó Escalado por temperatura. Las notas nativas de aceite `NOTA-00014`, `NOTA-00018` y `NOTA-00021` coincidieron con IDs históricos del SQLite. Para recuperar el ingreso se verificó que 20 estaba libre, pero el simulador comparte el contador de notas y recorridas y asignó 20 a la recorrida. Se conservaron los ingresos anteriores y se detuvo el intento con esa causa reproducida. G2 quedó antes de B1 y `T-B-ACE`; la I-VAL anterior sigue `PendienteAprobacion`, revisión 1. La comprobación final de PostgreSQL devolvió 120 litros con la procedencia autorizada y cero reservas para ACE-ISO220.
+- En la evaluación documental de G3, `cierres_ejemplo.json` y `CERT-EJ` contienen cuatro casos conformes. Para `OT-25-0119`, el ejemplo informa seis horas según registro y USD 780, y el historial contiene inicio, cierre y la orden histórica terminal. Faltan el intervalo de ingreso y egreso identificado como tal y la revisión aprobada en la Central de ensayo. Esta comparación documental tiene un alcance distinto del recorrido nativo de Servipat, que permanece `Observada`, revisión 6. No se reutilizó un habilita histórico ni se trasladaron registros a la orden actual.
+- Se hicieron verificaciones focalizadas del simulador, SQLite, PostgreSQL y los ejemplos. No hubo cambios de código en este ensayo. La evidencia permite revisar G1 y la observación de Servipat en un PR parcial. El PR de cierre de E2-R04 queda pendiente de G2 y de la certificación contractual verificable.
+
+### Decisiones que requieren al alumno
+
+Para G1, iniciar una orden de ensayo por el recorrido normal. Si queda pendiente, Planificación revisa los hechos vigentes de continuidad, stock y riesgo y decide en la Central. Cuando la aprobación aparezca con acuse, dejar que el simulador ejecute el trabajo y entregue la `NotaCierre` por `planta/cierres`. Revisar en la Central la transcripción y los datos de `ingresos_cierre`. El supervisor propio o el inspector externo acredita la procedencia de esa nota con su rol. Para G3, el responsable comercial debe aportar `comercial.json` en el directorio de configuración de Central con el `RegistroComercial` de la revisión aprobada, antes de iniciar Central para certificar. Los casos del archivo oficial de ejemplos son referencias de contraste.
+
+Si el laboratorio sigue detenido, reanudar sus contenedores existentes desde PowerShell. Comprobar antes que los Bearer de ensayo sigan vigentes y que la Central tenga las fuentes requeridas para el caso.
+
+```powershell
+docker --context desktop-linux start pia3-e2-r02-sim-broker-1 pia3-e2-r02-sim-sim-1 pia3-e2-r02-sim-enlace-1 pia3-e2-r02-causal-postgres-1 pia3-e2-r02-causal-ollama-llm-1
+docker --context desktop-linux start pia3-e2-r02-causal-agente-planta-1 pia3-e2-r02-causal-central-ordenes-1 pia3-e2-r02-causal-ordenes-operativo-1
+docker --context desktop-linux exec -it pia3-e2-r02-causal-central-ordenes-1 python -i
+```
+
+Cada rol usa su propia sesión y Bearer local. Consultar la orden y su revisión antes de cada decisión.
+
+```python
+from getpass import getpass
+from uuid import uuid4
+import httpx
+url = 'http://127.0.0.1:8183/api/ordenes/' + input('ID de la orden de ensayo: ')
+central = httpx.Client(headers={'Authorization': 'Bearer ' + getpass('Bearer del rol: ')})
+detalle = central.get(url).raise_for_status().json()
+print(detalle)
+identidad = detalle['orden']['identidad']
+comando = dict(comando_id=uuid4().hex, correlation_id=identidad['correlation_id'],
+               revision_esperada=identidad['revision'], accion=input('Acción verificada: '))
+```
+
+Para `validar_cierre_propio` o `validar_cierre_contratado`, agregar `nota_id` del ingreso y `motivo` con la evidencia consultada. Después de verificar `Ejecutada` y su nueva revisión, el supervisor propio usa `cerrar`. Para Servipat, el inspector usa `observar` con `motivo` si hay desvío. Envía `aclarar` con `motivo`, `referencia_aclaracion` y `aclaracion` con la declaración corregida acreditada. Con cierre conciliado y registro comercial cargado, usa `certificar`. Solo después de revisar la decisión y completar los campos, enviarla mediante `central.post(url + '/decisiones', json=comando).raise_for_status().json()`. Consultar de nuevo la orden, sus transiciones y la publicación de `sistema/ordenes` en `/api/registro` del simulador de ensayo.
 
 ## RAG (E1/E2 reutilizable en E3)
 71 preguntas, #67 histórico; latencia p95 según ese ensayo:

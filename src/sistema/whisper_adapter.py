@@ -20,6 +20,10 @@ VOCABULARIO_RECORRIDA = (
     "Manómetro, bombeo, caudal, descarga, succión, diferencial, empaquetadura, rodamiento, "
     "válvula, presión, agua, gas, humo, fuego, lesión, operador, grados, psi, bar, kilogramos."
 )
+VOCABULARIO_CIERRE = (
+    "vibraciones, colector, sellos de cárter, rodamientos, empaquetadura, válvulas, correas, "
+    "cartuchos, repuestos, prueba, horas, kilogramos"
+)
 _DIRECTORIOS_STT = {"small": "small-536b066", "base": "base-ebe41f7"}
 
 
@@ -104,7 +108,7 @@ class WhisperLocal:
 
     def transcribir_cierre(self, audio: bytes) -> str:
         segmentos, _ = self.modelo.transcribe(
-            io.BytesIO(audio), language="es", beam_size=1, vad_filter=False,
-            temperature=0.0, condition_on_previous_text=False, max_new_tokens=160,
+            io.BytesIO(audio), language="es", beam_size=3, vad_filter=False,
+            temperature=0.0, condition_on_previous_text=False, max_new_tokens=160, hotwords=VOCABULARIO_CIERRE,
         )
         return " ".join(s.text.strip() for s in segmentos).strip()

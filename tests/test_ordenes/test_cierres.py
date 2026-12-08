@@ -165,7 +165,8 @@ def test_mqtt_confirma_despues_de_sqlite_y_reentrega_si_falla(tmp_path):
     assert conectado.ack.call_count == 1
 
 
-def test_cadena_langchain_y_reinicio_del_worker(tmp_path):
+def test_cadena_langchain_y_reinicio_del_worker(tmp_path, monkeypatch):
+    monkeypatch.setenv("PIA3_ORDENES_MODELO", "historico-compacto")
     nota = NotaCierre(id="C-2", orden_id="OT-1", tecnico="Ana", empresa="Servipat", ts=registro().inicio_trabajo,
                       audio_url="/media/audios/C-2.wav", fotos=["/media/fotos/fin.jpg"])
     inbox = InboxCierres(tmp_path / "notas.sqlite3")
@@ -180,7 +181,10 @@ def test_cadena_langchain_y_reinicio_del_worker(tmp_path):
             return httpx.Response(200, json={"models": [{"name": MODELO, "digest": DIGEST}]})
         cuerpo = json.loads(request.content)
         assert cuerpo["format"] == DeclaracionCierre.model_json_schema()
+        assert cuerpo["options"]["num_ctx"] == 4096
         assert texto in cuerpo["messages"][1]["content"]
+        referencias = json.loads(cuerpo["messages"][1]["content"])["codigos_y_unidades"]
+        assert referencias["tareas"] == {"I-VIB": "Análisis de vibraciones con colector"}
         consulta.append(request.url.path)
         return httpx.Response(200, json={
             "model": MODELO, "done": True, "done_reason": "stop", "eval_count": 88,

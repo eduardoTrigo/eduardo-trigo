@@ -94,7 +94,7 @@ class WorkerCierres:
             self.inbox.actualizar(nota.id, "espera_orden", espera=15)
         except (TimeoutError, httpx.HTTPError, CorteEjecucion, ModeloNoDisponible):
             self.inbox.actualizar(nota.id, "medio_o_modelo_no_disponible")
-        except (ValidationError, ValueError, RuntimeError, OSError):
+        except (ValidationError, ValueError, RuntimeError, OSError, ErrorTool):
             self.inbox.actualizar(nota.id, "audio_o_extraccion_invalida")
 
     def _registrar_resultado(self, nota, resultado):

@@ -49,20 +49,24 @@ def test_modelo_se_carga_una_sola_vez():
         assert modelo_mock.return_value.transcribe.call_count == 2
 
 
-def test_vocabulario_de_recorrida_preserva_decodificacion_acotada_de_tablet():
+def test_vocabulario_y_decodificacion_separados_para_recorrida_tablet_y_cierre():
     with patch("sistema.whisper_adapter.WhisperModel") as modelo:
         modelo.return_value.transcribe.return_value = ([SimpleNamespace(text="Confirma.", tokens=[1])], None)
         motor = WhisperLocal()
         motor.transcribir(b"audio")
         assert motor.transcribir_respuesta(b"respuesta") == "Confirma."
+        assert motor.transcribir_cierre(b"cierre") == "Confirma."
 
-    nota, tablet = [llamada.kwargs for llamada in modelo.return_value.transcribe.call_args_list]
+    nota, tablet, cierre = [llamada.kwargs for llamada in modelo.return_value.transcribe.call_args_list]
     assert nota["beam_size"] == tablet["beam_size"] == 1
     assert nota["language"] == tablet["language"] == "es"
     assert nota["vad_filter"] is tablet["vad_filter"] is False
     assert {"manómetro", "caudal", "gas", "humo"}.issubset(nota["hotwords"].lower().replace(",", "").split())
     assert "hotwords" not in tablet
     assert tablet["max_new_tokens"] == 48
+    assert cierre["beam_size"] == 3
+    assert cierre["max_new_tokens"] == 160
+    assert "sellos de cárter" in cierre["hotwords"]
 
 
 @pytest.mark.parametrize(("nombre", "carpeta"), [(None, "small-536b066"), ("base", "base-ebe41f7")])
