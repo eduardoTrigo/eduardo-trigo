@@ -46,6 +46,7 @@ services:
       PIA3_CIERRES: "1"
       PIA3_PUBLICAR_ORDENES: "1"
       PIA3_LLM_PARTES_RESIDUAL: "1"
+      PIA3_ORDENES_MODELO: ${PIA3_ORDENES_MODELO:-historico-compacto}
 
       # Publicación local de alertas, borradores y eventos B1
       PIA3_ENABLE_OUTBOX: "1"

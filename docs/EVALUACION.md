@@ -32,6 +32,49 @@ B1: TK-301 sin publicación y notas sin confirmar; D2 B-102 sin orden. Ningún c
 
 - **CI del PR #78.** 1586 pruebas aprobadas, 148 omitidas y 0 fallos. Gitleaks, Ruff, Bandit, pip-audit y las validaciones Docker Compose satisfactorias. Los 41 documentos históricos fueron verificados mediante hashes Git, sin diferencias.
 
+## E2-R02 — evidencia dirigida del issue #65
+
+8/12/2026 (Buenos Aires), diff sobre `3336f06`. Simulador y Mosquitto reales en LAN aislada con SQLite y PostgreSQL propios. Contrato 0.2.0, corpus `83cfec46e9d62b88fcf0ee2767f794fa0fd64ce7277ad41e1d0ccfd20991d1a2`, Ollama 0.40.19 y Qwen3.5 2B Q8_0 desde el volumen local de solo lectura. Se conservó el perfil `historico-compacto` (digest `0689d44085e06d165161a8a9a1731344278cfb5aade63a3c3dbdb48ab54b130a`, 4096 de ventana, 4 CPU y 7,4375 GiB agregados, cero GPU).
+
+| Caso | Evidencia | Resultado |
+|---|---|---|
+| B1 B-101, B-102 y TK-301 | Borrador con filas sintéticas, confirmación por MQTT y límites de `/api/planta` | B-101 110 kg/cm² publicó `SinNovedad`. B-102 132 kg/cm² publicó `Escalado` por umbral 125. TK-301 quedó `Indeterminado/sin_limites`. El catálogo público declara el nivel como lectura local y carece de umbral. |
+| B-101, I-VIB | Escenario `contratista`, F03 introducida mediante el control oficial del simulador, serie MQTT real | B1 escaló tras 120 s simulados, con 8,82 mm/s frente a 7,1. Qwen propuso inspección en 12,893 s (233 tokens de entrada y 2 de salida). Reviewer determinista favorable con MBP-4 §§5.1, 13.2 y 13.3. `OT-e5b21894659b5d6d9675d97bbb5520a6` se publicó con acuse MQTT en `Borrador` y `PendienteAprobacion` para Servipat. El checkpoint dejó constancia de tarea no estándar, ejecutor externo y riesgo estructural sin verificar. |
+| B-102, I-VAL | Serie de descarga sintética, límites oficiales y recuperación FTS real | Qwen propuso `I-VAL` en 10,825 s. Reviewer determinista favorable con las tres secciones MBP-4. La sonda concluyó antes de acreditar hechos de dominio o emitir órdenes. La extracción residual y esta llamada usaron 4096 en el mismo runner. |
+| F09 | Presión de succión de B-102 y diferencial de F-201A sintéticos, con contexto del simulador y corpus | El Context Builder identificó a F-201A como candidato y verificó MBP-4 §6.11. El diagnóstico acotado estimó 2639 tokens y agotó el plazo de 60 s. La relación causal operativa quedó sin acreditar. |
+| F10 | Alarma sintética de un sensor sin contraste local corroborado | El diagnóstico acotado estimó 3065 tokens y agotó el plazo de 60 s. Las pruebas con dobles verificaron que la deriva corroborada y aislada termina sin orden y que una anomalía coexistente o la falta de corroboración mantiene la espera. |
+
+- El modo compacto anterior descartaba un parte confirmado antes de inferir y podía agotar cuotas al recibir revisiones parciales. Al abrir la ruta general, el primer contexto B-102 estimó 4214 tokens sobre 3600. En las llamadas posteriores se observaron recargas del runner al alternar 8192 en partes y 4096 en el diagnóstico. El perfil operativo comparte 4096 entre estos dos consumidores y mantiene los límites de inferencia.
+- S1 con audio local y MQTT se publicó en 9,054 s durante la validación. Las pruebas con dobles cubren picos, ausencia de límites, citas ausentes, vencidas o inaplicables, BOM, inspecciones y las cinco reglas de aprobación. La corrida focalizada final obtuvo 511 aprobadas, 43 omitidas por integraciones condicionadas y 0 fallos. Pasaron Ruff, `pip check`, `git diff --check` y Compose.
+- La regresión completa y CI siguen a cargo del alumno. El corrector completo corresponde a E2-R05.
+
+Desde PowerShell en la raíz del repo, `docker logs pia3-e2-r02-dirigido-ordenes-operativo-1` permite cotejar `INC-10891d09867a597996ce59dd675a037a`, el diagnóstico compacto y el checkpoint pendiente. Las sondas locales y sus salidas están en el directorio ignorado `tmp/e2-r02-lab`.
+
+### Continuación sobre `71b5d49`
+
+| Caso | Evidencia en el laboratorio aislado | Resultado |
+|---|---|---|
+| I-VAL, B-102 | Entrada de descarga sintética, límites y documentos verificados, estado público de planta y BOM oficial | El worker persistió `OT-709369acc7135643a7fa267b3faf31ce`. El simulador validó en `sistema/ordenes` el `Borrador` y `PendienteAprobacion`. La orden incluyó un `TX-VAL-KIT`, ejecutor propio, detención y reducción de inyección. Quedó pendiente por tarea no estándar, impacto, stock de yacimiento y riesgo sin verificar, y revisión de la justificación por planificación. Qwen tardó 11,993 s (203 + 2 tokens). Los acuses tardaron 0,230 s y 0,508 s desde su registro en el outbox. Fuentes MBP-4 §§5.1, 13.2 y 13.3, TX350-D P-09 y §10.2. |
+| F09, B-102 y F-201A | Cuatro puntos públicos del historian entre 07:18 y 07:21 del reloj simulado. Succión 0,72–0,75 frente a 0,90 kg/cm². Diferencial F-201A 2,00–2,01 y F-201B 1,21–1,22 frente a 1,50 kg/cm². Vibración 3,54–4,47 mm/s. Citas MBP-4 §§6.11 y 6.9. | El contraste seleccionó a F-201A. Qwen completó las salidas tipadas en 50,645 s (425 + 83 tokens) y 37,171 s (404 + 79). En el segundo intento eligió «instrumento», escribió `E1` como equipo y omitió las mediciones decisivas. El caso quedó en `espera_evidencia` antes del reviewer. TK-301 permanece como alternativa al carecer de umbral y serie oficial para atribución. |
+| F10, B-101 | Instrumento 126,54–126,92 frente a 125 kg/cm². Lectura de la vista pública simulada de 114,6 kg/cm², cargada como parte de ensayo y confirmada por MQTT. Succión 1,49–1,54 kg/cm², vibración 2,26–2,71 mm/s y aceite 44,3–44,6 °C en el mismo intervalo. Cita MBP-4 §6.12. | El contraste objetivo corroboró una discrepancia aislada. Qwen completó las salidas tipadas en 47,788 s (387 + 78 tokens) y 41,975 s (364 + 56). En el segundo intento eligió «instrumento», escribió `MBP-4` como equipo, omitió la lectura local y declaró evidencia insuficiente. El caso quedó en `espera_evidencia` sin emitir orden y quedó pendiente validar el terminal `sin_orden`. |
+
+Las verificaciones F09 y F10 reprodujeron las series medidas con una captura de ensayo en el adaptador. En F10 el agente también persistió y publicó un escalado de descarga anterior al parte local. El escalado de F-201A por diferencial se observó durante el mismo ensayo F09. Las series y el parte confirmado quedaron en `tmp/e2-r02-lab/ventanas-causales.json`. La recepción del caso causal completo por el worker normal requiere evidencia adicional.
+
+El problema restante es la correspondencia entre las referencias que selecciona Qwen y las mediciones de entrada. Los dos intentos con salida JSON breve terminaron en espera. Una alternativa puntual es construir para cada caso un esquema con los TAG y referencias válidos como opciones cerradas y conservar una opción de incertidumbre. El modelo seguiría eligiendo la hipótesis bajo revisión causal y las validaciones seguirían comprobando evidencia, citas y materiales.
+
+Las pruebas focalizadas cubrieron el contrato de extracción con ventana de 4096, la conservación de una serie B1 densa y de la lectura local confirmada, y los rechazos por evidencia o citas incompatibles. Hubo 31 pruebas aprobadas y una omitida por requerir PostgreSQL. La prueba de serie densa pasó al completar en el doble la definición del sensor y del manómetro. La resolución exacta de citas vigentes y los rechazos por alcance y fecha también se comprobaron contra el PostgreSQL del laboratorio. Pasaron Ruff y `git diff --check`.
+
+### Candidatos tipados sobre `440daab`
+
+Se reprodujeron las dos ventanas guardadas en el worker de Compose con mediciones del historian, catálogo público, corpus PostgreSQL y Qwen local. El banco inyectó capturas de ensayo en el inbox y reprodujo el historian desde el archivo guardado. El worker ejecutó el workflow y persistió sus checkpoints en PostgreSQL.
+
+| Caso | Resultado del worker | Latencia |
+|---|---|---|
+| F09, `INC-REPLAY-CANDIDATOS-B-102-R1` | F-201A fue la única hipótesis seleccionable, respaldada por las mediciones simultáneas y MBP-4 §§6.11 y 6.9. Qwen eligió `X` del esquema `"X" \| "A"` y el checkpoint quedó en `espera_evidencia`, revisión 4. El reviewer semántico se ejecuta después de una selección positiva. En la sonda real no se alcanzó esa etapa. | 21,669 s de inferencia (227 + 4 tokens), 23,393 s del worker. |
+| F10, `INC-REPLAY-CANDIDATOS-B-101-R1` | Contraste y reviewer deterministas con MBP-4 §6.12. El checkpoint llegó a `sin_orden`, revisión 6, motivo `f10_corroborada`. El workflow conservó el resultado sin propuesta ni llamadas al modelo. | 2,010 s del worker. |
+
+Pasaron 40 pruebas focalizadas. Con dobles se verificaron selección positiva y reviewer semántico F09, abstención, rechazo de códigos inexistentes y citas de otro equipo, falta de autoridad operativa para una hipótesis y espera F10 frente a una anomalía coexistente. El bloqueo restante de F09 es la abstención de Qwen con un candidato y fuentes válidos. Quedan pendientes la revisión semántica real F09 y la validación del recorrido causal desde la captura nativa, además de la regresión completa y CI a cargo del alumno.
+
 ## RAG (E1/E2 reutilizable en E3)
 71 preguntas, #67 histórico; latencia p95 según ese ensayo:
 | Método | Hit@5 | Recall@5 | p95 |

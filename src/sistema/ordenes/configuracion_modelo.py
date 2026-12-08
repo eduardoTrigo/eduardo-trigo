@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 
 from pydantic import Field, field_validator, model_validator
 
-from sistema.ollama_contratos import DIGEST, MODELO, VERSION, objeto_sin_duplicados
+from sistema.ollama_contratos import DIGEST, MODELO, VENTANA_OPERATIVA, VERSION, objeto_sin_duplicados
 from sistema.ordenes.diagnostico_modelos import EtiquetaModeloLocal, NombreModeloLocal, PresupuestoInferencia
 from sistema.ordenes.modelos import ContratoOrden, Identificador
 from sistema.ordenes.persistencia import huella
@@ -84,7 +84,7 @@ CONTROL_HISTORICO = ConfiguracionModeloLocal(
 
 
 CONTROL_COMPACTO = ConfiguracionModeloLocal.model_validate(CONTROL_HISTORICO.model_dump() | {
-    "ventana": 4096,
+    "ventana": VENTANA_OPERATIVA,
     "cuotas": CONTROL_HISTORICO.cuotas.model_dump() | {"entrada_por_llamada": 3600},
 })
 

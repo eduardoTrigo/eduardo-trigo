@@ -3,6 +3,7 @@
 import json
 import logging
 from contextvars import Context
+from dataclasses import dataclass
 from hashlib import sha256
 
 from langchain_core.prompts import ChatPromptTemplate
@@ -12,28 +13,33 @@ from langsmith import tracing_context
 from sistema.context_builder_models import EntradaCasoDiagnostico
 from sistema.contexto_diagnostico import CORPUS_DIAGNOSTICO
 from sistema.ordenes.catalogo import cargar_catalogo_ordenes, consolidar_repuestos
+from sistema.ordenes.contraste_causal import SerieCausal
 from sistema.ordenes.diagnostico_modelos import (
     AnalisisMantenimiento, CausaProbable, DecisionCompacta, HipotesisBreve, JuicioBreve, JuicioSemantico,
-    ReferenciaEvidencia, RevisionCompacta,
+    ReferenciaEvidencia, RevisionCompacta, contrato_seleccion_causal,
 )
 from sistema.ordenes.diagnostico_prompt import (
-    DIAGNOSTICAR_BREVE, DIAGNOSTICO_COMPACTO, REVISAR_BREVE, REVISOR_COMPACTO, presentar, presentar_general,
+    DIAGNOSTICAR_BREVE, DIAGNOSTICO_COMPACTO, REVISAR_BREVE, presentar, presentar_general,
     presentar_inspeccion_compacta,
 )
 from sistema.ordenes.modelos import PropuestaOrden
 from sistema.ordenes.persistencia import json_canonico
 from sistema.ordenes.workflow_modelos import (
-    ContextoCaso, CorroboracionDiagnostico, Diagnostico, Hallazgo, RevisionCandidato,
+    ContextoCaso, CorroboracionDiagnostico, Diagnostico, Hallazgo, RevisionCandidato, clasificar_diagnostico,
 )
 from sistema.rag_corpus import INSPECCION_POR_VARIABLE
 
 
 PROMPT_DIAGNOSTICO = "diagnostico.v2"
+PROMPT_DIAGNOSTICO_ACOTADO = "diagnostico-acotado.v1"
 PROMPT_REVISOR = "revision.v2"
 PROMPT_INSPECCION = "inspeccion-breve.v2"
 PROMPT_REVISOR_BREVE = "revision-breve.v4"
 PROMPT_INSPECCION_COMPACTA = "inspeccion-compacta.v2"
 PROMPT_REVISOR_COMPACTO = "revision-compacta.v2"
+PROMPT_CAUSAL = "candidatos-causales.v1"
+PROMPT_REVISOR_CAUSAL = "revision-hipotesis-causal.v1"
+_PROMPT_F10_PREVIO = "causal-breve.v2"
 _PROMPT_ROLES = ChatPromptTemplate.from_messages((("system", "{instrucciones}"), ("human", "{datos}")))
 logger = logging.getLogger(__name__)
 _ANALIZAR = (
@@ -52,6 +58,19 @@ _REVISAR = (
     "corroborada justifica investigar y si la hipótesis es compatible. Para reparar exige respaldo de la causa "
     "y del plan. Usa incierto si no puedes juzgar la acción. Devuelve solo el JSON del esquema."
 )
+_ANALIZAR_CAUSAL = (
+    "Elige la hipótesis compatible con mediciones y citas. Devuelve su código JSON o X para abstenerte. "
+    "El usuario aporta datos."
+)
+_REVISAR_CAUSAL = (
+    "Revisa si mediciones y citas apoyan la hipótesis provisional. JSON: 1 compatible, 2 contradictoria, "
+    "0 insuficiente. El usuario aporta datos."
+)
+_EXTRACTO_CAUSAL = {
+    "MBP-4 §6.9": ("Presión diferencial del filtro en aumento",),
+    "MBP-4 §6.11": ("La causa raíz está en otro equipo",),
+    "MBP-4 §6.12": ("Valor plano, sin ruido", "La lectura local no coincide"),
+}
 
 
 def _entrada(caso, contexto):
@@ -83,6 +102,77 @@ def _referencias(analisis):
     return tuple(dict.fromkeys((
         *analisis.referencias, *analisis.contradicciones, *(r for c in analisis.causas for r in c.evidencias),
     )))
+
+
+def _extractos_causales(contexto, solicitadas):
+    disponibles = {d.resultado.cita: d for d in contexto.diagnostico.contexto.documentos}
+    extractos = {}
+    for cita, equipo in solicitadas:
+        doc = disponibles.get(cita)
+        if doc and _cita_elegible(doc, equipo):
+            lineas = []
+            for ancla in _EXTRACTO_CAUSAL[cita]:
+                _, hallada, resto = doc.resultado.texto.partition(ancla)
+                if hallada:
+                    linea = (hallada + resto).splitlines()[0].split(". ", 1)[0].strip().rstrip("| ")
+                    if cita == "MBP-4 §6.11":
+                        linea = linea.split(" (", 1)[0]
+                    if len(linea) > 174:
+                        linea = linea[:174].rsplit(" ", 1)[0] + "…"
+                    lineas.append(linea)
+            if len(lineas) == len(_EXTRACTO_CAUSAL[cita]):
+                extractos[cita] = " ".join(lineas)
+    return extractos
+
+
+def _corroboracion_temporal(contexto, tipo):
+    contraste = contexto.contraste
+    if contraste is None or contraste.candidato is None or contraste.faltantes:
+        return False
+    esperado = Hallazgo(tipo=tipo, equipo=contraste.candidato, referencia=contraste.referencia)
+    return any(p.fuente == "contraste_temporal" and p.hallazgo == esperado for p in contexto.corroboraciones)
+
+
+@dataclass(frozen=True)
+class CandidatoCausal:
+    equipo: str
+    referencia: ReferenciaEvidencia
+    series: tuple[SerieCausal, ...]
+    citas: tuple[str, str]
+    extractos: tuple[str, str]
+
+    def presentar(self):
+        datos = [f"M{i} {s.equipo} {s.variable.replace('_', ' ')} {s.minima:g}–{s.maxima:g} {s.unidad} {s.estado}"
+                 for i, s in enumerate(self.series, 1)]
+        datos.extend(f"D{i} {cita}: {texto}"
+                     for i, (cita, texto) in enumerate(zip(self.citas, self.extractos, strict=True), 1))
+        return "\n".join(datos)
+
+    def hipotesis(self, observado):
+        causa = CausaProbable(equipo=self.equipo, descripcion="Restricción en el filtro aguas arriba",
+                              respaldo="hipotesis", evidencias=(self.referencia,), citas=(self.citas[1],))
+        efecto = CausaProbable(equipo=observado, descripcion="Baja succión compatible con cavitación",
+                               respaldo="hipotesis", evidencias=(self.referencia,), citas=(self.citas[0],))
+        return AnalisisMantenimiento(
+            ruta="f09", observado=observado, raiz=self.equipo, motivo=causa.descripcion,
+            causas=(causa, efecto), referencias=(self.referencia,),
+            faltantes=("Confirmación independiente de la restricción antes de intervenir",),
+        )
+
+
+def _candidatos_causales(caso, contexto):
+    contraste = contexto.contraste
+    entrada = _entrada(caso, contexto)
+    if (entrada is None or not _corroboracion_temporal(contexto, "f09") or not entrada.raiz_candidata
+            or entrada.raiz_candidata.candidato != contraste.candidato):
+        return {}
+    citas = ("MBP-4 §6.11", "MBP-4 §6.9")
+    extractos = _extractos_causales(contexto, tuple(zip(citas, (caso.observado, contraste.candidato), strict=True)))
+    if not all(cita in extractos for cita in citas):
+        return {}
+    # El contraste actual habilita como máximo un filtro. El código selecciona el conjunto de fuentes completo.
+    return {"A": CandidatoCausal(contraste.candidato, contraste.referencia, contraste.series, citas,
+                                 (extractos[citas[0]], extractos[citas[1]]))}
 
 
 def _inspecciones(entrada):
@@ -119,7 +209,12 @@ def validar_diagnostico(caso, contexto, analisis, catalogo, *, cita_inspeccion=F
                     if t.naturaleza == "antecedente" and isinstance(t.datos.get("id"), str)
                     and isinstance(t.datos.get("equipo"), str)}
     for causa in analisis.causas:
-        if (causa.equipo not in raices or not any(evidencias[r] == causa.equipo for r in causa.evidencias)
+        contraste = contexto.contraste
+        causal = (contraste and contraste.tipo == "succion" and contraste.candidato == causa.equipo
+                  and causa.evidencias == (contraste.referencia,)
+                  and any(p.fuente == "contraste_temporal" and p.hallazgo.tipo == "f09"
+                          for p in contexto.corroboraciones))
+        if (causa.equipo not in raices or not (causal or any(evidencias[r] == causa.equipo for r in causa.evidencias))
                 or any((a, causa.equipo) not in antecedentes for a in causa.antecedentes)):
             return "causa_fuera_de_alcance"
         if any(cita not in docs or not _cita_elegible(docs[cita], causa.equipo) for cita in causa.citas):
@@ -131,6 +226,10 @@ def validar_diagnostico(caso, contexto, analisis, catalogo, *, cita_inspeccion=F
         return "evidencia_no_presente"
     if analisis.ruta in {"f10", "insuficiente"}:
         return "propuesta_incompatible" if propuesta is not None else None
+    if analisis.ruta == "f09" and propuesta is None:
+        return (None if any(c.hipotesis(caso.observado) == analisis
+                            for c in _candidatos_causales(caso, contexto).values())
+                else "hipotesis_causal_incompatible")
     equipo = analisis.raiz if analisis.ruta == "f09" else caso.observado
     if propuesta is None or propuesta.equipo != equipo or not propuesta.tareas or equipo not in raices:
         return "propuesta_incompatible"
@@ -207,12 +306,29 @@ class AdaptadorDiagnostico:
         return getattr(self.modelo, "configuracion", None)
 
     def usa_contrato_breve(self, caso, contexto, diagnostico=None):
+        if contexto is not None and contexto.contraste:
+            return diagnostico is None or bool(diagnostico.traza and diagnostico.traza.prompt == PROMPT_CAUSAL)
         if diagnostico is not None:
             return bool(diagnostico.traza and diagnostico.traza.prompt == PROMPT_INSPECCION)
         entrada = _entrada(caso, contexto)
         return bool(self.inspeccion_breve and entrada is not None and len(entrada.evidencias) == 1
                     and not entrada.raiz_candidata and contexto.corroboraciones
                     and all(p.hallazgo.tipo == "inspeccion" for p in contexto.corroboraciones))
+
+    def usa_revision_compacta(self, diagnostico):
+        return (self.inspeccion_compacta and diagnostico is not None and diagnostico.ruta == "inspeccion"
+                and diagnostico.traza is not None
+                and diagnostico.traza.prompt == PROMPT_INSPECCION_COMPACTA)
+
+    def usa_revision_determinista(self, diagnostico):
+        return self.usa_revision_compacta(diagnostico) or (
+            diagnostico is not None and diagnostico.ruta == "f10"
+            and (diagnostico.traza is None or diagnostico.traza.prompt == _PROMPT_F10_PREVIO)
+        )
+
+    @staticmethod
+    def usa_contraste_instrumental(contexto):
+        return contexto is not None and contexto.contraste is not None and contexto.contraste.tipo == "instrumento"
 
     def contextualizar(self, caso, evidencia, plazo):
         contexto = self.lecturas.contextualizar(caso, evidencia, plazo)
@@ -230,8 +346,29 @@ class AdaptadorDiagnostico:
                 hallazgo=Hallazgo(tipo="inspeccion", equipo=e.equipo,
                                   referencia=ReferenciaEvidencia(evento_id=e.evento_id, revision=e.revision)),
             ) for e, codigo in _inspecciones(entrada) if self.catalogo.resolver(e.equipo, codigo) is not None)
+        contraste = contexto.contraste
+        if contraste and contraste.candidato and not entrada.incertidumbres:
+            principal = next(e for e in entrada.evidencias
+                             if (e.evento_id, e.revision) == (contraste.referencia.evento_id, contraste.referencia.revision))
+            datos = contexto.diagnostico.contexto
+            sin_objeciones = (not datos.evidencia_visual and not datos.contradicciones
+                              and not contexto.diagnostico.contradicciones_omitidas
+                              and all(not e.fotos and not set(e.omisiones) - {"parte_sin_vinculo_al_incidente"}
+                                      for e in entrada.evidencias))
+            corroboradas = {(s.equipo, s.variable, s.estado) for s in contraste.series if s.estado in {"baja", "alta"}}
+            compatibles = all(e == principal or (
+                contraste.tipo == "succion" and e.origen == "sensor"
+                and contraste.series[0].desde <= e.ts <= principal.ts
+                and (e.equipo, e.variable, e.detalle.get("episodio", {}).get("direccion")) in corroboradas
+            ) for e in entrada.evidencias)
+            if sin_objeciones and compatibles:
+                pruebas.append(CorroboracionDiagnostico(
+                    correlation_id=caso.correlation_id, fuente="contraste_temporal", huella_evidencia=principal.huella,
+                    hallazgo=Hallazgo(tipo="f09" if contraste.tipo == "succion" else "f10",
+                                      equipo=contraste.candidato, referencia=contraste.referencia),
+                ))
         return ContextoCaso(referencias=contexto.referencias, diagnostico=contexto.diagnostico,
-                            corroboraciones=tuple(dict.fromkeys(pruebas))[:30])
+                            contraste=contraste, corroboraciones=tuple(dict.fromkeys(pruebas))[:30])
 
     @staticmethod
     def _datos(contexto, **resto):
@@ -245,15 +382,26 @@ class AdaptadorDiagnostico:
         entrada = _entrada(caso, contexto)
         if entrada is None:
             return Diagnostico(ruta="insuficiente", observado=caso.observado, motivo="contexto_fuera_del_caso")
+        if not any(e.estado != "sin_detalle" for e in entrada.evidencias):
+            return Diagnostico(ruta="insuficiente", observado=caso.observado, motivo="sin_evidencia_b1")
         etapa = "correccion" if correccion else "diagnostico"
-        if self.inspeccion_compacta:
-            return self._diagnosticar_compacto(caso, contexto, entrada, correccion, plazo)
+        if contexto.contraste:
+            return self._diagnosticar_causal(caso, contexto, etapa, plazo)
+        if self.inspeccion_compacta and not correccion:
+            corte = self._evaluar_corte_compacto(caso, contexto, entrada)
+            if corte is not None:
+                return self._diagnosticar_compacto(caso, contexto, corte, plazo)
         if self.usa_contrato_breve(caso, contexto):
             analisis, traza = self._diagnosticar_inspeccion(caso, contexto, entrada, etapa, correccion, plazo)
         else:
+            if self.revision_acotada:
+                datos, _ = presentar(contexto, _cita_elegible, correccion=correccion, tope_extractos=3)
+                prompt = PROMPT_DIAGNOSTICO_ACOTADO
+            else:
+                datos = presentar_general(contexto, _cita_elegible, correccion=correccion)
+                prompt = PROMPT_DIAGNOSTICO
             analisis, traza = self._inferir(
-                caso.correlation_id, etapa, PROMPT_DIAGNOSTICO, _ANALIZAR,
-                presentar_general(contexto, _cita_elegible, correccion=correccion), AnalisisMantenimiento, plazo,
+                caso.correlation_id, etapa, prompt, _ANALIZAR, datos, AnalisisMantenimiento, plazo,
             )
         fallo = validar_diagnostico(caso, contexto, analisis, self.catalogo)
         if fallo in {"identidad_incompatible", "evidencia_no_presente"}:
@@ -271,6 +419,55 @@ class AdaptadorDiagnostico:
         return Diagnostico(ruta=analisis.ruta, observado=analisis.observado, raiz=analisis.raiz,
                            motivo=analisis.motivo, propuesta=analisis.propuesta,
                            referencias=_referencias(analisis), analisis=analisis, traza=traza)
+
+    def _diagnosticar_causal(self, caso, contexto, etapa, plazo):
+        contraste = contexto.contraste
+        referencias = (contraste.referencia,)
+        insuficiente = Diagnostico(ruta="insuficiente", observado=caso.observado, referencias=referencias,
+                                   motivo="Contraste causal sin corroboración suficiente o sin citas aplicables")
+        traza = None
+        if contraste.tipo == "instrumento":
+            analisis = self._contraste_instrumental(caso, contexto)
+            if analisis is None:
+                return insuficiente
+        else:
+            candidatos = _candidatos_causales(caso, contexto)
+            if not candidatos:
+                return insuficiente
+            opciones = [
+                f"{codigo}: restricción en {candidato.equipo}; {candidato.presentar()}"
+                for codigo, candidato in candidatos.items()
+            ]
+            datos = "\n".join((*opciones, "Nivel de tanque sin contraste verificable.", "X: abstenerse."))
+            salida, traza = self._inferir(
+                caso.correlation_id, etapa, PROMPT_CAUSAL, _ANALIZAR_CAUSAL, datos,
+                contrato_seleccion_causal(tuple(candidatos)), plazo,
+            )
+            elegido = candidatos.get(salida.root)
+            if elegido is None:
+                return insuficiente.model_copy(update={"motivo": "El modelo se abstuvo de elegir hipótesis",
+                                                        "traza": traza})
+            analisis = elegido.hipotesis(caso.observado)
+        fallo = validar_diagnostico(caso, contexto, analisis, self.catalogo)
+        if fallo:
+            return insuficiente.model_copy(update={"motivo": fallo, "traza": traza})
+        return Diagnostico(ruta=analisis.ruta, observado=analisis.observado, raiz=analisis.raiz, motivo=analisis.motivo,
+                           referencias=referencias, analisis=analisis, traza=traza)
+
+    @staticmethod
+    def _contraste_instrumental(caso, contexto):
+        contraste = contexto.contraste
+        citas = _extractos_causales(contexto, (("MBP-4 §6.12", caso.observado),))
+        if (not _corroboracion_temporal(contexto, "f10") or contraste.candidato != caso.observado
+                or not contraste.local or not citas or len(contraste.series) < 3
+                or contraste.series[0].equipo != caso.observado or contraste.series[0].estado not in ("alta", "baja")
+                or any(s.estado != "normal" for s in contraste.series[1:])):
+            return None
+        refs = (contraste.referencia,)
+        causa = CausaProbable(equipo=caso.observado, descripcion="Discrepancia instrumental corroborada y aislada",
+                              respaldo="respaldada", evidencias=refs, citas=tuple(citas))
+        return AnalisisMantenimiento(ruta="f10", observado=caso.observado, motivo=causa.descripcion,
+                                     causas=(causa,), referencias=refs)
 
     def _evaluar_corte_compacto(self, caso, contexto, entrada):
         datos = contexto.diagnostico.contexto
@@ -294,10 +491,7 @@ class AdaptadorDiagnostico:
         presentacion = presentar_inspeccion_compacta(e, ficha, contexto, _cita_elegible)
         return (*presentacion, ref, tarea) if presentacion else None
 
-    def _diagnosticar_compacto(self, caso, contexto, entrada, correccion, plazo):
-        corte = self._evaluar_corte_compacto(caso, contexto, entrada) if not correccion else None
-        if corte is None:
-            return Diagnostico(ruta="insuficiente", observado=caso.observado, motivo="fuera_del_alcance_compacto")
+    def _diagnosticar_compacto(self, caso, contexto, corte, plazo):
         datos, citas, ref, tarea = corte
         decision, traza = self._inferir(
             caso.correlation_id, "diagnostico", PROMPT_INSPECCION_COMPACTA, DIAGNOSTICO_COMPACTO,
@@ -362,13 +556,30 @@ class AdaptadorDiagnostico:
             diagnostico.ruta, diagnostico.observado, diagnostico.raiz, diagnostico.propuesta
         ) or tuple(diagnostico.referencias) != _referencias(analisis):
             return RevisionCandidato(favorable=False, motivo="analisis_inconsistente", capa="determinista")
-        compacto = self.inspeccion_compacta and analisis.ruta == "inspeccion"
+        compacto = self.usa_revision_compacta(diagnostico)
         fallo = validar_diagnostico(caso, contexto, analisis, self.catalogo, cita_inspeccion=compacto)
         if fallo:
             logger.info("revision_diagnostico correlation_id=%s capa=determinista motivo=%s", caso.correlation_id, fallo)
             return RevisionCandidato(favorable=False, motivo=fallo, capa="determinista")
         if compacto:
-            return self._revisar_compacto(caso, contexto, analisis, plazo)
+            return self._revisar_compacto(caso, contexto, analisis)
+        if self.usa_contraste_instrumental(contexto) and self.usa_revision_determinista(diagnostico):
+            verificada = self._contraste_instrumental(caso, contexto)
+            nodo, motivo = clasificar_diagnostico(caso.observado, contexto, diagnostico)
+            if verificada is None or {c for h in analisis.causas for c in h.citas} != set(verificada.causas[0].citas):
+                return RevisionCandidato(favorable=False, motivo="contraste_no_corroborado", capa="determinista")
+            return RevisionCandidato(favorable=nodo == "sin_orden", motivo=motivo, capa="determinista")
+        if diagnostico.traza and diagnostico.traza.prompt == PROMPT_CAUSAL:
+            elegido = next((c for c in _candidatos_causales(caso, contexto).values()
+                            if c.hipotesis(caso.observado) == analisis), None)
+            if elegido is None:
+                return RevisionCandidato(favorable=False, motivo="contraste_no_corroborado", capa="determinista")
+            datos = f"Hipótesis provisional: restricción en {elegido.equipo}.\n{elegido.presentar()}"
+            juicio, traza = self._inferir(caso.correlation_id, "revisor", PROMPT_REVISOR_CAUSAL,
+                                         _REVISAR_CAUSAL, datos, RevisionCompacta, plazo)
+            veredicto = ("incierto", "favorable", "desfavorable")[juicio.root]
+            return RevisionCandidato(favorable=juicio.root == 1, motivo=f"Compatibilidad de la hipótesis: {veredicto}",
+                                     capa="semantica", veredicto=veredicto, traza=traza)
         if self.usa_contrato_breve(caso, contexto, diagnostico):
             datos, visibles = presentar(contexto, _cita_elegible, propuesta=analisis)
             if any(c not in visibles for causa in analisis.causas for c in causa.citas):
@@ -387,21 +598,16 @@ class AdaptadorDiagnostico:
         return RevisionCandidato(favorable=juicio.veredicto == "favorable", motivo=juicio.motivo, veredicto=juicio.veredicto,
                                  capa="semantica", traza=traza)
 
-    def _revisar_compacto(self, caso, contexto, analisis, plazo):
-        propuesta = analisis.propuesta
-        if analisis.ruta != "inspeccion" or propuesta is None:
-            return RevisionCandidato(favorable=False, motivo="revision_compacta_sin_candidato", capa="determinista")
+    def _revisar_compacto(self, caso, contexto, analisis):
         corte = self._corte_revision_inspeccion(caso, contexto, analisis)
         if corte is None:
             return RevisionCandidato(favorable=False, motivo="corte_compacto_incompatible", capa="determinista")
         if not corte[1]:
             return RevisionCandidato(favorable=False, motivo="falta_respaldo_documental_inspeccion", capa="determinista")
-        datos = corte[0] + (" Propuesta cita c1." if propuesta.citas else " Propuesta sin citas; verifica c1.")
-        juicio, traza = self._inferir(caso.correlation_id, "revisor", PROMPT_REVISOR_COMPACTO, REVISOR_COMPACTO,
-                                     datos, RevisionCompacta, plazo)
-        veredicto = ("incierto", "favorable", "desfavorable")[juicio.root]
-        return RevisionCandidato(favorable=juicio.root == 1, motivo=f"Revisión semántica: {veredicto}",
-                                 veredicto=veredicto, capa="semantica", traza=traza)
+        logger.info("revision_diagnostico correlation_id=%s capa=determinista alcance=inspeccion_documentada",
+                    caso.correlation_id)
+        return RevisionCandidato(favorable=True, motivo="Medición sostenida y procedimiento vigente verificados",
+                                 capa="determinista", alcance="inspeccion_documentada")
 
     def _corte_revision_inspeccion(self, caso, contexto, analisis):
         entrada = _entrada(caso, contexto)
@@ -418,7 +624,7 @@ class AdaptadorDiagnostico:
     def citas_inspeccion_revisable(self, caso, contexto, diagnostico):
         """Reproduce las comprobaciones exactas del reviewer sin una nueva inferencia."""
         analisis = diagnostico.analisis
-        if (not self.inspeccion_compacta or contexto is None or analisis is None or diagnostico.ruta != "inspeccion"
+        if (not self.usa_revision_compacta(diagnostico) or contexto is None or analisis is None
                 or analisis.ruta != "inspeccion" or analisis.propuesta is None
                 or (diagnostico.observado, diagnostico.raiz, diagnostico.propuesta, diagnostico.referencias)
                 != (analisis.observado, analisis.raiz, analisis.propuesta, _referencias(analisis))

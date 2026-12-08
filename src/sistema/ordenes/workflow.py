@@ -16,7 +16,7 @@ from sistema.ordenes.catalogo import consolidar_repuestos
 from sistema.ordenes.checkpoint import VERSION_WORKFLOW, CheckpointOrdenes, RepositorioCheckpoints
 from sistema.ordenes.configuracion_modelo import CONTROL_HISTORICO, ConfiguracionModeloLocal
 from sistema.ordenes.diagnostico import (
-    PROMPT_INSPECCION, PROMPT_INSPECCION_COMPACTA, PROMPT_REVISOR_BREVE, PROMPT_REVISOR_COMPACTO, AdaptadorDiagnostico,
+    PROMPT_INSPECCION, PROMPT_REVISOR_BREVE, PROMPT_REVISOR_COMPACTO, AdaptadorDiagnostico,
 )
 from sistema.ordenes.diagnostico_modelos import ErrorInferencia
 from sistema.ordenes.estados import ComandoTransicion, TransicionInvalida
@@ -288,7 +288,8 @@ class WorkflowOrdenes:
                         and traza.entrada_real <= tokens[0] and traza.salida_real <= tokens[1]):
                     medido = medido.model_copy(update={"tokens_entrada": estado.tokens_entrada + traza.entrada_real,
                                                        "tokens_salida": estado.tokens_salida + traza.salida_real})
-            elif nodo == "revisar" and operacion.capa == "determinista":
+            elif (isinstance(self.adaptadores, AdaptadorDiagnostico)
+                  or (nodo == "revisar" and operacion.capa == "determinista")):
                 medido = medido.model_copy(update={"tokens_entrada": estado.tokens_entrada,
                                                    "tokens_salida": estado.tokens_salida})
         return funcion(preparado, medido, operacion)
@@ -296,6 +297,12 @@ class WorkflowOrdenes:
     def _cuota(self, estado, nodo):
         inferencia = estado.limites.inferencia
         if inferencia is None or nodo not in ("diagnostico", "revisar"):
+            return estado.limites.cuota_paso_ms, None
+        if (nodo == "diagnostico" and isinstance(self.adaptadores, AdaptadorDiagnostico)
+                and self.adaptadores.usa_contraste_instrumental(estado.contexto)):
+            return estado.limites.cuota_paso_ms, None
+        if (nodo == "revisar" and isinstance(self.adaptadores, AdaptadorDiagnostico)
+                and self.adaptadores.usa_revision_determinista(estado.diagnostico)):
             return estado.limites.cuota_paso_ms, None
         etapa = "revisor" if nodo == "revisar" else "correccion" if estado.correccion else "diagnostico"
         breve = self.configuracion_modelo is not None and self.adaptadores.usa_contrato_breve(
@@ -390,22 +397,32 @@ class WorkflowOrdenes:
         perfil = self.modelo_acreditado
         revision = estado.revision_agente
         diagnostico = estado.diagnostico
-        if perfil is None or diagnostico is None or diagnostico.analisis is None or revision is None:
+        if (perfil is None or diagnostico is None or diagnostico.propuesta is None
+                or diagnostico.analisis is None or revision is None):
             return False
+        if not self._traza_acreditada(diagnostico.traza, ("diagnostico", "correccion")):
+            return False
+        if revision.alcance == "inspeccion_documentada":
+            return bool(self._citas_revision_inspeccion(estado))
         favorable = revision.favorable and revision.veredicto == "favorable"
-        if revision.capa != "semantica" or (not favorable and not self._citas_revision_inspeccion(estado)):
-            return False
-        return all(t is not None and t.etapa in etapas and t.huella_configuracion == perfil.huella
-                   and t.artefacto == perfil.digest and t.modelo_verificado == perfil.referencia_ollama
-                   and t.estado_verificacion == "manifiesto_http" and t.resultado == "ok"
-                   for t, etapas in ((diagnostico.traza, ("diagnostico", "correccion")), (revision.traza, ("revisor",))))
+        return (revision.capa == "semantica" and self._traza_acreditada(revision.traza, ("revisor",))
+                and (favorable or bool(self._citas_revision_inspeccion(estado))))
+
+    def _traza_acreditada(self, traza, etapas):
+        perfil = self.modelo_acreditado
+        return (traza is not None and traza.etapa in etapas and traza.huella_configuracion == perfil.huella
+                and traza.artefacto == perfil.digest and traza.modelo_verificado == perfil.referencia_ollama
+                and traza.estado_verificacion == "manifiesto_http" and traza.resultado == "ok")
 
     def _citas_revision_inspeccion(self, estado):
         diagnostico, revision = estado.diagnostico, estado.revision_agente
-        if (not isinstance(self.adaptadores, AdaptadorDiagnostico) or revision is None or diagnostico is None
-                or revision.veredicto != "incierto" or revision.favorable or revision.capa != "semantica"
-                or revision.traza is None or revision.traza.prompt != PROMPT_REVISOR_COMPACTO
-                or diagnostico.traza is None or diagnostico.traza.prompt != PROMPT_INSPECCION_COMPACTA):
+        if not isinstance(self.adaptadores, AdaptadorDiagnostico) or revision is None or diagnostico is None:
+            return ()
+        documentada = (revision.alcance == "inspeccion_documentada" and revision.capa == "determinista"
+                         and revision.favorable and revision.traza is None)
+        pendiente_anterior = (revision.veredicto == "incierto" and not revision.favorable and revision.capa == "semantica"
+                               and revision.traza is not None and revision.traza.prompt == PROMPT_REVISOR_COMPACTO)
+        if not (documentada or pendiente_anterior):
             return ()
         return self.adaptadores.citas_inspeccion_revisable(estado.caso, estado.contexto, diagnostico)
 
@@ -474,6 +491,9 @@ class WorkflowOrdenes:
     def _despues_revisor(self, previo, estado, revision):
         if revision.capa is not None:
             estado = estado.model_copy(update={"revision_agente": revision})
+        if estado.diagnostico.ruta == "f09" and estado.diagnostico.propuesta is None:
+            motivo = "hipotesis_causal_revisada" if revision.favorable else "hipotesis_causal_no_respaldada"
+            return self._cerrar(previo, estado, "espera_evidencia", motivo)
         if revision.favorable:
             if estado.diagnostico.analisis is not None and estado.diagnostico.ruta == "f10":
                 nodo, motivo = clasificar_diagnostico(estado.caso.observado, estado.contexto, estado.diagnostico)

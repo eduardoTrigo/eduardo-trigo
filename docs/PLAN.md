@@ -1,6 +1,6 @@
 # Plan vigente — PIA-3 / Novit BBB
 
-Estado de referencia: 2026-12-07, `ab94c409a4126b6f4839892026f50baef096c701` (PR #76 integrado, #75 cerrado, #65 abierto). Este documento reemplaza los planes históricos como guía de trabajo. No implica que el código haya cambiado.
+Estado de referencia: 2026-12-08, `3336f06` (PR #78 integrado, #77 cerrado, #65 activo). Este documento reemplaza los planes históricos como guía de trabajo.
 
 - E1 preservada: `v1.0.0-entrega1` → `2d17e290dfa4ad0cf5e267fa732542aaeeb1451b`.
 - E2 parcial: corrector 78,9/100 en dos escenarios sobre `33a33651388f8556d64f7c7d18753f3e61b0f53f`, no sobre el main actual; B2/F3/G1 sin datos, G2/G3 manuales.
@@ -10,8 +10,8 @@ Estado de referencia: 2026-12-07, `ab94c409a4126b6f4839892026f50baef096c701` (PR
 ## E2 — órdenes, HITL y cierre
 | Objetivo | Alcance y aceptación | Dependencia | Estado |
 |---|---|---|---|
-| E2-R01 | Realineación y arranque operativo reproducible de cinco servicios, modelos locales existentes, workers, MQTT, salud y recursos; corregir recuperación de precarga si se reproduce. Smoke en entorno aislado y seguridad no dependiente del LLM. | — | Arranque y recuperación verificados en laboratorio, CI pendiente |
-| E2-R02 | Reutilizar #65: B1, diagnóstico LangChain, reviewer de citas y materiales, F09/F10, órdenes adecuadas. Usar trazas reales y casos dirigidos; conservar autoridad del dominio. | R01 | Validado localmente y en CI; pendiente de merge del PR #78. |
+| E2-R01 | Realineación y arranque operativo reproducible de cinco servicios, modelos locales existentes, workers, MQTT, salud y recursos; corregir recuperación de precarga si se reproduce. Smoke en entorno aislado y seguridad no dependiente del LLM. | — | Finalizado por PR #78, validado localmente y en CI |
+| E2-R02 | Reutilizar #65: B1, diagnóstico LangChain, reviewer de citas y materiales, F09/F10, órdenes adecuadas. Usar trazas reales y casos dirigidos; conservar autoridad del dominio. | R01 | Activo en el issue #65 |
 | E2-R03 | Visión local real de empaquetadura, correas, acoples, manómetros y filtros; daño grave, abstención, cola durable, veto y alerta independiente. | R01 | Pendiente |
 | E2-R04 | Recorridos reales orden→aprobación autorizada→NotaCierre→Ejecutada, cierre propio y observación/certificación contractual con habilita. | R02 (y R03 si hay evidencia visual pertinente) | Pendiente |
 | E2-R05 | Probar `tormenta-perfecta`, `sin-luz`, `contratista` y `fuga-sin-enlace`; F3 mismo ID/estado; G2/G3 manuales, controles de eliminatorias, regresión, README e informe. | R02–R04 | Pendiente |
@@ -39,7 +39,7 @@ Cierre E3: requisitos del anexo E3 medidos y demostrados, cero eliminatorias, ta
 Cierre E4: tag `v4.0.0-entrega4` solo sobre commit acreditado. Si no se cumple, candidato identificado como incompleto, sin falsear aceptación.
 
 ## Método y prioridad
-ChatGPT → Project/issue → rama → Codex → pruebas → revisión → PR → merge. Un objetivo principal por vez. Prioridad P0: seguridad, autorización, arranque, visión, órdenes y cierres. Probar ataque y alerta temprano; completar E2 antes de etiquetar E3. No repetir benchmarks sin hipótesis ni iniciar limpieza como bloqueo salvo necesidad real. El issue #65 se conserva abierto hasta realinear su alcance para R02; #75 no se reabre automáticamente.
+ChatGPT → Project/issue → rama → Codex → pruebas → revisión → PR → merge. Un objetivo principal por vez. Prioridad P0: seguridad, autorización, arranque, visión, órdenes y cierres. Probar ataque y alerta temprano; completar E2 antes de etiquetar E3. No repetir benchmarks sin hipótesis ni iniciar limpieza como bloqueo salvo necesidad real. El issue #65 define el alcance vigente de R02.
 
 ## Archivo histórico
 Los 41 Markdown de la línea de base se conservan íntegros bajo `docs/archivo/ab94c40/`, con sus rutas originales relativas al repositorio. Son evidencia, no políticas activas. Para resolver referencias relativas antiguas a código o anchors, consultar el [árbol original inmutable](https://github.com/eduardoTrigo/eduardo-trigo/tree/ab94c409a4126b6f4839892026f50baef096c701). No cambiar tags ni borrar evidencia. Las referencias vigentes deben apuntar a los 13 documentos activos o a fuentes inmutables.

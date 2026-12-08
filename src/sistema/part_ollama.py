@@ -9,7 +9,7 @@ import httpx
 
 from sistema.execution_budget import CorteEjecucion
 from sistema.note_latency import registrar
-from sistema.ollama_contratos import DIGEST, MODELO, VERSION
+from sistema.ollama_contratos import DIGEST, MODELO, VENTANA_OPERATIVA, VERSION
 from sistema.ollama_contratos import objeto_sin_duplicados as _objeto_sin_duplicados
 from sistema.part_agent import ModeloNoDisponible, PropuestaFilas, PropuestaRechazada
 from sistema.rag_ollama import ErrorEmbedding, _url_local
@@ -48,9 +48,14 @@ class ExtraccionOllama:
     nombre = MODELO
     revision = f"sha256:{DIGEST}"
 
-    def __init__(self, url: str, *, transporte: httpx.AsyncBaseTransport | None = None):
+    def __init__(self, url: str, *, transporte: httpx.AsyncBaseTransport | None = None, ventana: int = 8192):
         self._url = _url_local(url)
         self._transporte = transporte
+        self._ventana = ventana
+
+    @property
+    def ventana(self) -> int:
+        return self._ventana
 
     def extraer(self, contexto_json: str, *, timeout: float, max_tokens: int) -> dict:
         if timeout <= 0:
@@ -73,7 +78,7 @@ class ExtraccionOllama:
                 "model": MODELO, "runner": "llamacpp",
                 "messages": [{"role": "system", "content": instruccion}, {"role": "user", "content": contexto}],
                 "format": esquema, "stream": False, "think": False, "truncate": False, "shift": False,
-                "options": {"temperature": 0, "num_ctx": 8192, "num_predict": max_tokens,
+                "options": {"temperature": 0, "num_ctx": self._ventana, "num_predict": max_tokens,
                             "num_thread": 1, "num_gpu": 0},
             })
             return (interpretar or self._interpretar)(respuesta, contexto, max_tokens)
@@ -136,7 +141,8 @@ def proveedor_experimental() -> ExtraccionOllama | None:
     if os.getenv("PIA3_LLM_EXPERIMENTAL") != "1" and os.getenv("PIA3_LLM_PARTES_RESIDUAL") != "1":
         return None
     try:
-        return ExtraccionOllama(os.getenv("PIA3_LLM_URL", "http://ollama-llm:11434"))
+        ventana = VENTANA_OPERATIVA if os.getenv("PIA3_ORDENES_MODELO") == "historico-compacto" else 8192
+        return ExtraccionOllama(os.getenv("PIA3_LLM_URL", "http://ollama-llm:11434"), ventana=ventana)
     except ErrorEmbedding:
         logger.warning("Ollama experimental desactivado por configuración inválida")
         return None

@@ -174,7 +174,7 @@ class AlmacenEventosB1:
         desde = hasta - timedelta(hours=3)
         with self._db() as db:
             fila = db.execute("""
-                SELECT t.parte_id, t.version, t.filas, n.payload
+                SELECT t.parte_id, t.version, t.filas, t.respuesta_id, d.resultado, n.payload
                 FROM decisiones_b1 d JOIN trabajos_b1 t USING (nota_id, version)
                 JOIN notas n ON n.id = t.nota_id
                 JOIN partes p ON p.nota_id = t.nota_id AND p.version = t.version
@@ -187,6 +187,7 @@ class AlmacenEventosB1:
         nota = NotaRecorrida.model_validate_json(fila["payload"])
         return {
             "parte_id": fila["parte_id"], "version": fila["version"], "nota_id": nota.id,
+            "respuesta_id": fila["respuesta_id"], "resultado_b1": fila["resultado"],
             "ts": nota.ts.isoformat(), "filas": [f for f in json.loads(fila["filas"]) if f["tag"] == equipo],
             "fotos": referencias_fotos(nota),
         }
