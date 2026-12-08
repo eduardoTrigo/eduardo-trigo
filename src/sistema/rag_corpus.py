@@ -48,6 +48,7 @@ _EQUIPOS_MBP = {
     "Filtros": frozenset({"F-201A", "F-201B"}),
     "Filtros F-201A, F-201B": frozenset({"F-201A", "F-201B"}),
 }
+_EQUIPOS_CON_SENSOR_MBP = _EQUIPOS_MBP["Bombas"] | _EQUIPOS_MBP["Filtros"] | {"FT-401"}
 
 NoVacio = Annotated[str, Field(pattern=r"\S")]
 Positivo = Annotated[int, Field(gt=0)]
@@ -204,12 +205,16 @@ def alcance_diagnostico_mbp(item, equipo):
     contenido = f"{item.titulo}\n{item.texto}"
     if (item.documento != "MBP-4" or item.revision != "4" or item.tipo_documento != "manual_operadora"
             or item.vigente is not True or item.texto_truncado or item.aplicabilidad.estado != "indeterminada"
-            or item.seccion is None or not re.fullmatch(r"6\.(?:[3-9]|1[01])", item.seccion)
+            or item.seccion is None or not re.fullmatch(r"6\.(?:[3-9]|1[012])", item.seccion)
             or item.cita != f"MBP-4 §{item.seccion}" or item.aplicabilidad.referencias
             or REFERENCIAS.search(contenido) or re.search(r"\bno aplica(?:n|ble)?\b", contenido, re.IGNORECASE)):
         return None
     filas = re.findall(r"^Equipos \| ([^|\n]+)$", item.texto, flags=re.MULTILINE)
-    if len(filas) != 1 or equipo not in _EQUIPOS_MBP.get(filas[0], ()):
+    if len(filas) != 1:
+        return None
+    alcance = (_EQUIPOS_CON_SENSOR_MBP if item.seccion == "6.12" and filas[0] == "Cualquier sensor"
+               else _EQUIPOS_MBP.get(filas[0], ()))
+    if equipo not in alcance:
         return None
     return Aplicabilidad(
         estado="confirmada", cita=CITA_ALCANCE_MBP,

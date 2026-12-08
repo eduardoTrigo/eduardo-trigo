@@ -409,6 +409,17 @@ class RecuperadorPostgres:
             resultados.append((item, resuelta))
         return tuple(resultados)
 
+    def buscar_secciones(self, equipo: str, citas: tuple[str, ...]):
+        if self._fecha_corte is None:
+            return ()
+        filas = self._leer_citas(equipo, list(citas))
+        resultados = tuple(_resultado(filas[cita][:13], i)
+                           for i, cita in enumerate(citas, 1) if cita in filas)
+        lote = ResultadoManuales(corpus=self.corpus, modo="textual_postgresql", resultados=list(resultados))
+        return tuple((item, resuelta)
+                     for item, resuelta in zip(resultados, self.resolver_citas(lote, equipo), strict=True)
+                     if resuelta.estado == "verificada" and resuelta.aplica_a(item))
+
     def _leer_citas(self, equipo, citas):
         try:
             with self._lectura() as db:

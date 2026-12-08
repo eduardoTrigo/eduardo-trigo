@@ -80,6 +80,14 @@ class HipotesisBreve(ContratoOrden):
     motivo: TextoBreve
 
 
+class HipotesisCausal(ContratoOrden):
+    hipotesis: Literal["restriccion", "instrumento", "indeterminada"]
+    equipo: Codigo | None
+    evidencias: Annotated[tuple[Annotated[int, Field(ge=1, le=5)], ...], Field(max_length=5)]
+    citas: Annotated[tuple[Annotated[int, Field(ge=1, le=2)], ...], Field(max_length=2)]
+    incertidumbre: Literal["compatible", "insuficiente"]
+
+
 class JuicioBreve(JuicioSemantico):
     motivo: TextoBreve
 

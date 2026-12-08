@@ -299,7 +299,7 @@ class WorkflowOrdenes:
         if inferencia is None or nodo not in ("diagnostico", "revisar"):
             return estado.limites.cuota_paso_ms, None
         if (nodo == "revisar" and isinstance(self.adaptadores, AdaptadorDiagnostico)
-                and self.adaptadores.usa_revision_compacta(estado.diagnostico)):
+                and self.adaptadores.usa_revision_determinista(estado.diagnostico)):
             return estado.limites.cuota_paso_ms, None
         etapa = "revisor" if nodo == "revisar" else "correccion" if estado.correccion else "diagnostico"
         breve = self.configuracion_modelo is not None and self.adaptadores.usa_contrato_breve(

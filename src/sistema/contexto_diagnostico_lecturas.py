@@ -14,6 +14,7 @@ from sistema.contexto_diagnostico import (
     CANTIDAD_CHUNKS, CORPUS_DIAGNOSTICO, _IDENTIDADES_FABRICANTE, _fecha, consultas_documentales,
     seleccionar_evidencia, terminos_tecnicos,
 )
+from sistema.ordenes.contraste_causal import FILTROS, RELACIONADAS, ContrasteCausal, contrastar_local, muestras_b1, resumir
 from sistema.ordenes.workflow_modelos import ContextoCaso, ReferenciaEvidencia
 from sistema.plant_tool_http import DESTINOS
 from sistema.plant_tool_models import (
@@ -42,12 +43,13 @@ def _indicios(entrada):
             yield evidencia.equipo, regla.get("variable_canonica"), regla.get("observacion")
 
 
-def _acotar_episodio(entrada):
+def _acotar_episodio(entrada, *, causal=False):
     if len(entrada.evidencias) != 1:
         return entrada
     e, = entrada.evidencias
     episodio = e.detalle.get("episodio")
-    if e.origen != "sensor" or e.omisiones or e.fotos or not isinstance(episodio, dict):
+    omisiones = set(e.omisiones) - ({"parte_sin_vinculo_al_incidente"} if causal else set())
+    if e.origen != "sensor" or omisiones or e.fotos or not isinstance(episodio, dict):
         return entrada
     campos = {"ts", "nivel", "calidad", "valor_canonico", "unidad_canonica", "alarma_alta", "alarma_baja"}
     detalle = e.detalle | {"episodio": episodio | {
@@ -103,15 +105,135 @@ class LecturasDiagnostico:
 
     def contextualizar(self, caso, evidencia, plazo) -> ContextoCaso:
         entrada = seleccionar_evidencia(caso, evidencia)
-        solicitud = self.obtener(entrada, plazo - 0.08)
+        causal = self._obtener_causal(entrada, plazo - 0.08) if self.inspeccion_compacta else None
+        solicitud, contraste = causal if causal else (self.obtener(entrada, plazo - 0.08), None)
         if self.inspeccion_compacta:
-            solicitud = solicitud.model_copy(update={"caso": _acotar_episodio(solicitud.caso)})
+            solicitud = solicitud.model_copy(update={"caso": _acotar_episodio(solicitud.caso, causal=contraste is not None)})
         ensamblado = construir_contexto(solicitud)
         referencias = tuple(ReferenciaEvidencia(evento_id=e.evento_id, revision=r)
                             for e in entrada.evidencias for r in e.revisiones)
         logger.info("contexto_diagnostico correlation_id=%s evidencias=%d tokens=%d bytes=%d",
                     caso.correlation_id, len(entrada.evidencias), ensamblado.uso.tokens, ensamblado.uso.bytes_serializados)
-        return ContextoCaso(referencias=referencias, diagnostico=ensamblado)
+        return ContextoCaso(referencias=referencias, diagnostico=ensamblado, contraste=contraste)
+
+    def _lector(self, fallos, plazo):
+        def leer(fuente, argumentos, modelo):
+            limite = min(plazo, monotonic() + 0.45)
+            catalogo = CatalogoToolsPlanta(self.destino_planta, transport=self.transport, plazo=limite)
+            try:
+                if monotonic() >= limite:
+                    raise ErrorTool("tiempo_agotado", "Presupuesto de consulta agotado")
+                bruto = catalogo.ejecutar(fuente, argumentos)
+                dato = modelo.model_validate_json(json.dumps(bruto))
+                return Lectura(obtenida_en=datetime.now(timezone.utc), dato=dato)
+            except ErrorTool as error:
+                fallos.append(FalloFuente(fuente=fuente, estado=_estado(error)))
+            except (TypeError, ValueError):
+                fallos.append(FalloFuente(fuente=fuente, estado="invalida"))
+            return None
+        return leer
+
+    def _obtener_causal(self, entrada, plazo):
+        principal = next((e for e in entrada.evidencias if e.evento_id == entrada.evento_id and e.origen == "sensor"), None)
+        if principal is None:
+            return None
+        observado, variable, corte = principal.equipo, principal.variable, entrada.corte
+        fecha = corte.astimezone(_ZONA_PLANTA).date()
+        succion = (observado in _BOMBAS and variable == "presion_succion"
+                   and fecha >= _VIGENCIA_TOPOLOGIA)
+        datos_locales = principal.detalle.get("lectura_local_confirmada", {})
+        instante_local = _fecha(datos_locales.get("ts"))
+        instrumento = (variable in RELACIONADAS and instante_local is not None
+                       and principal.ts - timedelta(minutes=3) <= instante_local <= principal.ts)
+        if not succion and not instrumento:
+            return None
+        fallos = []
+        leer = self._lector(fallos, plazo)
+        pares = ([(tag, "presion_diferencial") for tag in FILTROS] + [(observado, "vibracion")] if succion else
+                 [(tag or observado, var) for var, tag in RELACIONADAS[variable]])
+        equipos = tuple(dict.fromkeys((observado, *(tag for tag, _ in pares))))
+        definiciones = {}
+        for tag in equipos:
+            lectura = leer("consultar_equipos", {"tag": tag, "limite": 1}, Pagina[Equipo])
+            if lectura and len(lectura.dato.items) == 1 and lectura.dato.items[0].tag == tag:
+                definiciones[tag] = lectura
+
+        def sensor(tag, var):
+            lectura = definiciones.get(tag)
+            return next((s for s in lectura.dato.items[0].sensores
+                         if (s.tag, s.variable) == (tag, var)), None) if lectura else None
+
+        muestras = muestras_b1(principal)
+        desde = max((principal.ts - timedelta(minutes=3)),
+                    min((t for t, _, _ in muestras if t is not None), default=principal.ts))
+        primaria = resumir(sensor(observado, variable), muestras, desde, principal.ts)
+        local = None
+        if instrumento:
+            definicion = definiciones[observado].dato.items[0] if observado in definiciones else None
+            local = contrastar_local(principal, definicion, primaria, muestras)
+        series = {}
+        lecturas_historian = []
+        if primaria and (succion or local):
+            series[(observado, variable)] = primaria
+            for tag, var in pares:
+                lectura = leer("consultar_historial_sensores", {
+                    "tag": tag, "variable": var, "desde": primaria.desde, "hasta": primaria.hasta, "limite": 12,
+                }, HistorialSensores)
+                if lectura and (lectura.dato.tag, lectura.dato.variable) == (tag, var) and not lectura.dato.truncado:
+                    resumen = resumir(sensor(tag, var), tuple((m.ts, m.valor, lectura.dato.unidad)
+                                     for m in lectura.dato.items), primaria.desde, primaria.hasta)
+                    if resumen:
+                        series[tag, var] = resumen
+                        lecturas_historian.append(lectura)
+        faltantes = tuple(f"{tag} {var}" for tag, var in ((observado, variable), *pares) if (tag, var) not in series)
+        candidato = None
+        raiz = None
+        if succion and not faltantes and primaria.estado == "baja":
+            activos = [tag for tag in FILTROS if series[tag, "presion_diferencial"].estado == "alta"]
+            if len(activos) == 1 and all(series[tag, "presion_diferencial"].estado == "normal"
+                                        for tag in FILTROS if tag not in activos):
+                candidato = activos[0]
+                raiz = RelacionDiagnostico(observado=observado, candidato=candidato, fuente="MBP-4 §2.1 · Proceso")
+        if instrumento and local and not faltantes and all(series[par].estado == "normal" for par in pares):
+            candidato = observado
+        secciones = [(observado, ("MBP-4 §6.11",) if succion else ("MBP-4 §6.12",))]
+        if raiz:
+            secciones.append((raiz.candidato, ("MBP-4 §6.9",)))
+        documentos, citas = self._secciones_causales(fecha, secciones, fallos, plazo)
+        contraste = ContrasteCausal(
+            tipo="succion" if succion else "instrumento",
+            referencia=ReferenciaEvidencia(evento_id=principal.evento_id, revision=principal.revision),
+            series=tuple(series.values()), local=local, candidato=candidato, faltantes=faltantes,
+        )
+        return SolicitudContextoDiagnostico(
+            caso=entrada.model_copy(update={"raiz_candidata": raiz}),
+            alcance=Alcance(equipos=equipos, variables=tuple(dict.fromkeys((variable, *(v for _, v in pares))))),
+            datos=DatosDiagnostico(equipos=definiciones.get(observado),
+                                   equipos_relacionados=(definiciones[raiz.candidato],) if raiz else (),
+                                   historian=tuple(lecturas_historian), documentos=documentos, citas=citas,
+                                   fallos=tuple(fallos), evidencia_visual=self.evidencia_visual),
+            evaluado_en=datetime.now(timezone.utc), presupuesto=self.presupuesto,
+        ), contraste
+
+    def _secciones_causales(self, fecha, secciones, fallos, plazo):
+        try:
+            recuperador = RecuperadorPostgres(
+                self.config, CORPUS_DIAGNOSTICO, plazo=min(plazo, monotonic() + 0.85),
+                revision=SHA_SIMULADOR, cantidad_chunks=CANTIDAD_CHUNKS, fecha_corte=fecha,
+            )
+            with recuperador.lote_lectura() as lector:
+                items = tuple(par for tag, citas in secciones for par in lector.buscar_secciones(tag, citas))
+        except ErrorTool as error:
+            fallos.append(FalloFuente(fuente="buscar_manuales", estado=_estado(error)))
+            return None, ()
+        if not items:
+            return None, ()
+        documentos, citas = zip(*items, strict=True)
+        return Lectura[ResultadoManuales](obtenida_en=datetime.now(timezone.utc), dato=ResultadoManuales(
+            corpus=CORPUS_DIAGNOSTICO, modo="textual_postgresql", resultados=[
+                d.model_copy(update={"posicion": i}) for i, d in enumerate(documentos, 1)
+            ],
+        )), citas
 
     def obtener(self, entrada, plazo, *, top_k=4):
         observado, corte = entrada.equipo_observado, entrada.corte
@@ -142,19 +264,7 @@ class LecturasDiagnostico:
         }
         fallos = []
 
-        def leer(fuente, argumentos, modelo):
-            limite = min(plazo, monotonic() + 0.45)
-            catalogo = CatalogoToolsPlanta(self.destino_planta, transport=self.transport, plazo=limite)
-            try:
-                if monotonic() >= limite:
-                    raise ErrorTool("tiempo_agotado", "Presupuesto de consulta agotado")
-                bruto = catalogo.ejecutar(fuente, argumentos)
-                return Lectura(obtenida_en=datetime.now(timezone.utc), dato=modelo.model_validate_json(json.dumps(bruto)))
-            except ErrorTool as error:
-                fallos.append(FalloFuente(fuente=fuente, estado=_estado(error)))
-            except (TypeError, ValueError):
-                fallos.append(FalloFuente(fuente=fuente, estado="invalida"))
-            return None
+        leer = self._lector(fallos, plazo)
 
         definiciones = tuple(
             leer("consultar_equipos", {"tag": tag, "limite": 1}, Pagina[Equipo]) for tag in equipos

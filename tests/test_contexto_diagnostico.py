@@ -16,6 +16,7 @@ from sistema.context_builder import ErrorContexto
 from sistema.context_builder_models import Presupuesto
 from sistema.contexto_diagnostico import CANTIDAD_CHUNKS, CORPUS_DIAGNOSTICO, seleccionar_evidencia
 from sistema.contexto_diagnostico_lecturas import LecturasDiagnostico
+from sistema.ordenes.contraste_causal import contrastar_local, muestras_b1, resumir
 from sistema.ordenes.inbox import CapturaEscalado
 from sistema.ordenes.laboratorio import AdaptadorGuion, CasoGuion, GuionLaboratorio, transporte_fixture
 from sistema.ordenes.modelos import PropuestaOrden
@@ -24,7 +25,7 @@ from sistema.ordenes.workflow import WorkflowOrdenes, id_orden
 from sistema.ordenes.workflow_modelos import (
     MAX_EVIDENCIAS, CasoOrdenes, ContextoCaso, Diagnostico, EstadoWorkflow, ReferenciaEvidencia, RevisionCandidato,
 )
-from sistema.plant_tool_models import ErrorTool
+from sistema.plant_tool_models import Equipo, ErrorTool, Sensor
 from sistema.postgres import ConfiguracionPostgres, ErrorConexionPostgres
 from sistema.rag_corpus import SHA_SIMULADOR
 from sistema.rag_retrieval import ConsultaManuales, FiltrosManuales, RecuperadorPostgres
@@ -98,6 +99,68 @@ def test_perfil_compacto_preserva_episodio_en_presupuesto_del_context_builder():
     assert [m["ts"] for m in guardadas] == [m["ts"] for m in muestras]
     assert all(m["calidad"] == "buena" and "metadato_de_captura" not in m for m in guardadas)
     assert len(e.detalle["tendencias"][0]["muestras"]) == 2
+
+
+@pytest.mark.parametrize(
+    ("variacion", "corroborada"),
+    [("aislada", True), ("simultanea_fuera_de_intervalo", False), ("sin_confirmar", False),
+     ("sin_muestra_intermedia", False), ("valor_local_en_alarma", False), ("unidad_incompatible", False)],
+)
+def test_contraste_local_exige_parte_confirmado_y_muestras_comparables(variacion, corroborada):
+    lecturas = [{
+        "ts": (CORTE - timedelta(seconds=s)).isoformat(), "valor_canonico": 127.4, "calidad": "buena",
+        "nivel": "alta", "unidad_canonica": "kg/cm2",
+    } for s in (120, 60, 0)]
+    if variacion == "sin_muestra_intermedia":
+        lecturas[1]["calidad"] = "sin_dato"
+    desde = CORTE - timedelta(seconds=120)
+    instante = desde - timedelta(seconds=1) if variacion == "simultanea_fuera_de_intervalo" else CORTE - timedelta(seconds=45)
+    fila = _fila("B-101", "presion_descarga_local", None, unidad="psi", valor=1600)
+    if variacion == "valor_local_en_alarma":
+        fila["valor"] = 1900
+    if variacion == "unidad_incompatible":
+        fila["unidad"] = "bar"
+    parte = {"parte_id": "parte", "nota_id": "nota", "version": 2, "ts": instante.isoformat(),
+             "resultado_b1": "SinNovedad", "filas": [fila]}
+    if variacion != "sin_confirmar":
+        parte["respuesta_id"] = "respuesta"
+    evento = captura("sensor", variable="presion_descarga", episodio={"evidencia": lecturas}, contexto_parte=parte)
+    evidencia, = seleccionar_evidencia(caso(evento), (evento,)).evidencias
+    sensor = Sensor(tag="B-101", variable="presion_descarga", unidad="kg/cm2", alarma_baja=95, alarma_alta=125)
+    equipo = Equipo(tag="B-101", tipo="bomba", descripcion="Bomba", nombres=["B-101"],
+                    manometro_local={"unidad": "psi"}, sensores=[sensor])
+    muestras = muestras_b1(evidencia)
+    principal = resumir(sensor, muestras, desde, CORTE)
+    lectura = contrastar_local(evidencia, equipo, principal, muestras)
+    assert (lectura is not None) is corroborada
+    if lectura:
+        assert lectura.respuesta_id == "respuesta" and 95 < lectura.homologado < 125
+
+
+def test_contraste_compacto_conserva_lectura_confirmada_y_serie_densa():
+    muestras = [{"ts": (CORTE - timedelta(seconds=s)).isoformat(), "valor_canonico": 127.4, "calidad": "buena",
+                 "nivel": "alta", "unidad_canonica": "kg/cm2", "alarma_alta": 125,
+                 "metadato_de_captura": "x" * 2200} for s in range(120, -1, -10)]
+    parte = {"parte_id": "parte", "nota_id": "nota", "respuesta_id": "respuesta", "version": 1,
+             "ts": (CORTE - timedelta(seconds=59)).isoformat(), "resultado_b1": "SinNovedad",
+             "filas": [_fila("B-101", "presion_descarga_local", None, unidad="kg/cm2", valor=113.4)]}
+    evento = captura("sensor", variable="presion_descarga", contexto_parte=parte,
+                     episodio={"direccion": "alta", "evidencia": muestras})
+    planta = json.loads(FIXTURE.read_text(encoding="utf-8"))["/api/planta"]
+    equipo = next(e for e in planta["equipos"] if e["tag"] == "B-101")
+    equipo["manometro_local"] = {"unidad": "kg/cm2"}
+    planta["sensores"].append({"tag": "B-101", "variable": "presion_descarga", "unidad": "kg/cm2",
+                               "alarma_baja": 95, "alarma_alta": 125})
+    transporte = httpx.MockTransport(
+        lambda request: httpx.Response(200, json=planta if request.url.path == "/api/planta" else []),
+    )
+    lector = LecturasDiagnostico(CONFIG_SIN_POSTGRES, transporte, inspeccion_compacta=True)
+    resultado = lector.contextualizar(caso(evento), (evento,), monotonic() + 3)
+    e, = resultado.diagnostico.contexto.entrada_actual.caso.evidencias
+    assert resultado.contraste.local.homologado == 113.4
+    assert e.omisiones == ("parte_sin_vinculo_al_incidente",)
+    assert e.detalle["lectura_local_confirmada"]["respuesta_id"] == "respuesta"
+    assert [m["ts"] for m in e.detalle["episodio"]["evidencia"]] == [m["ts"] for m in muestras]
 
 
 def test_un_plazo_documental_para_observado_y_raiz(monkeypatch):
@@ -463,6 +526,16 @@ def test_documento_posterior_al_corte_no_entra_al_retrieval(postgres):
     historico = RecuperadorPostgres(postgres, CORPUS_DIAGNOSTICO, fecha_corte=date(2025, 6, 30))
     assert actual.resultados and not historico.buscar(consulta).resultados
     assert {r.estado for r in historico.resolver_citas(actual, "B-103")} == {"fuera_del_corte"}
+
+
+def test_secciones_causales_exigen_vigencia_y_aplicabilidad(postgres):
+    citas = ("MBP-4 §6.11", "MBP-4 §6.12")
+    vigente = RecuperadorPostgres(postgres, CORPUS_DIAGNOSTICO, fecha_corte=CORTE.date())
+    with vigente.lote_lectura() as lector:
+        assert tuple(item.cita for item, _ in lector.buscar_secciones("B-101", citas)) == citas
+        assert not lector.buscar_secciones("TK-301", citas)
+    historico = RecuperadorPostgres(postgres, CORPUS_DIAGNOSTICO, fecha_corte=date(2025, 6, 30))
+    assert not historico.buscar_secciones("B-101", citas)
 
 
 def test_http_real_sobre_fixtures_y_postgres_para_dos_equipos(postgres):

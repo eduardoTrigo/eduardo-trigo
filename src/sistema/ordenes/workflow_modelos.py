@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Annotated, Literal, Protocol
 from pydantic import AwareDatetime, Field, model_validator
 
 from sistema.context_builder_models import EntradaCasoDiagnostico, ResultadoContexto
+from sistema.ordenes.contraste_causal import ContrasteCausal
 from sistema.ordenes.diagnostico_modelos import (
     AnalisisMantenimiento, Motivo, PresupuestoInferencia, ReferenciaEvidencia, RutaDiagnostico, TrazaInferencia,
     VeredictoSemantico,
@@ -47,13 +48,14 @@ class CorroboracionDiagnostico(ContratoOrden):
     correlation_id: Identificador
     hallazgo: Hallazgo
     huella_evidencia: Sha256
-    fuente: Literal["fixture_laboratorio", "medicion_b1"]
+    fuente: Literal["fixture_laboratorio", "medicion_b1", "contraste_temporal"]
 
 
 class ContextoCaso(ContratoOrden):
     referencias: Annotated[tuple[ReferenciaEvidencia, ...], Field(max_length=MAX_EVIDENCIAS)]
     hallazgos: Annotated[tuple[Hallazgo, ...], Field(max_length=30)] = ()
     diagnostico: ResultadoContexto | None = Field(default=None, exclude_if=lambda valor: valor is None)
+    contraste: ContrasteCausal | None = Field(default=None, exclude_if=lambda valor: valor is None)
     corroboraciones: Annotated[tuple[CorroboracionDiagnostico, ...], Field(max_length=30)] = Field(
         default=(), exclude_if=lambda valor: not valor,
     )
@@ -74,13 +76,23 @@ class ContextoCaso(ContratoOrden):
             if any(not coincide_vision(entrada.caso, r.trabajo) for r in self.diagnostico.contexto.evidencia_visual):
                 raise ValueError("Evidencia visual ajena al incidente o a la revisión seleccionada")
             firmas = {(e.evento_id, e.revision): (e.huella, e.equipo) for e in entrada.caso.evidencias}
+            if self.contraste and self.contraste.referencia not in referencias:
+                raise ValueError("El contraste debe remitir a una evidencia del contexto")
             for prueba in self.corroboraciones:
                 ref = prueba.hallazgo.referencia
+                equipo = prueba.hallazgo.equipo
+                if prueba.fuente == "contraste_temporal":
+                    contraste = self.contraste
+                    tipo = "f09" if contraste and contraste.tipo == "succion" else "f10"
+                    if (not contraste or (ref, equipo, prueba.hallazgo.tipo)
+                            != (contraste.referencia, contraste.candidato, tipo)):
+                        raise ValueError("Corroboración ajena al contraste temporal")
+                    equipo = entrada.caso.equipo_observado
                 if (prueba.correlation_id != entrada.caso.correlation_id
-                        or firmas.get((ref.evento_id, ref.revision)) != (prueba.huella_evidencia, prueba.hallazgo.equipo)
+                        or firmas.get((ref.evento_id, ref.revision)) != (prueba.huella_evidencia, equipo)
                         or prueba.fuente == "medicion_b1" and prueba.hallazgo.tipo != "inspeccion"):
                     raise ValueError("Corroboración ajena al incidente o a la revisión seleccionada")
-        elif self.corroboraciones:
+        elif self.corroboraciones or self.contraste:
             raise ValueError("Una corroboración requiere el contexto de diagnóstico")
         return self
 

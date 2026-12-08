@@ -128,6 +128,18 @@ def _contenido(captura, datos, corte, notas_del_caso):
             detalle["parte_asociado"] = {k: parte[k] for k in ("parte_id", "nota_id", "ts", "version") if k in parte}
         else:
             omisiones.add("parte_sin_vinculo_al_incidente")
+        variable = datos.get("variable")
+        variable_local = f"{variable}_local" if variable in ("presion_descarga", "presion_diferencial") else None
+        if (evento.origen == "sensor" and variable_local and fecha and fecha <= corte
+                and parte.get("resultado_b1") == "SinNovedad"
+                and all(isinstance(id_, str) and id_ for id_ in (*vinculo, parte.get("respuesta_id")))
+                and type(parte.get("version")) is int and parte["version"] > 0):
+            filas = [f for f in _objetos(parte, "filas")
+                     if f.get("tag") == evento.equipo and f.get("variable") == variable_local]
+            if len(filas) == 1:
+                detalle["lectura_local_confirmada"] = {
+                    k: parte[k] for k in ("parte_id", "nota_id", "respuesta_id", "version", "ts")
+                } | {k: filas[0].get(k) for k in ("valor", "unidad")}
     tendencias = list(_tendencias(datos, corte, omisiones))
     if tendencias:
         detalle["tendencias"] = tendencias
