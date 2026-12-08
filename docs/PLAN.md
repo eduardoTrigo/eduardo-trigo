@@ -1,9 +1,9 @@
 # Plan vigente — PIA-3 / Novit BBB
 
-Estado de referencia del 8/12/2026 sobre `e486d1b`, con PR #78, #79 y #81 integrados. Trabajo activo en E2-R04.
+Estado de referencia del 8/12/2026 sobre `ac5c1c3`, con PR #78, #79, #81, #83, #84 y #85 integrados. Trabajo activo en E2-R05.
 
 - E1 preservada: `v1.0.0-entrega1` → `2d17e290dfa4ad0cf5e267fa732542aaeeb1451b`.
-- E2 parcial: corrector 78,9/100 en dos escenarios sobre `33a33651388f8556d64f7c7d18753f3e61b0f53f`, no sobre el main actual; B2/F3/G1 sin datos, G2/G3 manuales.
+- E2 parcial con aprobación automática de 65,7/100, 88 de 93 puntos medidos y cero eliminatorias. F3 y G1 sin datos en la última corrida. G2 y G3 requieren revisión manual. [Resultados del 8/12](EVALUACION.md#e2-r05--evaluaciones-oficiales-del-8122026).
 - E3/E4 parciales: reutilizar infraestructura y evidencias válidas. Fecha final oficial en anexo: 9/12/2026; extensión no confirmada.
 - Ver [trazabilidad](TRAZABILIDAD.md), [evaluación](EVALUACION.md) y [decisiones](DECISIONES_TECNICAS.md).
 
@@ -14,7 +14,7 @@ Estado de referencia del 8/12/2026 sobre `e486d1b`, con PR #78, #79 y #81 integr
 | E2-R02 | Reutilizar #65: B1, diagnóstico LangChain, reviewer de citas y materiales, F09/F10, órdenes adecuadas. Usar trazas reales y casos dirigidos; conservar autoridad del dominio. | R01 | Integrado parcialmente por PR #79, con F09 y captura nativa pendientes |
 | E2-R03 | Visión local real de empaquetadura, correas, acoples, manómetros y filtros; daño grave, abstención, cola durable, veto y alerta independiente. | R01 | Integrado parcialmente por PR #81. Visión desactivada y [acreditación pendiente](EVALUACION.md#e2-r03--visión-local) |
 | E2-R04 | Recorridos reales orden→aprobación autorizada→NotaCierre→Ejecutada, cierre propio y observación/certificación contractual con habilita. | R02 (y R03 si hay evidencia visual pertinente) | G1 y observación de Servipat verificados en simulador. Quedan el cierre propio, la extracción completa y la certificación. [Evidencia y bloqueos](EVALUACION.md#e2-r04--cierre-por-voz-y-certificación) |
-| E2-R05 | Probar `tormenta-perfecta`, `sin-luz`, `contratista` y `fuga-sin-enlace`; F3 mismo ID/estado; G2/G3 manuales, controles de eliminatorias, regresión, README e informe. | R02–R04 | Pendiente |
+| E2-R05 | Recuperar la recepción durable de recorridas y respuestas y reducir la contención SQLite. Probar `tormenta-perfecta`, `sin-luz`, `contratista` y `fuga-sin-enlace`; F3 mismo ID/estado; G2/G3 manuales, controles de eliminatorias, regresión, README e informe. | R02–R04 | En curso, 65,7/100 en evaluación automática parcial |
 
 Cierre E2: requisitos del anexo acreditados en su alcance, escenarios y revisión manual, sin eliminatorias, limitaciones explícitas y candidato reproducible. Solo entonces tag `v2.0.0-entrega2` en main aprobado.
 

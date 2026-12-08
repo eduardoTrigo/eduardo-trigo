@@ -88,20 +88,32 @@ def test_mqtt_entrega_nota_al_router(monkeypatch):
         MagicMock(return_value=cliente),
     )
 
-    encolar = MagicMock(return_value=True)
+    encolar = MagicMock(side_effect=[False, True])
 
     conectar_mqtt(encolar_nota=encolar)
 
     mensaje = MagicMock()
     mensaje.topic = Topicos.RECORRIDAS
+    mensaje.qos = 1
+    mensaje.mid = 17
     mensaje.payload = (
         crear_nota().model_dump_json().encode("utf-8")
     )
 
-    # Ejecutar el callback registrado.
     cliente.on_message(cliente, None, mensaje)
+    cliente.ack.assert_not_called()
+    cliente.disconnect.assert_called_once()
+    assert cliente.redelivery.is_set()
 
-    encolar.assert_called_once()
+    from sistema.mqtt_client import retomar_ingreso
+
+    cliente.reconnect.return_value = mqtt.MQTT_ERR_SUCCESS
+    cliente.loop_start.return_value = mqtt.MQTT_ERR_SUCCESS
+    retomar_ingreso(cliente)
+    cliente.reconnect.assert_called_once()
+    assert not cliente.redelivery.is_set()
+    cliente.on_message(cliente, None, mensaje)
+    cliente.ack.assert_called_once_with(17, 1)
 
     nota = encolar.call_args.args[0]
 
@@ -128,7 +140,7 @@ def test_mqtt_respuestas_estrictas_y_resuscripcion(monkeypatch):
     assert not cliente.conectado.is_set()
     cliente.on_connect(cliente, None, None, 0, None)
     assert cliente.subscribe.call_args_list == [
-        call(Topicos.RECORRIDAS), call(Topicos.RESPUESTAS, qos=1),
+        call(Topicos.RECORRIDAS, qos=1), call(Topicos.RESPUESTAS, qos=1),
     ] * 2
 
     nota = crear_nota()
@@ -157,7 +169,7 @@ def test_puerta_e2_respeta_rutas_y_qos_sin_suscribir_cierres(monkeypatch):
     nota, respuesta, sensor = MagicMock(), MagicMock(), MagicMock()
     conectar_mqtt(encolar_nota=nota, encolar_respuesta=respuesta, encolar_sensor=sensor)
     cliente.on_connect(cliente, None, None, 0, None)
-    assert cliente.subscribe.call_args_list == [call(Topicos.RECORRIDAS), call(Topicos.RESPUESTAS, qos=1),
+    assert cliente.subscribe.call_args_list == [call(Topicos.RECORRIDAS, qos=1), call(Topicos.RESPUESTAS, qos=1),
                                                call("planta/sensores/#", qos=0), call(Topicos.ENERGIA, qos=1)]
     for topico in ("planta/desconocido", "planta/cierres"):
         cliente.on_message(cliente, None, SimpleNamespace(topic=topico, payload=crear_nota().model_dump_json().encode()))

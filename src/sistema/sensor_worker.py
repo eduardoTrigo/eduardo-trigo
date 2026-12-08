@@ -15,7 +15,7 @@ from pydantic import ValidationError
 from sistema.mqtt_client import PREFIJO_SENSORES
 from sistema.part_context import ClientePlanta
 from sistema.sensor_detection import LimitesSensor, avanzar, es_finito, evaluar, intervalo_historial
-from sistema.sensor_store import AlmacenSensoresB1
+from sistema.sensor_store import AlmacenSensoresB1, RegistroSerie
 
 logger = logging.getLogger(__name__)
 MAX_BYTES_MENSAJE = 4096
@@ -101,6 +101,7 @@ class WorkerSensoresB1:
         self._proximo_estado = float("-inf")
         self._proximo_historial: dict[tuple[str, str], float] = {}
         self._pausa_historial_hasta = float("-inf")
+        self._normales: dict[tuple[str, str], RegistroSerie] = {}
         self.detencion = threading.Event()
         self.hilo: threading.Thread | None = None
 
@@ -127,6 +128,7 @@ class WorkerSensoresB1:
             return
         motivo = "reinicio" if generacion == 0 else "discontinuidad_mqtt"
         self.almacen.interrumpir(motivo)
+        self._normales.clear()
         self._energia = None
         self._instantanea = {}
         self._generacion_aplicada = generacion
@@ -225,6 +227,9 @@ class WorkerSensoresB1:
             if self.detencion.wait(PAUSA_ERROR_SENSOR) or generacion != self._generacion:
                 return
             anterior = self.almacen.leer(clave)
+        normal = self._normales.pop(clave, None)
+        if normal is not None and normal.revision == anterior.revision:
+            anterior = normal
         serie = anterior.serie
         recuperacion = serie.activo is not None
         provisional = evaluar(muestra, limites, None, en_recuperacion=recuperacion)
@@ -236,7 +241,22 @@ class WorkerSensoresB1:
         historial = self._historial(muestra, limites, serie, intervalo) if intervalo and not requiere_estado else ()
         cambio = avanzar(serie, punto, epoca=self.almacen.epoca, clave=clave, huella=huella, historial=historial)
         if generacion == self._generacion:
-            self.almacen.guardar(clave, anterior, cambio)
+            if normal is anterior and cambio.serie == serie:
+                # Un duplicado no debe descartar el último timestamp normal en memoria.
+                self._normales[clave] = anterior
+                return
+            if (nueva and serie.ultimo is not None and serie.ultimo.nivel == punto.nivel == "normal"
+                    and not serie.interrumpida and serie.activo is None and not serie.ventana and serie.huella == huella):
+                # La última lectura normal sirve para ordenar muestras. La evidencia que cambia el estado va a SQLite.
+                self._normales[clave] = RegistroSerie(cambio.serie, anterior.revision)
+            else:
+                try:
+                    self.almacen.guardar(clave, anterior, cambio)
+                except sqlite3.OperationalError as error:
+                    if (getattr(error, "sqlite_errorcode", 0) & 0xff) not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                        raise
+                    if not self.detencion.wait(PAUSA_ERROR_SENSOR) and generacion == self._generacion:
+                        self.almacen.guardar(clave, anterior, cambio)
 
     def procesar_siguiente(self) -> bool:
         try:
