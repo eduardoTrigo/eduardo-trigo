@@ -14,7 +14,7 @@ from sistema.contexto_diagnostico import (
     CANTIDAD_CHUNKS, CORPUS_DIAGNOSTICO, _IDENTIDADES_FABRICANTE, _fecha, consultas_documentales,
     seleccionar_evidencia, terminos_tecnicos,
 )
-from sistema.ordenes.contraste_causal import FILTROS, RELACIONADAS, ContrasteCausal, contrastar_local, muestras_b1, resumir
+from sistema.ordenes.contraste_causal import RELACIONADAS, ContrasteCausal, contrastar_local, muestras_b1, resumir
 from sistema.ordenes.workflow_modelos import ContextoCaso, ReferenciaEvidencia
 from sistema.plant_tool_http import DESTINOS
 from sistema.plant_tool_models import (
@@ -147,9 +147,11 @@ class LecturasDiagnostico:
                        and principal.ts - timedelta(minutes=3) <= instante_local <= principal.ts)
         if not succion and not instrumento:
             return None
+        filtros = tuple(tag for tag, variables in cargar_referencia().equipos.items()
+                        if "presion_diferencial" in variables) if succion else ()
         fallos = []
         leer = self._lector(fallos, plazo)
-        pares = ([(tag, "presion_diferencial") for tag in FILTROS] + [(observado, "vibracion")] if succion else
+        pares = ([(tag, "presion_diferencial") for tag in filtros] + [(observado, "vibracion")] if succion else
                  [(tag or observado, var) for var, tag in RELACIONADAS[variable]])
         equipos = tuple(dict.fromkeys((observado, *(tag for tag, _ in pares))))
         definiciones = {}
@@ -188,10 +190,11 @@ class LecturasDiagnostico:
         faltantes = tuple(f"{tag} {var}" for tag, var in ((observado, variable), *pares) if (tag, var) not in series)
         candidato = None
         raiz = None
-        if succion and not faltantes and primaria.estado == "baja":
-            activos = [tag for tag in FILTROS if series[tag, "presion_diferencial"].estado == "alta"]
+        if succion and len(filtros) == 2 and not faltantes and primaria.estado == "baja":
+            activos = [tag for tag in filtros if series[tag, "presion_diferencial"].estado == "alta"
+                       and definiciones[tag].dato.items[0].tipo == "filtro"]
             if len(activos) == 1 and all(series[tag, "presion_diferencial"].estado == "normal"
-                                        for tag in FILTROS if tag not in activos):
+                                        for tag in filtros if tag not in activos):
                 candidato = activos[0]
                 raiz = RelacionDiagnostico(observado=observado, candidato=candidato, fuente="MBP-4 §2.1 · Proceso")
         if instrumento and local and not faltantes and all(series[par].estado == "normal" for par in pares):

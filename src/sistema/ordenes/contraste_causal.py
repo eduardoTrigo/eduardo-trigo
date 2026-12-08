@@ -15,7 +15,6 @@ from sistema.plant_tool_models import Codigo, Unidad, Variable
 
 _HISTORIAN_MAX_GAP = timedelta(seconds=90)
 _LECTURA_MAX_DISTANCIA = timedelta(seconds=60)
-FILTROS = ("F-201A", "F-201B")
 RELACIONADAS = {
     "presion_descarga": (("presion_succion", None), ("vibracion", None), ("temperatura_aceite", None)),
     "presion_diferencial": (("presion_succion", "B-101"), ("presion_succion", "B-102")),

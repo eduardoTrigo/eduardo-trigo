@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, Field, RootModel, model_validator
+from pydantic import AfterValidator, Field, RootModel, create_model, model_validator
 
 from sistema.execution_budget import CorteEjecucion
 from sistema.ordenes.modelos import ContratoOrden, Identificador, PropuestaOrden, Revision
@@ -80,12 +80,12 @@ class HipotesisBreve(ContratoOrden):
     motivo: TextoBreve
 
 
-class HipotesisCausal(ContratoOrden):
-    hipotesis: Literal["restriccion", "instrumento", "indeterminada"]
-    equipo: Codigo | None
-    evidencias: Annotated[tuple[Annotated[int, Field(ge=1, le=5)], ...], Field(max_length=5)]
-    citas: Annotated[tuple[Annotated[int, Field(ge=1, le=2)], ...], Field(max_length=2)]
-    incertidumbre: Literal["compatible", "insuficiente"]
+class SeleccionCausal(RootModel[str]):
+    """Selecciona una hipótesis con sus fuentes asociadas, o se abstiene."""
+
+
+def contrato_seleccion_causal(opciones: tuple[str, ...]):
+    return create_model("SeleccionCausal", __base__=SeleccionCausal, root=(Literal[("X", *opciones)], ...))
 
 
 class JuicioBreve(JuicioSemantico):

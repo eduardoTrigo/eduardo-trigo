@@ -17,7 +17,7 @@ from sistema.context_builder import _SENSIBLE, _estimar_tokens
 from sistema.execution_budget import CorteEjecucion
 from sistema.ordenes.configuracion_modelo import CONTROL_HISTORICO, ConfiguracionModeloLocal, normalizar_endpoint_ollama
 from sistema.ordenes.diagnostico_modelos import (
-    DecisionCompacta, ErrorInferencia, HipotesisBreve, HipotesisCausal, JuicioBreve, RevisionCompacta, TrazaInferencia,
+    DecisionCompacta, ErrorInferencia, HipotesisBreve, JuicioBreve, RevisionCompacta, SeleccionCausal, TrazaInferencia,
 )
 from sistema.ordenes.persistencia import huella
 from sistema.part_ollama import _conteo, _json, _objeto_sin_duplicados
@@ -201,8 +201,8 @@ class DiagnosticoOllama:
     def inferir(self, correlation_id, etapa, revision_prompt, instrucciones, datos, contrato, plazo):
         inicio = monotonic()
         cfg = self.configuracion
-        ms, entrada, salida = cfg.cuotas.cuota(etapa, breve=contrato in (HipotesisBreve, HipotesisCausal, JuicioBreve))
-        compacto = contrato in (DecisionCompacta, RevisionCompacta)
+        ms, entrada, salida = cfg.cuotas.cuota(etapa, breve=contrato in (HipotesisBreve, JuicioBreve))
+        compacto = contrato in (DecisionCompacta, RevisionCompacta) or issubclass(contrato, SeleccionCausal)
         if compacto:
             entrada, salida = min(entrada, 400), min(salida, 8)
         plazo = min(plazo, inicio + ms / 1000)

@@ -228,6 +228,11 @@ def clasificar_diagnostico(observado: str, contexto: ContextoCaso, diagnostico: 
         if propuesta is None and sensores and aislada and all(h.tipo == "f10" and h.equipo == observado for h in otros):
             return "sin_orden", "f10_corroborada"
         return "espera_evidencia", "f10_no_aislada_o_no_corroborada"
+    if (ruta == "f09" and propuesta is None and contexto.contraste and diagnostico.analisis
+            and diagnostico.analisis.causas and all(c.respaldo == "hipotesis" for c in diagnostico.analisis.causas)
+            and diagnostico.raiz == contexto.contraste.candidato != observado
+            and ("f09", diagnostico.raiz) in respaldados):
+        return "revisar", None
     if propuesta is None or not propuesta.tareas or not diagnostico.referencias:
         return "espera_evidencia", "candidato_incompleto"
     if ruta == "f09":

@@ -64,6 +64,17 @@ El problema restante es la correspondencia entre las referencias que selecciona 
 
 Las pruebas focalizadas cubrieron el contrato de extracción con ventana de 4096, la conservación de una serie B1 densa y de la lectura local confirmada, y los rechazos por evidencia o citas incompatibles. Hubo 31 pruebas aprobadas y una omitida por requerir PostgreSQL. La prueba de serie densa pasó al completar en el doble la definición del sensor y del manómetro. La resolución exacta de citas vigentes y los rechazos por alcance y fecha también se comprobaron contra el PostgreSQL del laboratorio. Pasaron Ruff y `git diff --check`.
 
+### Candidatos tipados sobre `440daab`
+
+Se reprodujeron las dos ventanas guardadas en el worker de Compose con mediciones del historian, catálogo público, corpus PostgreSQL y Qwen local. El banco inyectó capturas de ensayo en el inbox y reprodujo el historian desde el archivo guardado. El worker ejecutó el workflow y persistió sus checkpoints en PostgreSQL.
+
+| Caso | Resultado del worker | Latencia |
+|---|---|---|
+| F09, `INC-REPLAY-CANDIDATOS-B-102-R1` | F-201A fue la única hipótesis seleccionable, respaldada por las mediciones simultáneas y MBP-4 §§6.11 y 6.9. Qwen eligió `X` del esquema `"X" \| "A"` y el checkpoint quedó en `espera_evidencia`, revisión 4. El reviewer semántico se ejecuta después de una selección positiva. En la sonda real no se alcanzó esa etapa. | 21,669 s de inferencia (227 + 4 tokens), 23,393 s del worker. |
+| F10, `INC-REPLAY-CANDIDATOS-B-101-R1` | Contraste y reviewer deterministas con MBP-4 §6.12. El checkpoint llegó a `sin_orden`, revisión 6, motivo `f10_corroborada`. El workflow conservó el resultado sin propuesta ni llamadas al modelo. | 2,010 s del worker. |
+
+Pasaron 40 pruebas focalizadas. Con dobles se verificaron selección positiva y reviewer semántico F09, abstención, rechazo de códigos inexistentes y citas de otro equipo, falta de autoridad operativa para una hipótesis y espera F10 frente a una anomalía coexistente. El bloqueo restante de F09 es la abstención de Qwen con un candidato y fuentes válidos. Quedan pendientes la revisión semántica real F09 y la validación del recorrido causal desde la captura nativa, además de la regresión completa y CI a cargo del alumno.
+
 ## RAG (E1/E2 reutilizable en E3)
 71 preguntas, #67 histórico; latencia p95 según ese ensayo:
 | Método | Hit@5 | Recall@5 | p95 |

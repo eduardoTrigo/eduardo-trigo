@@ -22,7 +22,8 @@ from sistema.contexto_diagnostico import CORPUS_DIAGNOSTICO, seleccionar_evidenc
 from sistema.execution_budget import CorteEjecucion
 from sistema.ordenes.acreditacion import AcreditadorOperativo
 from sistema.ordenes.catalogo import cargar_catalogo_ordenes
-from sistema.ordenes.configuracion_modelo import CONTROL_HISTORICO, ConfiguracionModeloLocal
+from sistema.ordenes.configuracion_modelo import CONTROL_COMPACTO, CONTROL_HISTORICO, ConfiguracionModeloLocal
+from sistema.ordenes.contraste_causal import ContrasteCausal, LecturaLocal, SerieCausal
 from sistema.ordenes.diagnostico import AdaptadorDiagnostico, validar_diagnostico
 from sistema.ordenes.diagnostico_modelos import (
     AnalisisMantenimiento, ErrorInferencia, PresupuestoInferencia, ReferenciaEvidencia, TrazaInferencia,
@@ -851,6 +852,107 @@ def test_f10_distingue_inspeccion_de_la_misma_medicion_y_anomalia_coexistente(co
         "espera_evidencia" if coexistente else "sin_orden"
     )
     assert not adaptador.revisar(caso, contexto, resultado, monotonic() + 2).favorable
+
+
+def _corte_causal(tipo, *, cita_ajena=False, coexistente=False):
+    instrumento = tipo == "f10"
+    equipo = "B-101" if instrumento else "F-201A"
+    evento = captura("medicion", variable="presion_descarga" if instrumento else "presion_succion")
+    capturas = (evento, captura("otra", variable="vibracion")) if coexistente else (evento,)
+    caso = _caso(*capturas)
+    desde = CORTE - timedelta(minutes=3)
+
+    def serie(tag, variable, unidad, valor, baja, alta, estado):
+        return SerieCausal(equipo=tag, variable=variable, unidad=unidad, desde=desde, hasta=CORTE,
+                           muestras=4, primera=valor, ultima=valor, minima=valor, maxima=valor,
+                           baja=baja, alta=alta, estado=estado)
+
+    def documento(seccion, tag, texto):
+        item = ResultadoManual(documento="MBP-4", titulo_documento="Manual", tipo_documento="manual_operadora",
+                               seccion=seccion, titulo="Contraste", cita=f"MBP-4 §{seccion}", pagina=8, revision="4",
+                               texto=texto, texto_truncado=False, vigente=True,
+                               aplicabilidad=Aplicabilidad(estado="confirmada"), puntaje=1.0, posicion=1)
+        cita = ResolucionCita(cita=item.cita, corpus=CORPUS_DIAGNOSTICO, equipo=tag, estado="verificada",
+                             sha_texto=sha256(texto.encode()).hexdigest(), huella_contenido=item.huella_contenido())
+        return item, cita
+
+    if instrumento:
+        series = (serie("B-101", "presion_descarga", "kg/cm2", 127, 95, 125, "alta"),
+                  serie("B-101", "presion_succion", "kg/cm2", 1.5, 0.9, None, "normal"),
+                  serie("B-101", "vibracion", "mm/s", 3.3, None, 7.1, "normal"))
+        citas = (documento("6.12", "B-101", "Valor plano, sin ruido.\nLa lectura local no coincide."),)
+        local = LecturaLocal(parte_id="parte", nota_id="nota", respuesta_id="respuesta", version=1,
+                             ts=desde + timedelta(minutes=1), valor=115, unidad="kg/cm2", homologado=115)
+    else:
+        series = (serie("B-101", "presion_succion", "kg/cm2", 0.7, 0.9, None, "baja"),
+                  serie("F-201A", "presion_diferencial", "kg/cm2", 2, 0.15, 1.5, "alta"),
+                  serie("F-201B", "presion_diferencial", "kg/cm2", 1.2, 0.15, 1.5, "normal"))
+        citas = (documento("6.11", "B-101", "La causa raíz está en otro equipo."),
+                 documento("6.9", "B-101" if cita_ajena else equipo,
+                           "Presión diferencial del filtro en aumento.\nTarea | T-F-CAR"))
+        local = None
+
+    class ConContraste(ContextoEnsayo):
+        def contextualizar(self, caso, evidencia, plazo):
+            base = super().contextualizar(caso, evidencia, plazo)
+            return ContextoCaso(referencias=base.referencias, diagnostico=base.diagnostico, contraste=ContrasteCausal(
+                tipo="instrumento" if instrumento else "succion", referencia=caso.referencias[0],
+                series=series, local=local, candidato=equipo,
+            ))
+
+    return caso, capturas, ConContraste(citas, raiz=None if instrumento else equipo)
+
+
+@pytest.mark.parametrize(("respuesta", "cita_ajena", "resultado"), [
+    ('"A"', False, "f09"), ('"X"', False, "insuficiente"), ('"E1"', False, "salida_invalida"),
+    ('"A"', True, "insuficiente"),
+])
+def test_candidatos_tipados_f09_y_reviewer(respuesta, cita_ajena, resultado):
+    caso, capturas, lecturas = _corte_causal("f09", cita_ajena=cita_ajena)
+    llamadas = []
+    respuestas = [{"message": {"role": "assistant", "content": contenido},
+                   "prompt_eval_count": 224, "eval_count": 3} for contenido in (respuesta, "1")]
+    motor = mock_ollama(respuestas, llamadas, configuracion=CONTROL_COMPACTO)
+    adaptador = AdaptadorDiagnostico(lecturas, motor, inspeccion_compacta=True)
+    contexto = adaptador.contextualizar(caso, capturas, monotonic() + 2)
+    if resultado == "salida_invalida":
+        with pytest.raises(ErrorInferencia, match="salida_invalida"):
+            adaptador.diagnosticar(caso, contexto, None, monotonic() + 2)
+        return
+    diagnostico = adaptador.diagnosticar(caso, contexto, None, monotonic() + 2)
+    assert diagnostico.ruta == resultado and diagnostico.propuesta is None
+    if cita_ajena:
+        assert not llamadas
+        return
+    assert llamadas[0]["format"] == {"enum": ["X", "A"], "type": "string"}
+    assert llamadas[0]["options"]["num_ctx"] == 4096 and llamadas[0]["options"]["num_predict"] == 8
+    if resultado == "f09":
+        assert diagnostico.raiz == "F-201A" and clasificar_diagnostico(caso.observado, contexto, diagnostico)[0] == "revisar"
+        assert all(c.respaldo == "hipotesis" for c in diagnostico.analisis.causas)
+        revision = adaptador.revisar(caso, contexto, diagnostico, monotonic() + 2)
+        assert revision.favorable and revision.capa == "semantica" and len(llamadas) == 2
+        repo = RepositorioOrdenes(ConfiguracionPostgres("127.0.0.1", 1, "pia3", "prueba", "prueba"))
+        flujo = WorkflowOrdenes(repo, adaptador, modelo_acreditado=CONTROL_COMPACTO,
+                                acreditador=AcreditadorOperativo(None, None, adaptador.catalogo))
+        estado = EstadoWorkflow(caso=caso, limites=flujo.limites, diagnostico=diagnostico,
+                                revision_agente=revision, contexto=contexto)
+        assert not flujo._diagnostico_acreditado(estado)
+    else:
+        assert len(llamadas) == 1
+
+
+@pytest.mark.parametrize("coexistente", [False, True])
+def test_f10_tipado_conserva_el_aislamiento_sin_inferencia(coexistente):
+    caso, capturas, lecturas = _corte_causal("f10", coexistente=coexistente)
+    llamadas = []
+    adaptador = AdaptadorDiagnostico(lecturas, mock_ollama([], llamadas), inspeccion_compacta=True)
+    contexto = adaptador.contextualizar(caso, capturas, monotonic() + 2)
+    diagnostico = adaptador.diagnosticar(caso, contexto, None, monotonic() + 2)
+    esperado = "espera_evidencia" if coexistente else "sin_orden"
+    assert clasificar_diagnostico(caso.observado, contexto, diagnostico)[0] == esperado
+    if not coexistente:
+        assert adaptador.revisar(caso, contexto, diagnostico, monotonic() + 2).favorable
+    assert diagnostico.traza is None and not llamadas
 
 
 @pytest.fixture

@@ -298,6 +298,9 @@ class WorkflowOrdenes:
         inferencia = estado.limites.inferencia
         if inferencia is None or nodo not in ("diagnostico", "revisar"):
             return estado.limites.cuota_paso_ms, None
+        if (nodo == "diagnostico" and isinstance(self.adaptadores, AdaptadorDiagnostico)
+                and self.adaptadores.usa_contraste_instrumental(estado.contexto)):
+            return estado.limites.cuota_paso_ms, None
         if (nodo == "revisar" and isinstance(self.adaptadores, AdaptadorDiagnostico)
                 and self.adaptadores.usa_revision_determinista(estado.diagnostico)):
             return estado.limites.cuota_paso_ms, None
@@ -394,7 +397,8 @@ class WorkflowOrdenes:
         perfil = self.modelo_acreditado
         revision = estado.revision_agente
         diagnostico = estado.diagnostico
-        if perfil is None or diagnostico is None or diagnostico.analisis is None or revision is None:
+        if (perfil is None or diagnostico is None or diagnostico.propuesta is None
+                or diagnostico.analisis is None or revision is None):
             return False
         if not self._traza_acreditada(diagnostico.traza, ("diagnostico", "correccion")):
             return False
@@ -487,6 +491,9 @@ class WorkflowOrdenes:
     def _despues_revisor(self, previo, estado, revision):
         if revision.capa is not None:
             estado = estado.model_copy(update={"revision_agente": revision})
+        if estado.diagnostico.ruta == "f09" and estado.diagnostico.propuesta is None:
+            motivo = "hipotesis_causal_revisada" if revision.favorable else "hipotesis_causal_no_respaldada"
+            return self._cerrar(previo, estado, "espera_evidencia", motivo)
         if revision.favorable:
             if estado.diagnostico.analisis is not None and estado.diagnostico.ruta == "f10":
                 nodo, motivo = clasificar_diagnostico(estado.caso.observado, estado.contexto, estado.diagnostico)
