@@ -808,9 +808,13 @@ def test_postgres_no_disponible_no_cambia_checkpoint(entorno_workflow):
     assert desde_jsonb(EstadoWorkflow, flujo.checkpoints.obtener(cid).estado).orden_id == id_orden(cid)
 
 
-def test_corte_real_de_proceso_despues_de_confirmar(entorno_workflow):
-    repo, doble, flujo, cid, _ = entorno_workflow("normal", limites=LimitesWorkflow(pasos=6))
-    preparado = alcanzar(flujo, cid, "decidir")
+@pytest.mark.parametrize(("modo", "corte", "nodo", "estado", "pasos"), [
+    ("normal", "decidir", "aprobada", "Aprobada", 6),
+    ("grave", "revision", "pendiente", "PendienteAprobacion", 32),
+])
+def test_corte_real_de_proceso_despues_de_confirmar(entorno_workflow, modo, corte, nodo, estado, pasos):
+    repo, doble, flujo, cid, captura = entorno_workflow(modo, limites=LimitesWorkflow(pasos=pasos))
+    preparado = alcanzar(flujo, cid, corte)
     codigo = """
 import os
 import sys
@@ -827,11 +831,21 @@ w.avanzar(sys.argv[1])
 """
     proceso = subprocess.run([sys.executable, "-B", "-c", codigo, cid], timeout=25, capture_output=True, check=False)
     assert proceso.returncode == 51, proceso.stderr.decode(errors="replace")
-    assert repo.obtener(id_orden(cid)).estado.value == "Aprobada"
+    orden = repo.obtener(id_orden(cid))
+    assert orden.estado.value == estado
     nuevo = WorkflowOrdenes(repo, doble)
     antes = nuevo.checkpoints.obtener(cid)
-    assert antes.estado["solicitud"] == preparado.estado["solicitud"] and antes.estado["pasos"] == 6
-    assert nuevo.avanzar(cid).comandos_confirmados == (preparado.estado["solicitud"]["comando"]["id"],)
+    assert antes.estado["solicitud"] == preparado.estado["solicitud"]
+    assert antes.estado["pasos"] == preparado.estado["pasos"] + 1
+    recuperado = nuevo.avanzar(cid)
+    assert recuperado.nodo == nodo
+    assert recuperado.comandos_confirmados == (*preparado.comandos_confirmados, preparado.estado["solicitud"]["comando"]["id"])
+    assert nuevo.inbox.recibir(captura) == cid
+    assert nuevo.avanzar(cid) == recuperado and repo.obtener(id_orden(cid)) == orden
+    with repo.transaccion() as db:
+        assert db.execute("SELECT revision, estado FROM ordenes.revision WHERE orden_id = %s ORDER BY revision",
+                          (orden.identidad.id,)).fetchall() == [(0, "Borrador"), (1, estado)]
+        assert db.execute("SELECT count(*) FROM ordenes.outbox WHERE orden_id = %s", (orden.identidad.id,)).fetchone() == (2,)
 
 
 def test_reanudar_borrador_usa_otra_revision_y_eventos_independientes_no_se_fusionan(entorno_workflow):

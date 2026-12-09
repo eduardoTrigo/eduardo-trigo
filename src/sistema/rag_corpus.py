@@ -200,16 +200,21 @@ def alcance_inspeccion_mbp(item, equipo, alcance):
     return Aplicabilidad(estado="confirmada", cita=CITA_ALCANCE_MBP, evidencia=" | ".join(fila)) if fila else None
 
 
-def alcance_diagnostico_mbp(item, equipo):
-    """El alcance de planta se hereda; la tabla del apartado restringe el equipo."""
+def alcance_diagnostico(item, equipo):
+    """Hereda el alcance de planta solo para secciones aplicables al equipo."""
     contenido = f"{item.titulo}\n{item.texto}"
-    if (item.documento != "MBP-4" or item.revision != "4" or item.tipo_documento != "manual_operadora"
-            or item.vigente is not True or item.texto_truncado or item.aplicabilidad.estado != "indeterminada"
-            or item.seccion is None or not re.fullmatch(r"6\.(?:[3-9]|1[012])", item.seccion)
-            or item.cita != f"MBP-4 §{item.seccion}" or item.aplicabilidad.referencias
+    if (item.vigente is not True or item.texto_truncado or item.aplicabilidad.estado != "indeterminada"
+            or item.cita != f"{item.documento} §{item.seccion}" or item.aplicabilidad.referencias
             or REFERENCIAS.search(contenido) or re.search(r"\bno aplica(?:n|ble)?\b", contenido, re.IGNORECASE)):
         return None
-    filas = re.findall(r"^Equipos \| ([^|\n]+)$", item.texto, flags=re.MULTILINE)
+    if equipo in _EQUIPOS_MBP["Filtros"]:
+        evidencia = _alcance_filtro(item, equipo)
+        if evidencia:
+            return Aplicabilidad(estado="confirmada", cita=CITA_ALCANCE_MBP, evidencia=evidencia)
+    if (item.documento != "MBP-4" or item.revision != "4" or item.tipo_documento != "manual_operadora"
+            or item.seccion is None or not re.fullmatch(r"6\.(?:[3-9]|1[012])", item.seccion)):
+        return None
+    filas = re.findall(r"^Equipos \| ([^|\r\n]+)\r?$", item.texto, flags=re.MULTILINE)
     if len(filas) != 1:
         return None
     alcance = (_EQUIPOS_CON_SENSOR_MBP if item.seccion == "6.12" and filas[0] == "Cualquier sensor"
@@ -220,6 +225,20 @@ def alcance_diagnostico_mbp(item, equipo):
         estado="confirmada", cita=CITA_ALCANCE_MBP,
         evidencia=f"{ALCANCE_MBP}; {item.cita}: Equipos | {filas[0]}",
     )
+
+
+def _alcance_filtro(item, equipo):
+    if (item.documento, item.revision, item.tipo_documento) == ("MBP-4", "4", "manual_operadora"):
+        if item.seccion == "7.5" and "Presión diferencial de filtro alta" in item.texto:
+            return f"{ALCANCE_MBP}; {item.cita}: Presión diferencial de filtro alta"
+        if item.seccion == "13.1":
+            filas = [linea for linea in item.texto.splitlines()
+                     if linea.startswith(f"T-F-CAR | Cambio de cartuchos | {equipo} | ")]
+            return filas[0] if len(filas) == 1 else None
+    if (item.documento, item.revision, item.tipo_documento) == ("FC48-3", "3", "manual_fabricante"):
+        if item.seccion in ("7.1", "9.5"):
+            return f"{ALCANCE_MBP}; {equipo}, {item.cita}, FC-48"
+    return None
 
 
 class CodigoFalla(Contrato):

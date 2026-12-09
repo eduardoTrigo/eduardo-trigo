@@ -4,7 +4,7 @@ from datetime import timedelta
 from math import isfinite
 from typing import Annotated, Literal
 
-from pydantic import AwareDatetime, Field, FiniteFloat
+from pydantic import AwareDatetime, Field, FiniteFloat, ValidationError
 
 from sistema.contexto_diagnostico import _fecha
 from sistema.ordenes.diagnostico_modelos import ReferenciaEvidencia
@@ -19,6 +19,10 @@ RELACIONADAS = {
     "presion_descarga": (("presion_succion", None), ("vibracion", None), ("temperatura_aceite", None)),
     "presion_diferencial": (("presion_succion", "B-101"), ("presion_succion", "B-102")),
 }
+FILTROS = frozenset({"F-201A", "F-201B"})
+VARIABLE_FILTRO = "presion_diferencial"
+PARES_F07 = (("FT-401", "caudal"), *((tag, "presion_succion") for tag in ("B-101", "B-102", "B-103")))
+CITAS_F07 = ("MBP-4 §6.9", "MBP-4 §7.5", "MBP-4 §13.1", "FC48-3 §7.1", "FC48-3 §9.5")
 
 
 class SerieCausal(ContratoOrden):
@@ -49,12 +53,18 @@ class LecturaLocal(ContratoOrden):
 
 
 class ContrasteCausal(ContratoOrden):
-    tipo: Literal["succion", "instrumento"]
+    tipo: Literal["succion", "instrumento", "filtro"]
     referencia: ReferenciaEvidencia
-    series: Annotated[tuple[SerieCausal, ...], Field(max_length=4)]
+    series: Annotated[tuple[SerieCausal, ...], Field(max_length=5)]
     local: LecturaLocal | None = None
     candidato: Codigo | None = None
     faltantes: tuple[str, ...] = ()
+
+
+def episodio_filtro_alto(entrada):
+    return next((e for e in entrada.evidencias
+                 if e.evento_id == entrada.evento_id and e.origen == "sensor" and e.equipo in FILTROS
+                 and e.variable == VARIABLE_FILTRO and e.detalle.get("episodio", {}).get("direccion") == "alta"), None)
 
 
 def muestras_b1(evidencia):
@@ -95,8 +105,10 @@ def resumir(sensor, muestras, desde, hasta, *, tolerancia=_HISTORIAN_MAX_GAP):
                        baja=baja, alta=alta, estado=estado)
 
 
-def contrastar_local(evidencia, definicion, primaria, muestras):
+def lectura_local_comparable(evidencia, definicion, primaria, muestras, *, admitir_escalada=False):
     datos = evidencia.detalle.get("lectura_local_confirmada")
+    if admitir_escalada:
+        datos = evidencia.detalle.get("lectura_local_escalada", datos)
     if not datos or not primaria or not definicion:
         return None
     unidad_local = (definicion.manometro_local.unidad if definicion.manometro_local else
@@ -110,9 +122,19 @@ def contrastar_local(evidencia, definicion, primaria, muestras):
     homologado = convertir_presion(valor, unidad, primaria.unidad)
     antes = [t for t, _, _ in muestras if primaria.desde <= t <= ts]
     despues = [t for t, _, _ in muestras if ts <= t <= primaria.hasta]
-    if (homologado is None or primaria.baja is None or primaria.alta is None
-            or not primaria.baja < homologado < primaria.alta
-            or primaria.estado not in ("alta", "baja") or not antes or not despues
+    if (homologado is None or not antes or not despues
             or max(ts - max(antes), min(despues) - ts) > _LECTURA_MAX_DISTANCIA):
         return None
-    return LecturaLocal.model_validate(datos | {"ts": ts, "homologado": homologado})
+    try:
+        return LecturaLocal.model_validate(datos | {"ts": ts, "homologado": homologado})
+    except ValidationError:
+        return None
+
+
+def contrastar_local(evidencia, definicion, primaria, muestras):
+    local = lectura_local_comparable(evidencia, definicion, primaria, muestras)
+    if (local is not None and primaria.estado in ("alta", "baja")
+            and primaria.baja is not None and primaria.alta is not None
+            and primaria.baja < local.homologado < primaria.alta):
+        return local
+    return None

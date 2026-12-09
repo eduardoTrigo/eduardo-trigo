@@ -945,8 +945,9 @@ def _corte_causal(tipo, *, cita_ajena=False, coexistente=False):
 
 
 @pytest.mark.parametrize(("respuesta", "cita_ajena", "resultado"), [
-    ('"A"', False, "f09"), ('"X"', False, "insuficiente"), ('"E1"', False, "salida_invalida"),
-    ('"A"', True, "insuficiente"),
+    ("1", False, "f09"), ("0", False, "insuficiente"), ("2", False, "insuficiente"),
+    ("3", False, "salida_invalida"), ('"A"', False, "salida_invalida"),
+    ("1", True, "insuficiente"),
 ])
 def test_candidatos_tipados_f09_y_reviewer(respuesta, cita_ajena, resultado):
     caso, capturas, lecturas = _corte_causal("f09", cita_ajena=cita_ajena)
@@ -965,8 +966,15 @@ def test_candidatos_tipados_f09_y_reviewer(respuesta, cita_ajena, resultado):
     if cita_ajena:
         assert not llamadas
         return
-    assert llamadas[0]["format"] == {"enum": ["X", "A"], "type": "string"}
+    assert llamadas[0]["format"] == {
+        "minimum": 0, "maximum": 2, "type": "integer",
+        "description": "0 incierto, 1 favorable, 2 desfavorable.",
+    }
+    assert diagnostico.traza.prompt == "juicio-raiz-causal.v2"
     assert llamadas[0]["options"]["num_ctx"] == 4096 and llamadas[0]["options"]["num_predict"] == 8
+    datos = llamadas[0]["messages"][1]["content"]
+    assert "B-101 presion succion: 0.7 a 0.7 kg/cm2; baja; alarma baja 0.9" in datos
+    assert "Caudal no verificado." in datos and "Nivel del tanque no verificado" in datos
     if resultado == "f09":
         assert diagnostico.raiz == "F-201A" and clasificar_diagnostico(caso.observado, contexto, diagnostico)[0] == "revisar"
         assert all(c.respaldo == "hipotesis" for c in diagnostico.analisis.causas)
