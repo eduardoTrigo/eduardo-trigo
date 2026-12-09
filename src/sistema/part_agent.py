@@ -363,7 +363,22 @@ class AgentePartes:
 
     def _proponer(self, turno):
         control, modelo = turno.control, self._modelo
+
+        candidatos = {}
+        if self._solo_residual:
+            if control.consumo.intentos_modelo:
+                return
+            candidatos = control.paso(
+                "evaluar_candidatos_residuales",
+                lambda: self._candidatos_residuales(turno),
+                aislador=self._aislador,
+            )
+
+            if not candidatos:
+                return
+
         estimados = turno.contexto.uso.tokens
+
         control.modo = "adaptador"
         control.modelo, control.revision_modelo = modelo.nombre, modelo.revision
         while True:
@@ -389,7 +404,7 @@ class AgentePartes:
                     control.ajustar_modelo(estimados, salida.tokens_entrada, salida.tokens_salida)
                 filas = _validar_filas(salida.filas)
                 if self._solo_residual:
-                    agregadas = self._completar_residual(turno, filas)
+                    agregadas = [f for f in filas if candidatos.get((f.tag, f.variable)) == f]
                     if not agregadas:
                         raise CorteEjecucion("salida_invalida")
                     turno.plan = self._preparar(turno, [*(turno.plan.filas or []), *agregadas],
@@ -398,10 +413,13 @@ class AgentePartes:
                     raise CorteEjecucion("salida_invalida")
                 return
             except (ModeloNoDisponible, TimeoutError):
-                # El residual no debe consumir otro turno si ya hay un borrador válido.
-                conservar_borrador = self._solo_residual and bool(turno.plan.filas) and turno.plan.mensaje is not None
-                if not conservar_borrador and control.plazo_lectura() > _RESERVA_FALLBACK_S and control.reintentar():
+                if (
+                    not self._solo_residual
+                    and control.plazo_lectura() > _RESERVA_FALLBACK_S
+                    and control.reintentar()
+                ):
                     continue
+
                 motivo = "reintentos_agotados" if control.consumo.reintentos else "modelo_no_disponible"
             except PropuestaRechazada as error:
                 motivo = error.motivo
@@ -422,26 +440,31 @@ class AgentePartes:
             control.paso("fallback_determinista", lambda: _validar_filas(turno.plan.filas or []))
             return
 
-
     @staticmethod
-    def _completar_residual(turno, filas):
-        previas = {(f.tag, f.variable) for f in turno.plan.filas or []}
-        if turno.plan.contexto.get("pendientes"):
-            return []
-        ambiguas = set()
+    def _candidatos_residuales(turno):
+        contexto = turno.plan.contexto or {}
+        if contexto.get("pendientes"):
+            return {}
+        excluidas = {(f.tag, f.variable) for f in turno.plan.filas or []}
+        excluidas.update(
+            (s.get("tag"), s.get("variable")) for s in contexto.get("segmentos_no_interpretados", [])
+            if s.get("motivo") == "observaciones_en_conflicto"
+        )
         respaldadas = {}
-        # Una frase con su propio equipo puede aportar una fila verificable aunque
-        # el parser del turno haya heredado una referencia ambigua.
+
+        # Una frase con equipo propio puede respaldar una fila omitida en la lectura global.
         for frase in re.split(r"(?<=[.;!?])\s+", turno.texto):
             lectura = extraer_parte(frase, turno.catalogo)
+
             if lectura.dudas or lectura.no_interpretada:
                 continue
+
             for fila in lectura.filas:
                 clave = (fila.tag, fila.variable)
                 if respaldadas.setdefault(clave, fila) != fila:
-                    ambiguas.add(clave)
-        return [f for f in filas if (f.tag, f.variable) not in previas | ambiguas
-                and respaldadas.get((f.tag, f.variable)) == f]
+                    excluidas.add(clave)
+
+        return {clave: fila for clave, fila in respaldadas.items() if clave not in excluidas}
 
 
 def _proyectar_fuentes(turno, tags, ahora):

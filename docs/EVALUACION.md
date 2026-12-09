@@ -16,6 +16,14 @@ Ambas corridas usaron `tormenta-perfecta`, `contratista`, `fuga-sin-enlace` y `a
 
 D1 pasó de sin datos a 100% y D2 de 0% a 33%. B2, E3, F1 y F2 conservaron 100%. Persisten brechas en A2 (41%), A3 (42%), B1 (34%), E1 (50%) y E2 (50%). F3 y G1 quedaron sin datos en la última corrida. G2 y G3 requieren revisión manual. La visión local sigue sin acreditación efectiva.
 
+## E2-R06 — extracción residual y diagnóstico general
+
+La evidencia de `ac5c1c3` informada para R06 registra 12 timeouts residuales, dos eventos `fuente_no_disponible` y ninguna propuesta residual exitosa. Los diagnósticos generales llegaron cerca de 60 s. Dos compactos completaron en 13,790 s y 13,096 s, con 243 y 213 tokens de entrada y dos de salida respectivamente.
+
+El cambio local sobre `68b2b69` limita la extracción residual a un intento con candidatos admisibles. Los prompts `diagnostico.v3` y `diagnostico-acotado.v2` comparten series idénticas y agrupan sus campos repetidos en la presentación. Queda pendiente medir latencia y calidad con Qwen local y el simulador.
+
+Pruebas locales de extracción, runtime, partes y diagnóstico con SQLite y dobles de inferencia: 330 aprobadas y 22 omitidas en 200,09 s. Tras agregar el caso de consumo residual previo, la selección residual pasó 10 pruebas. Ruff y `git diff --check` aprobados.
+
 ## E2 — línea de base parcial
 Fuente: `REALINEACION-PIA3/04-evaluacion-E2.zip`, corrida `Evaluacion-E2-20261207-163805`, `meta.json`, `resultado.json`, `informe.md`. Commit evaluado `33a33651388f8556d64f7c7d18753f3e61b0f53f`, escenarios tormenta-perfecta y contratista, reloj por eventos 1800/5, gracia 60 s. 78,9/100 sobre 78 de 93 pesos activos, sin datos de cinco escenarios; no es resultado del main actual.
 

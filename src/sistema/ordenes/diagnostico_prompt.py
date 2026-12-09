@@ -3,6 +3,7 @@
 import json
 import re
 import unicodedata
+from collections import Counter
 from datetime import datetime
 from math import isfinite
 
@@ -136,6 +137,62 @@ def _compactar(valor):
     return valor
 
 
+def _recorrer_series(valor, transformar):
+    if isinstance(valor, dict):
+        return {clave: _recorrer_series(dato, transformar) for clave, dato in valor.items()}
+    if not isinstance(valor, list):
+        return valor
+    if (
+        len(valor) >= 3 and all(isinstance(fila, dict) and "ts" in fila for fila in valor)
+        and {"valor", "valor_canonico"}.intersection(valor[0])
+    ):
+        return transformar(valor)
+    return [_recorrer_series(dato, transformar) for dato in valor]
+
+
+def _tabla(muestras, original):
+    primera = muestras[0]
+    if any(fila.keys() != primera.keys() for fila in muestras[1:]):
+        return muestras
+    comunes = {
+        campo: primera[campo] for campo in primera if campo != "ts"
+        and all(json_canonico(fila[campo]) == json_canonico(primera[campo]) for fila in muestras[1:])
+    }
+    columnas = ["ts", *sorted(primera.keys() - comunes.keys() - {"ts"})]
+    tabla = {"columnas": columnas, "puntos": [[fila[campo] for campo in columnas] for fila in muestras]}
+    if comunes:
+        tabla["comunes"] = comunes
+    return tabla if len(json_canonico(tabla)) < len(original) else muestras
+
+
+def _compactar_series(datos):
+    """Comparte series idénticas y presenta sus muestras sin repetir campos."""
+    repeticiones = Counter()
+    referencias, series = {}, {}
+
+    def contar(muestras):
+        repeticiones[json_canonico(muestras)] += 1
+        return muestras
+
+    def representar(muestras):
+        original = json_canonico(muestras)
+        if repeticiones[original] == 1:
+            return _tabla(muestras, original)
+        if original not in referencias:
+            referencia = f"s{len(series) + 1}"
+            referencias[original] = referencia
+            series[referencia] = _tabla(muestras, original)
+        return {"serie": referencias[original]}
+
+    # Recorrer en orden canónico mantiene los mismos alias tras restaurar desde JSONB.
+    canonico = json.loads(json_canonico(datos))
+    _recorrer_series(canonico, contar)
+    resultado = _recorrer_series(canonico, representar)
+    if series:
+        resultado["series_compartidas"] = series
+    return resultado
+
+
 def _palabras(texto):
     normal = unicodedata.normalize("NFKD", texto.casefold())
     return set(re.findall(r"[a-z]{4,}", "".join(c for c in normal if not unicodedata.combining(c))))
@@ -167,7 +224,7 @@ def presentar_general(contexto, elegible, *, correccion=None):
     lecturas = {}
     for lectura in datos["resultados_tools"]:
         lecturas.setdefault(lectura["naturaleza"], []).append(lectura["datos"])
-    return json_canonico(_compactar({
+    return json_canonico(_compactar_series(_compactar({
         "observado": caso["equipo_observado"],
         "corte": caso["corte"],
         "raiz_candidata": caso["raiz_candidata"],
@@ -184,14 +241,17 @@ def presentar_general(contexto, elegible, *, correccion=None):
         "contradicciones": [*datos["contradicciones"], *(c.model_dump(mode="json")
                             for c in resultado.contradicciones_omitidas)],
         "correccion": correccion,
-    }))
+    })))
 
 
-def presentar(contexto, elegible, *, correccion=None, propuesta=None, tope_extractos=1):
+def presentar(contexto, elegible, *, correccion=None, propuesta=None, tope_extractos=1, series_compactas=False):
     datos = json.loads(contexto.diagnostico.serializar_contexto())
     caso = datos["entrada_actual"]["caso"]
     b1 = [{k: e[k] for k in ("evento_id", "revision", "equipo", "variable", "detalle", "omisiones", "origen")
            if k in e} for e in caso["evidencias"]]
+    if series_compactas:
+        for fila, evidencia in zip(b1, caso["evidencias"], strict=True):
+            fila["ts"] = evidencia["ts"]
     palabras = _palabras(json.dumps(b1, ensure_ascii=False))
     citas = {c for causa in propuesta.causas for c in causa.citas} if propuesta else None
     documentos = {}
@@ -239,4 +299,7 @@ def presentar(contexto, elegible, *, correccion=None, propuesta=None, tope_extra
             "faltantes": list(propuesta.faltantes),
         } if propuesta else None,
     })
+    if series_compactas:
+        presentacion["corte"] = caso["corte"]
+        presentacion = _compactar_series(presentacion)
     return json_canonico(presentacion), frozenset(documentos)

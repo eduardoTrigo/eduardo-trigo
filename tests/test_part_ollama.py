@@ -10,6 +10,7 @@ import pytest
 from sistema.context_builder import _estimar_tokens
 from sistema.execution_budget import ConsumoEjecucion, ControlEjecucion, CorteEjecucion, PresupuestoEjecucion
 from sistema.part_agent import AgentePartes, ModeloNoDisponible, SalidaModelo
+from sistema.part_extraction import extraer_parte
 from sistema.part_ollama import DIGEST, MODELO, VERSION, ExtraccionOllama, proveedor_experimental
 from test_agent_runtime import _fila_modelo, _nota_modelo
 from test_part_extraction import definicion_planta
@@ -21,6 +22,19 @@ RESPUESTA = {
     "model": MODELO, "done": True, "done_reason": "stop", "prompt_eval_count": 120, "eval_count": 20,
     "message": {"role": "assistant", "content": '{"filas":[]}'},
 }
+_NOTA_BASE = "La dos está en 1640 de descarga. Oigo un sonido que no identifico."
+_FRASE_NUEVA = "La tres está en 110 bares de descarga."
+
+
+def _simular_omision_global(monkeypatch, texto, omitida):
+    # El doble omite la frase solo en la extracción de la nota completa.
+    # La comprobación residual ejecuta el extractor real sobre cada frase.
+    def extraer(transcripcion, catalogo):
+        if transcripcion == texto:
+            transcripcion = transcripcion.replace(omitida, "")
+        return extraer_parte(transcripcion, catalogo)
+
+    monkeypatch.setattr("sistema.part_agent.extraer_parte", extraer)
 
 
 def _servidor(respuesta=None, *, version=VERSION, digest=DIGEST, chat=None):
@@ -80,7 +94,8 @@ def test_presupuesto_residual_respeta_ventana_del_proveedor(perfil, repeticiones
     proveedor._transporte = _servidor(chat=chat)._transporte
     catalogo = definicion_planta()
     catalogo["equipos"][1]["descripcion"] = "Bomba del medio y manómetro de descarga. " * 90
-    texto = "Recorrida normal. " * repeticiones + "La dos está en 1640 de descarga. Oigo un sonido que no identifico."
+    texto = "Recorrida normal. " * repeticiones + f"{_NOTA_BASE} {_FRASE_NUEVA}"
+    _simular_omision_global(monkeypatch, texto, _FRASE_NUEVA)
     nota = crear_nota()
     cfg = PresupuestoEjecucion()
     control = ControlEjecucion(nota.id, "prueba-ventana", cfg, ConsumoEjecucion(), inicio=monotonic(),
@@ -93,8 +108,10 @@ def test_presupuesto_residual_respeta_ventana_del_proveedor(perfil, repeticiones
     limite_compacto = 3 * 4096 // 4 - cfg.reserva_salida
     if fallback == "contexto_insuficiente":
         assert not peticiones and limite_compacto < control.consumo.tokens_contexto <= cfg.tokens_contexto
+        assert control.consumo.intentos_modelo == 0
         return
     peticion, = peticiones
+    assert control.consumo.intentos_modelo == 1
     assert peticion["options"]["num_ctx"] == ventana and peticion["options"]["num_predict"] == cfg.reserva_salida
     enviado = peticion["messages"][1]["content"]
     assert json.loads(enviado)["entrada_actual"]["nota"]["texto"] == texto
@@ -104,6 +121,59 @@ def test_presupuesto_residual_respeta_ventana_del_proveedor(perfil, repeticiones
         assert tokens <= limite_compacto
     else:
         assert limite_compacto < tokens <= cfg.tokens_contexto
+
+
+@pytest.mark.parametrize("situacion", [
+    "sin_candidatos", "candidato", "contradiccion", "contradiccion_heredada", "aclaracion", "timeout", "reanudado",
+])
+def test_extraccion_residual_solo_consulta_por_filas_admisibles(monkeypatch, situacion):
+    catalogo = definicion_planta()
+    texto = _NOTA_BASE
+    if situacion in {"candidato", "timeout", "reanudado"}:
+        texto += f" {_FRASE_NUEVA}"
+        _simular_omision_global(monkeypatch, texto, _FRASE_NUEVA)
+    elif situacion == "contradiccion":
+        texto += " La dos hace un golpeteo metálico. La dos hace un ruido de rodamiento."
+    elif situacion == "contradiccion_heredada":
+        texto += " La dos hace un golpeteo metálico. Hace un ruido de rodamiento."
+    elif situacion == "aclaracion":
+        texto += f" La bomba está en 115 kilos de descarga. {_FRASE_NUEVA}"
+        _simular_omision_global(monkeypatch, texto, _FRASE_NUEVA)
+
+    rutas = []
+    candidato, = extraer_parte(_FRASE_NUEVA, catalogo).filas
+
+    async def chat(datos):
+        if situacion == "timeout":
+            raise httpx.ReadTimeout("Ollama sin respuesta")
+        return httpx.Response(200, json=RESPUESTA | {"message": {"role": "assistant", "content": json.dumps({
+            "filas": [candidato.model_dump(mode="json")],
+        })}})
+
+    proveedor = _servidor(chat=chat)
+    transporte = proveedor._transporte
+
+    async def registrar(peticion):
+        rutas.append(peticion.url.path)
+        return await transporte.handle_async_request(peticion)
+
+    proveedor._transporte = httpx.MockTransport(registrar)
+    nota = crear_nota()
+    previo = int(situacion == "reanudado")
+    control = ControlEjecucion(nota.id, "prueba-residual", PresupuestoEjecucion(), ConsumoEjecucion(intentos_modelo=previo),
+                              inicio=monotonic(), reloj=monotonic, cancelada=lambda: False)
+    plan = AgentePartes(lambda: catalogo, modelo=proveedor, solo_residual=True).nota(control, nota, texto)
+
+    inferir = situacion in {"candidato", "timeout"}
+    assert rutas == (["/api/version", "/api/tags", "/api/chat"] if inferir else [])
+    assert control.consumo.intentos_modelo == previo + int(inferir)
+    assert control.consumo.reintentos == 0
+    assert plan.mensaje is not None
+    if situacion != "aclaracion":
+        assert plan.estado == "borrador_pendiente"
+    assert [fila.valor for fila in plan.filas] == ([1640, 110] if situacion == "candidato" else [1640])
+    assert bool(plan.contexto["pendientes"]) == (situacion == "aclaracion")
+    assert control.fallback == ("modelo_no_disponible" if situacion == "timeout" else None)
 
 
 @pytest.mark.parametrize("contenido", [
