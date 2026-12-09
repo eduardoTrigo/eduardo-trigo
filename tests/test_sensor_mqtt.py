@@ -133,6 +133,40 @@ def test_discontinuidad_al_extraer_conserva_primera_muestra_de_la_generacion(tmp
     assert episodios(almacen)[0]["inicio"] == ts(60).isoformat()
 
 
+@pytest.mark.parametrize("otra_desconexion", [False, True])
+def test_bloqueo_al_sincronizar_conserva_la_primera_muestra_vigente_de_f201b(tmp_path, monkeypatch, otra_desconexion):
+    planta, almacen, worker, _ = preparar(tmp_path)
+    filtro = ("F-201B", "presion_diferencial")
+    sensor = next(s for s in planta.catalogo.return_value["sensores"] if (s["tag"], s["variable"]) == filtro)
+    sensor["alarma_alta"] = 1.6
+    procesar(worker, mensaje(0, 1.2, clave=filtro))
+    worker.marcar_discontinuidad()
+    primera = mensaje(60, 1.8, clave=filtro)
+    assert worker.encolar(primera.topic, primera.payload)
+
+    conectar = sqlite3.connect
+    with closing(conectar(almacen.ruta)) as lock, lock:
+        lock.execute("BEGIN IMMEDIATE")
+        with monkeypatch.context() as m:
+            m.setattr(sqlite3, "connect", lambda ruta: conectar(ruta, timeout=0))
+            with pytest.raises(sqlite3.OperationalError) as fallo:
+                worker.procesar_siguiente()
+            assert fallo.value.sqlite_errorcode == sqlite3.SQLITE_BUSY
+
+    if otra_desconexion:
+        worker.marcar_discontinuidad()
+    assert worker.procesar_siguiente()
+    procesar(worker, mensaje(120, 1.8, clave=filtro), mensaje(180, 1.8, clave=filtro))
+    if otra_desconexion:
+        assert episodios(almacen) == []
+        procesar(worker, mensaje(240, 1.8, clave=filtro))
+    inicio, abierto = (120, 240) if otra_desconexion else (60, 180)
+    procesar(worker, mensaje(abierto, 1.8, clave=filtro))
+    assert [(e["equipo"], e["inicio"], e["abierto"]) for e in episodios(almacen)] == [
+        (filtro[0], ts(inicio).isoformat(), ts(abierto).isoformat()),
+    ]
+
+
 @pytest.mark.parametrize("discontinuidad", [False, True])
 def test_worker_sensores_recupera_lectura_tras_bloqueo_sqlite(tmp_path, monkeypatch, discontinuidad):
     _, almacen, worker, _ = preparar(tmp_path)

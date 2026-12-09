@@ -1,11 +1,17 @@
 import os
-from dataclasses import dataclass, field
+import socket
+from dataclasses import dataclass, field, replace
+from ipaddress import IPv4Address, IPv4Network
 from selectors import EVENT_READ, EVENT_WRITE, DefaultSelector
 from time import monotonic
 
 import psycopg
 from psycopg.conninfo import make_conninfo
-from psycopg.pq import PGconn, PollingStatus
+from psycopg.pq import ConnStatus, PGconn, PollingStatus
+
+LOOPBACK_POSTGRES = frozenset({"127.0.0.1", "::1"})
+SERVICIO_POSTGRES = "postgres"
+_REDES_PRIVADAS = tuple(IPv4Network(red) for red in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 
 
 @dataclass(frozen=True)
@@ -16,10 +22,19 @@ class ConfiguracionPostgres:
     usuario: str
     clave: str = field(repr=False)
     timeout: int = 5
+    direccion: IPv4Address | None = field(default=None, kw_only=True)
+
+    def __post_init__(self) -> None:
+        if self.direccion is not None and (
+            self.host != SERVICIO_POSTGRES
+            or not isinstance(self.direccion, IPv4Address)
+            or not any(self.direccion in red for red in _REDES_PRIVADAS)
+        ):
+            raise ValueError("El servicio interno postgres requiere una IPv4 privada")
 
     @classmethod
     def desde_entorno(cls) -> "ConfiguracionPostgres":
-        host = os.getenv("POSTGRES_HOST", "postgres")
+        host = os.getenv("POSTGRES_HOST", SERVICIO_POSTGRES)
         base = os.getenv("POSTGRES_DB", "pia3")
         usuario = os.getenv("POSTGRES_USER", "pia3_app")
         clave = os.getenv("POSTGRES_PASSWORD")
@@ -49,6 +64,20 @@ class ErrorConexionPostgres(RuntimeError):
     """No se pudo abrir una conexión con PostgreSQL."""
 
 
+def resolver_postgres_interno(config: ConfiguracionPostgres) -> ConfiguracionPostgres:
+    """Fija la IPv4 del servicio para el lote, antes de iniciar plazos de consulta."""
+    if config.host != SERVICIO_POSTGRES:
+        raise ValueError("Solo se resuelve el servicio interno postgres")
+    try:
+        respuestas = socket.getaddrinfo(SERVICIO_POSTGRES, config.puerto, socket.AF_INET, socket.SOCK_STREAM)
+        direcciones = {IPv4Address(respuesta[4][0]) for respuesta in respuestas}
+        if len(direcciones) == 1:
+            return replace(config, direccion=direcciones.pop())
+    except (OSError, ValueError):
+        raise ErrorConexionPostgres("No se obtuvo una dirección privada para el servicio postgres") from None
+    raise ErrorConexionPostgres("La dirección del servicio postgres está ausente o es ambigua")
+
+
 def conectar_postgres(
     config: ConfiguracionPostgres, *, timeout_sentencia_ms: int | None = None, plazo: float | None = None,
 ) -> psycopg.Connection:
@@ -56,9 +85,13 @@ def conectar_postgres(
     opciones = {}
     if timeout_sentencia_ms is not None:
         opciones = {"options": f"-c statement_timeout={timeout_sentencia_ms}"}
+    if config.direccion is not None:
+        opciones["require_auth"] = "scram-sha-256"
     try:
         if plazo is not None:
             return _conectar_local(config, plazo, opciones)
+        if config.direccion is not None:
+            opciones["hostaddr"] = str(config.direccion)
         return psycopg.connect(
             host=config.host,
             port=config.puerto,
@@ -75,23 +108,29 @@ def conectar_postgres(
 
 
 def _conectar_local(config, plazo, opciones):
-    if config.host not in {"127.0.0.1", "::1"}:
-        raise ErrorConexionPostgres("El plazo de conexión acotado requiere una dirección local sin DNS")
-    conninfo = make_conninfo(hostaddr=config.host, port=config.puerto, dbname=config.base,
-                             user=config.usuario, password=config.clave, **opciones)
+    if config.host not in LOOPBACK_POSTGRES and config.direccion is None:
+        raise ErrorConexionPostgres("El plazo acotado requiere loopback o el servicio postgres resuelto")
+    plazo = min(plazo, monotonic() + config.timeout)
+    conninfo = make_conninfo(
+        host=config.host, hostaddr=str(config.direccion or config.host),
+        port=config.puerto, dbname=config.base, user=config.usuario, password=config.clave,
+        gssencmode="disable", **opciones,
+    )
+    _restante_conexion(plazo)
     pgconn = PGconn.connect_start(conninfo.encode())
     try:
+        if pgconn.status == ConnStatus.BAD:
+            raise ErrorConexionPostgres("No se pudo conectar a PostgreSQL")
         evento = EVENT_WRITE
         while True:
-            restante = plazo - monotonic()
-            if restante <= 0:
-                raise TimeoutError("Plazo de conexión PostgreSQL agotado")
             with DefaultSelector() as selector:
                 selector.register(pgconn.socket, evento)
-                if not selector.select(restante):
+                if not selector.select(_restante_conexion(plazo)):
                     raise TimeoutError("Plazo de conexión PostgreSQL agotado")
+            _restante_conexion(plazo)
             estado = pgconn.connect_poll()
             if estado == PollingStatus.OK:
+                _restante_conexion(plazo)
                 return psycopg.Connection(pgconn)
             if estado not in {PollingStatus.READING, PollingStatus.WRITING}:
                 raise ErrorConexionPostgres("No se pudo conectar a PostgreSQL")
@@ -99,3 +138,10 @@ def _conectar_local(config, plazo, opciones):
     except (ErrorConexionPostgres, OSError, ValueError, psycopg.Error):
         pgconn.finish()
         raise
+
+
+def _restante_conexion(plazo: float) -> float:
+    restante = plazo - monotonic()
+    if restante <= 0:
+        raise TimeoutError("Plazo de conexión PostgreSQL agotado")
+    return restante

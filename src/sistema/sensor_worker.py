@@ -91,6 +91,7 @@ class WorkerSensoresB1:
         self.planta = planta
         self.reloj = reloj
         self.cola: Queue[tuple[int, str, bytes]] = Queue(capacidad)
+        self._pendiente: tuple[int, str, bytes] | None = None
         self.perdidas = 0
         self._generacion = 0
         self._generacion_aplicada: int | None = None
@@ -259,12 +260,16 @@ class WorkerSensoresB1:
                         self.almacen.guardar(clave, anterior, cambio)
 
     def procesar_siguiente(self) -> bool:
-        try:
-            generacion, topico, payload = self.cola.get_nowait()
-        except Empty:
-            self._sincronizar_generacion()
-            return False
+        if self._pendiente is None:
+            try:
+                self._pendiente = self.cola.get_nowait()
+            except Empty:
+                self._sincronizar_generacion()
+                return False
+        # Si SQLite bloquea la sincronización, la muestra queda pendiente hasta el próximo intento.
         self._sincronizar_generacion()
+        generacion, topico, payload = self._pendiente
+        self._pendiente = None
         if generacion == self._generacion_aplicada:
             if topico == Topicos.ENERGIA:
                 self._recibir_energia(payload)
@@ -285,7 +290,7 @@ class WorkerSensoresB1:
                     self.detencion.wait(0.1)
             except Exception:
                 logger.exception("Error procesando sensores B1")
-                # La muestra que falló ya salió de la cola y rompe la continuidad.
+                # Volver a acreditar continuidad antes de procesar la siguiente muestra.
                 self._generacion_aplicada = None
                 self.detencion.wait(PAUSA_ERROR_SENSOR)
 

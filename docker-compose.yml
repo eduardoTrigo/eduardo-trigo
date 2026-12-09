@@ -126,7 +126,7 @@ services:
   ordenes-operativo:
     image: ${PIA3_AGENTE_IMAGEN:-eduardo-trigo-agente-planta:latest}
     pull_policy: never
-    network_mode: service:postgres
+    networks: [planta-lan]
     depends_on:
       agente-planta:
         condition: service_started
@@ -136,7 +136,7 @@ services:
     labels:
       academia.planta: "pc"
     environment:
-      POSTGRES_HOST: "127.0.0.1"
+      POSTGRES_HOST: postgres
       POSTGRES_DB: ${POSTGRES_DB:-pia3}
       POSTGRES_USER: ${POSTGRES_USER:-pia3_app}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
@@ -146,7 +146,6 @@ services:
       - /bin/sh
       - -ec
       - |
-        python -m sistema.rag_ingest ingestar --corpus /corpus.zip
         if [ "${PIA3_ORDENES_INSPECCION_COMPACTA:-1}" = 1 ]; then
           set -- --inspeccion-compacta
         fi
@@ -154,7 +153,8 @@ services:
           set -- "$$@" --almacen-vision /modelos
         fi
         exec python -m sistema.ordenes.operativo --continuo --precargar --sqlite /app/data_runtime/seguridad.sqlite3 \
-          --modelo-config "${PIA3_ORDENES_MODELO:-historico-compacto}" --fuentes /operacion/fuentes.json "$$@"
+          --corpus /corpus.zip --modelo-config "${PIA3_ORDENES_MODELO:-historico-compacto}" \
+          --fuentes /operacion/fuentes.json "$$@"
     volumes:
       - pia3_datos:/app/data_runtime
       - type: bind
