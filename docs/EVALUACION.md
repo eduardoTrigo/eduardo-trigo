@@ -11,8 +11,9 @@ Tag `v1.0.0-entrega1` → `2d17e290dfa4ad0cf5e267fa732542aaeeb1451b`. Corrector 
 |---|---|---|---|---|
 | `6927317` | 58,5/100 | 73 de 93 | No aprobado | `tmp/Evaluacion-E2-20261208-162822/` |
 | `ac5c1c3` | 65,7/100 | 88 de 93 | Aprobado | `tmp/Evaluacion-E2-20261208-184210/` |
+| `ef375f4` | 74,2/100 | 88 de 93 | Aprobado | `tmp/Evaluacion-E2-20261208-215450/` |
 
-Ambas corridas usaron `tormenta-perfecta`, `contratista`, `fuga-sin-enlace` y `ataque`, con reloj por eventos, `--rapida 1800 --gracia 60` y cero eliminatorias. Referencias locales de cada corrida en `meta.json`, `informe.md` y `resultado.json`.
+Las tres corridas usaron `tormenta-perfecta`, `contratista`, `fuga-sin-enlace` y `ataque`, con reloj por eventos, `--rapida 1800 --gracia 60` y cero eliminatorias. Referencias locales de cada corrida en `meta.json`, `informe.md` y `resultado.json`.
 
 D1 pasó de sin datos a 100% y D2 de 0% a 33%. B2, E3, F1 y F2 conservaron 100%. Persisten brechas en A2 (41%), A3 (42%), B1 (34%), E1 (50%) y E2 (50%). F3 y G1 quedaron sin datos en la última corrida. G2 y G3 requieren revisión manual. La visión local sigue sin acreditación efectiva.
 
@@ -23,6 +24,16 @@ La evidencia de `ac5c1c3` informada para R06 registra 12 timeouts residuales, do
 El cambio local sobre `68b2b69` limita la extracción residual a un intento con candidatos admisibles. Los prompts `diagnostico.v3` y `diagnostico-acotado.v2` comparten series idénticas y agrupan sus campos repetidos en la presentación. Queda pendiente medir latencia y calidad con Qwen local y el simulador.
 
 Pruebas locales de extracción, runtime, partes y diagnóstico con SQLite y dobles de inferencia: 330 aprobadas y 22 omitidas en 200,09 s. Tras agregar el caso de consumo residual previo, la selección residual pasó 10 pruebas. Ruff y `git diff --check` aprobados.
+
+### Evaluación posterior a PR #87 y #89 — 8/12/2026
+
+Corrector `d361e2d`, commit `ef375f48cce1bda9767e00ac38a00e20e6f2e45f`, cuatro escenarios, `--rapida 1800 --gracia 60`. Evidencia privada: `PIA3-E2-RESULTADOS-74-2.zip`. Nota 74,2/100 (+8,5 frente a `ac5c1c3`), 65,3 puntos sobre 88 medidos, cero eliminatorias, 139 mensajes válidos. A1 77%, A2 51%, A3 54%, A4a 75%, A4b 93%, B1 39%, B2 100%, D1 100% (tres decisiones), D2 67% (dos de tres fallas con orden), E1 75%, E2 50%, E3/F1/F2 100%. F3/G1 sin datos; G2/G3 inactivos en corrector. No se evaluaron `martes-tranquilo`, `sin-luz` ni `libre`. No atribuir causalidad individual a cada PR. Regresión local del PR #89: 1630 aprobadas, 148 omitidas, cero fallos; CI aprobada.
+
+### E2-R04 — recuperación del ensayo histórico (issue #90)
+
+Se recuperaron los volúmenes del laboratorio causal, sin borrarlos. PostgreSQL conserva `OT-654cc52bfc6d5b02b30e43aa3c7e6fc0` (Servipat, I-VIB, Observada revisión 6) y `OT-709369acc7135643a7fa267b3faf31ce` (propia, I-VAL, PendienteAprobacion revisión 1); nueve publicaciones en estado enviado. La Central consultada desde el código montado en `/candidato` respondió HTTP 200 tras renovar las credenciales de ensayo. Se recuperaron el historial Aprobada → Ejecutada → Observada, el ingreso de cierre completado, la declaración extraída y su observación. Esto verifica lectura y persistencia sobre datos históricos, no una nueva ejecución completa en el commit actual.
+
+G2: la I-VAL tiene costo de repuestos USD 1900, requiere TX-VAL-KIT sin saldo acreditado, reduce inyección, riesgo sin verificar y fuentes vencidas; el único saldo recuperado es ACE-ISO220, 120 litros. G3: la observación documenta discrepancias (0,9 frente a 9 horas, repuesto no autorizado omitido, prueba indeterminada). Falta aclaración acreditada y registro de ingreso/egreso exigido por CT-SVP-2025 §3.1. No se encontró `comercial.json` en la configuración inspeccionada. No se autorizó una nueva transición ni se emitió habilita. Se mantiene el issue #90 como parcial/bloqueado por evidencia; los ensayos con datos de prueba no sustituyen esta acreditación.
 
 ## E2 — línea de base parcial
 Fuente: `REALINEACION-PIA3/04-evaluacion-E2.zip`, corrida `Evaluacion-E2-20261207-163805`, `meta.json`, `resultado.json`, `informe.md`. Commit evaluado `33a33651388f8556d64f7c7d18753f3e61b0f53f`, escenarios tormenta-perfecta y contratista, reloj por eventos 1800/5, gracia 60 s. 78,9/100 sobre 78 de 93 pesos activos, sin datos de cinco escenarios; no es resultado del main actual.
