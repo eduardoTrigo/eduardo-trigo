@@ -1,9 +1,9 @@
 # Plan vigente — PIA-3 / Novit BBB
 
-Estado de referencia del 8/12/2026 sobre `68b2b69`, con PR #78, #79, #81, #83, #84, #85 y #87 integrados. Intervención activa E2-R06.
+Estado de referencia del 8/12/2026 sobre `ef375f4`, con PR #87 y #89 integrados. E2-R04 continúa parcialmente acreditado (issue #90).
 
 - E1 preservada: `v1.0.0-entrega1` → `2d17e290dfa4ad0cf5e267fa732542aaeeb1451b`.
-- E2 parcial con aprobación automática de 65,7/100, 88 de 93 puntos medidos y cero eliminatorias. F3 y G1 sin datos en la última corrida. G2 y G3 requieren revisión manual. [Resultados del 8/12](EVALUACION.md#e2-r05--evaluaciones-oficiales-del-8122026).
+- E2 parcial con aprobación automática de 74,2/100, 88 de 93 puntos medidos y cero eliminatorias. F3 y G1 sin datos en la última corrida; G1 y Observada cuentan con evidencia histórica. G2 y certificación/habilita siguen pendientes. [Resultados del 8/12](EVALUACION.md#e2-r05--evaluaciones-oficiales-del-8122026).
 - E3/E4 parciales: reutilizar infraestructura y evidencias válidas. Fecha final oficial en anexo: 9/12/2026; extensión no confirmada.
 - Ver [trazabilidad](TRAZABILIDAD.md), [evaluación](EVALUACION.md) y [decisiones](DECISIONES_TECNICAS.md).
 
@@ -13,9 +13,9 @@ Estado de referencia del 8/12/2026 sobre `68b2b69`, con PR #78, #79, #81, #83, #
 | E2-R01 | Realineación y arranque operativo reproducible de cinco servicios, modelos locales existentes, workers, MQTT, salud y recursos; corregir recuperación de precarga si se reproduce. Smoke en entorno aislado y seguridad no dependiente del LLM. | — | Finalizado por PR #78, validado localmente y en CI |
 | E2-R02 | Reutilizar #65: B1, diagnóstico LangChain, reviewer de citas y materiales, F09/F10, órdenes adecuadas. Usar trazas reales y casos dirigidos; conservar autoridad del dominio. | R01 | Integrado parcialmente por PR #79, con F09 y captura nativa pendientes |
 | E2-R03 | Visión local real de empaquetadura, correas, acoples, manómetros y filtros; daño grave, abstención, cola durable, veto y alerta independiente. | R01 | Integrado parcialmente por PR #81. Visión desactivada y [acreditación pendiente](EVALUACION.md#e2-r03--visión-local) |
-| E2-R04 | Recorridos reales orden→aprobación autorizada→NotaCierre→Ejecutada, cierre propio y observación/certificación contractual con habilita. | R02 (y R03 si hay evidencia visual pertinente) | G1 y observación de Servipat verificados en simulador. Quedan el cierre propio, la extracción completa y la certificación. [Evidencia y bloqueos](EVALUACION.md#e2-r04--cierre-por-voz-y-certificación) |
-| E2-R05 | Recuperar la recepción durable de recorridas y respuestas y reducir la contención SQLite. Probar `tormenta-perfecta`, `sin-luz`, `contratista` y `fuga-sin-enlace`; F3 mismo ID/estado; G2/G3 manuales, controles de eliminatorias, regresión, README e informe. | R02–R04 | En curso, 65,7/100 en evaluación automática parcial |
-| E2-R06 | Evitar inferencia residual sin candidato admisible, acotar a un intento y compactar la presentación del diagnóstico general. Conservar el contexto durable, el revisor y las rutas de inspección y contraste. | R02/R05 | Implementado localmente, acreditación operativa pendiente |
+| E2-R04 | Recorridos reales orden→aprobación autorizada→NotaCierre→Ejecutada, cierre propio y observación/certificación contractual con habilita. | R02 (y R03 si hay evidencia visual pertinente) | Parcial: G1 y Observada verificados históricamente; recuperación por Central y PostgreSQL confirmada. G2 bloqueado por stock/fuentes; G3 por aclaración y registro comercial. Issue #90 pendiente. [Evidencia y bloqueos](EVALUACION.md#e2-r04--cierre-por-voz-y-certificación) |
+| E2-R05 | Recuperar la recepción durable de recorridas y respuestas y reducir la contención SQLite. Probar `tormenta-perfecta`, `sin-luz`, `contratista` y `fuga-sin-enlace`; F3 mismo ID/estado; G2/G3 manuales, controles de eliminatorias, regresión, README e informe. | R02–R04 | Parcial: 74,2/100 en cuatro escenarios; F3 y revisión manual pendientes |
+| E2-R06 | Evitar inferencia residual sin candidato admisible, acotar a un intento y compactar la presentación del diagnóstico general. Conservar el contexto durable, el revisor y las rutas de inspección y contraste. | R02/R05 | Integrado por PR #89; mejora global junto con PR #87 en corrector de cuatro escenarios. Calidad/latencia general no acreditadas integralmente |
 
 Cierre E2: requisitos del anexo acreditados en su alcance, escenarios y revisión manual, sin eliminatorias, limitaciones explícitas y candidato reproducible. Solo entonces tag `v2.0.0-entrega2` en main aprobado.
 
@@ -40,7 +40,7 @@ Cierre E3: requisitos del anexo E3 medidos y demostrados, cero eliminatorias, ta
 Cierre E4: tag `v4.0.0-entrega4` solo sobre commit acreditado. Si no se cumple, candidato identificado como incompleto, sin falsear aceptación.
 
 ## Método y prioridad
-ChatGPT → Project/issue → rama → Codex → pruebas → revisión → PR → merge. Un objetivo principal por vez. Prioridad P0: seguridad, autorización, arranque, visión, órdenes y cierres. Probar ataque y alerta temprano; completar E2 antes de etiquetar E3. No repetir benchmarks sin hipótesis ni iniciar limpieza como bloqueo salvo necesidad real. El alcance activo está en el [issue #80](https://github.com/eduardoTrigo/eduardo-trigo/issues/80).
+ChatGPT → Project/issue → rama → Codex → pruebas → revisión → PR → merge. Un objetivo principal por vez. Prioridad P0: seguridad, autorización, arranque, visión, órdenes y cierres. Probar ataque y alerta temprano; completar E2 antes de etiquetar E3. No repetir benchmarks sin hipótesis ni iniciar limpieza como bloqueo salvo necesidad real. El seguimiento de cierres permanece en el [issue #90](https://github.com/eduardoTrigo/eduardo-trigo/issues/90).
 
 ## Archivo histórico
 Los 41 Markdown de la línea de base se conservan íntegros bajo `docs/archivo/ab94c40/`, con sus rutas originales relativas al repositorio. Son evidencia, no políticas activas. Para resolver referencias relativas antiguas a código o anchors, consultar el [árbol original inmutable](https://github.com/eduardoTrigo/eduardo-trigo/tree/ab94c409a4126b6f4839892026f50baef096c701). No cambiar tags ni borrar evidencia. Las referencias vigentes deben apuntar a los 13 documentos activos o a fuentes inmutables.
