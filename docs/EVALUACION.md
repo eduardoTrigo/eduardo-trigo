@@ -36,6 +36,15 @@ $env:PIA3_RAG_CORPUS = (Resolve-Path data_runtime/corpus-oficial.zip).Path
 
 El motor Docker local no estaba iniciado. Quedan pendientes el arranque con PostgreSQL detenido en un laboratorio existente, la integración con el candidato reconstruido y la verificación oficial de F3. La imagen histórica evaluada no incluye estos cambios.
 
+### Segunda corrida de sin-luz — 9/12/2026, issue #92
+
+Commit funcional `f230a409215f30582a546a470aed830f3b09f230`, imagen `e2-f230a40`, corrector `d361e2d`. Reloj por eventos rápida 180, lenta 5, gracia 90 s; reinicio previo del broker y aislamiento por `com.docker.compose.project=alumno-eduardo-trigo`. Evidencia privada: `PIA3-E2-F3-R02-RESULTADOS.zip` (`tmp/Evaluacion-F3-20261209-103206/`). Aprobación parcial 61,8/100 (33,99 puntos sobre 55 medidos de 93), cero eliminatorias; 43 mensajes válidos, 24 latidos, ningún hueco largo. A1 89%, A2/A3 78%, A4b 89%, B1 59%, D2 0%, E3/F1/F2 100%, F3 0%. No comparar causalmente con la corrida anterior: velocidad, gracia, broker y peso medido cambiaron.
+
+- `sim-sin-luz.log` registra apagado de los cinco servicios a las 10:37:57–58 y encendido a las 10:38:12–14 (hora argentina). PostgreSQL registra recuperación automática y aceptación de conexiones a las 10:38:14; el agente reconecta a MQTT a las 10:38:19. El worker vuelve a consultar y conserva el corpus de 701 fragmentos (ingesta sin cambios); Ollama vuelve a cargar el modelo. El archivo de eventos Docker solo cubre el tramo final desde 10:38:38, por lo que el reinicio se acredita con los logs, no con ese archivo.
+- Cero apariciones de `database is locked` en `sin-luz.log` (26 en la corrida anterior). No demuestra ausencia de contención en otros escenarios ni atribución exclusiva al parche. No iniciar migración de almacenamiento sin evidencia de pérdida persistente.
+- Los 10 eventos B1 son `SinNovedad` de partes; no hay `Escalado` ni publicación de órdenes. `postgres-final.txt`: consulta exitosa, cero órdenes y cero filas de outbox de órdenes. F3 oficial sigue en 0% por ausencia de una orden pendiente antes del corte. La recuperación de servicios está acreditada en este ensayo; no la conservación del ID y estado de una orden.
+- F07/F-201B permanece activa. No se dispone de la serie nativa de diferencial previa al apagón en este ZIP. Las lecturas locales posteriores (1,1 y 1,4 kg/cm²) no prueban superar el límite oficial de 1,5. No bajar umbrales ni utilizar la verdad del corrector en runtime. Siguiente paso: contrastar historian público, recepción MQTT y B1; probar un recorrido dirigido con una orden válida y conservar separado el resultado oficial. Issue #92 permanece abierto para la acreditación F3.
+
 ## E2-R06 — extracción residual y diagnóstico general
 
 La evidencia de `ac5c1c3` informada para R06 registra 12 timeouts residuales, dos eventos `fuente_no_disponible` y ninguna propuesta residual exitosa. Los diagnósticos generales llegaron cerca de 60 s. Dos compactos completaron en 13,790 s y 13,096 s, con 243 y 213 tokens de entrada y dos de salida respectivamente.
