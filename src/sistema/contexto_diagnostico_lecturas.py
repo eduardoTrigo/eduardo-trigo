@@ -14,7 +14,10 @@ from sistema.contexto_diagnostico import (
     CANTIDAD_CHUNKS, CORPUS_DIAGNOSTICO, _IDENTIDADES_FABRICANTE, _fecha, consultas_documentales,
     seleccionar_evidencia, terminos_tecnicos,
 )
-from sistema.ordenes.contraste_causal import RELACIONADAS, ContrasteCausal, contrastar_local, muestras_b1, resumir
+from sistema.ordenes.contraste_causal import (
+    CITAS_F07, PARES_F07, RELACIONADAS, ContrasteCausal, contrastar_local, episodio_filtro_alto,
+    lectura_local_comparable, muestras_b1, resumir,
+)
 from sistema.ordenes.workflow_modelos import ContextoCaso, ReferenciaEvidencia
 from sistema.plant_tool_http import DESTINOS
 from sistema.plant_tool_models import (
@@ -43,17 +46,34 @@ def _indicios(entrada):
             yield evidencia.equipo, regla.get("variable_canonica"), regla.get("observacion")
 
 
-def _acotar_episodio(entrada, *, causal=False):
+def _acotar_episodio(entrada, contraste):
     if len(entrada.evidencias) != 1:
         return entrada
     e, = entrada.evidencias
     episodio = e.detalle.get("episodio")
-    omisiones = set(e.omisiones) - ({"parte_sin_vinculo_al_incidente"} if causal else set())
+    omisiones = set(e.omisiones) - ({"parte_sin_vinculo_al_incidente"} if contraste is not None else set())
     if e.origen != "sensor" or omisiones or e.fotos or not isinstance(episodio, dict):
         return entrada
     campos = {"ts", "nivel", "calidad", "valor_canonico", "unidad_canonica", "alarma_alta", "alarma_baja"}
+    evidencia = episodio["evidencia"]
+    if contraste and contraste.tipo == "filtro" and contraste.series:
+        # El resumen se calcula con la serie completa antes de compactar. Conservar los puntos
+        # que el reviewer usa para comprobar los extremos y la concordancia del manómetro.
+        primaria = contraste.series[0]
+        ventana = [(ts, muestra) for muestra in evidencia
+                   if primaria.desde <= (ts := _fecha(muestra["ts"])) <= primaria.hasta]
+        relevantes = {primaria.desde, primaria.hasta}
+        relevantes.update(pos[0] for pos in (
+            min(ventana, key=lambda par: par[1]["valor_canonico"]),
+            max(ventana, key=lambda par: par[1]["valor_canonico"]),
+        ))
+        if contraste.local:
+            instante = contraste.local.ts
+            relevantes.add(max(ts for ts, _ in ventana if ts <= instante))
+            relevantes.add(min(ts for ts, _ in ventana if ts >= instante))
+        evidencia = [muestra for ts, muestra in ventana if ts in relevantes]
     detalle = e.detalle | {"episodio": episodio | {
-        "evidencia": [{k: v for k, v in m.items() if k in campos} for m in episodio["evidencia"]],
+        "evidencia": [{k: v for k, v in m.items() if k in campos} for m in evidencia],
     }}
     if "tendencias" in detalle:
         detalle["tendencias"] = [{
@@ -105,10 +125,20 @@ class LecturasDiagnostico:
 
     def contextualizar(self, caso, evidencia, plazo, *, resultados_visuales=()) -> ContextoCaso:
         entrada = seleccionar_evidencia(caso, evidencia)
-        causal = self._obtener_causal(entrada, plazo - 0.08) if self.inspeccion_compacta else None
+        principal = episodio_filtro_alto(entrada)
+        if principal is not None:
+            causal = self._obtener_filtro(entrada, principal, plazo - 0.08)
+            contraste_filtro = causal[1]
+            if (self.inspeccion_compacta and contraste_filtro.local and contraste_filtro.series
+                    and contraste_filtro.local.homologado < contraste_filtro.series[0].minima):
+                instrumental = self._obtener_causal(entrada, plazo - 0.08)
+                if instrumental and instrumental[1].candidato:
+                    causal = instrumental
+        else:
+            causal = self._obtener_causal(entrada, plazo - 0.08) if self.inspeccion_compacta else None
         solicitud, contraste = causal if causal else (self.obtener(entrada, plazo - 0.08), None)
-        if self.inspeccion_compacta:
-            solicitud = solicitud.model_copy(update={"caso": _acotar_episodio(solicitud.caso, causal=contraste is not None)})
+        if self.inspeccion_compacta or principal is not None:
+            solicitud = solicitud.model_copy(update={"caso": _acotar_episodio(solicitud.caso, contraste)})
         if resultados_visuales:
             datos = solicitud.datos.model_copy(update={"evidencia_visual": resultados_visuales})
             solicitud = solicitud.model_copy(update={"datos": datos})
@@ -136,6 +166,48 @@ class LecturasDiagnostico:
             return None
         return leer
 
+    def _obtener_filtro(self, entrada, principal, plazo):
+        equipo, variable = principal.equipo, principal.variable
+        pares = ((equipo, variable), *PARES_F07)
+        equipos = tuple(tag for tag, _ in pares)
+        fallos = []
+        leer = self._lector(fallos, plazo)
+        definiciones = leer("consultar_equipos", {"limite": 15}, Pagina[Equipo])
+        fichas = {item.tag: item for item in definiciones.dato.items if item.tag in equipos} if definiciones else {}
+        sensores = {(s.tag, s.variable): s for ficha in fichas.values() for s in ficha.sensores}
+        muestras = muestras_b1(principal)
+        desde = max(principal.ts - timedelta(minutes=3), min((t for t, _, _ in muestras if t), default=principal.ts))
+        tolerancia = timedelta(seconds=60)
+        primaria = resumir(sensores.get((equipo, variable)), muestras, desde, principal.ts, tolerancia=tolerancia)
+        local = lectura_local_comparable(principal, fichas.get(equipo), primaria, muestras, admitir_escalada=True)
+        series = {(equipo, variable): primaria} if primaria else {}
+        documentos, citas = None, ()
+        if primaria and primaria.estado == "alta" and local and local.homologado > primaria.alta:
+            for tag, var in PARES_F07:
+                lectura = leer("consultar_historial_sensores", {
+                    "tag": tag, "variable": var, "desde": primaria.desde, "hasta": primaria.hasta, "limite": 240,
+                }, HistorialSensores)
+                if lectura and (lectura.dato.tag, lectura.dato.variable) == (tag, var) and not lectura.dato.truncado:
+                    resumen = resumir(sensores.get((tag, var)), tuple((m.ts, m.valor, lectura.dato.unidad)
+                                      for m in lectura.dato.items), primaria.desde, primaria.hasta, tolerancia=tolerancia)
+                    if resumen:
+                        series[tag, var] = resumen
+            fecha = entrada.corte.astimezone(_ZONA_PLANTA).date()
+            documentos, citas = self._secciones_causales(fecha, ((equipo, CITAS_F07),), fallos, plazo)
+        contraste = ContrasteCausal(
+            tipo="filtro", referencia=ReferenciaEvidencia(evento_id=principal.evento_id, revision=principal.revision),
+            series=tuple(series.values()), local=local,
+            faltantes=tuple(f"{tag} {var}" for tag, var in pares if (tag, var) not in series),
+        )
+        return SolicitudContextoDiagnostico(
+            caso=entrada, alcance=Alcance(equipos=(equipo,), variables=(variable,)),
+            datos=DatosDiagnostico(equipos=definiciones, documentos=documentos, citas=citas,
+                                   fallos=tuple(fallos), evidencia_visual=self.evidencia_visual),
+            evaluado_en=datetime.now(timezone.utc),
+            # Las series secundarias quedan en el contraste tipado. Reservar espacio para las cinco secciones.
+            presupuesto=self.presupuesto.model_copy(update={"tope_documentos": 3200}),
+        ), contraste
+
     def _obtener_causal(self, entrada, plazo):
         principal = next((e for e in entrada.evidencias if e.evento_id == entrada.evento_id and e.origen == "sensor"), None)
         if principal is None:
@@ -154,7 +226,8 @@ class LecturasDiagnostico:
                         if "presion_diferencial" in variables) if succion else ()
         fallos = []
         leer = self._lector(fallos, plazo)
-        pares = ([(tag, "presion_diferencial") for tag in filtros] + [(observado, "vibracion")] if succion else
+        pares = ([(tag, "presion_diferencial") for tag in filtros] +
+                 [(observado, "vibracion"), ("FT-401", "caudal")] if succion else
                  [(tag or observado, var) for var, tag in RELACIONADAS[variable]])
         equipos = tuple(dict.fromkeys((observado, *(tag for tag, _ in pares))))
         definiciones = {}

@@ -21,7 +21,7 @@ from sistema.plant_tool_models import Codigo, ErrorTool, Estricto, Sha256
 from sistema.postgres import ConfiguracionPostgres, ErrorConexionPostgres, conectar_postgres
 from sistema.rag_corpus import (
     ALCANCE_MBP, CITA_ALCANCE_MBP, CITAS_INSPECCION_MBP, CORPUS_PIA3, AlcanceInspeccion, Aplicabilidad,
-    alcance_diagnostico_mbp, alcance_inspeccion_mbp, fila_manual,
+    alcance_diagnostico, alcance_inspeccion_mbp, fila_manual,
 )
 from sistema.rag_embeddings import (
     ErrorEmbedding, ModeloEmbedding, PresupuestoEmbeddings, ProveedorEmbedding, TiempoEmbeddingAgotado,
@@ -130,7 +130,7 @@ class ResolucionCita(Estricto):
             or self.corpus == CORPUS_PIA3 and self.alcance_heredado is not None
             and self.alcance_heredado == (
                 alcance_inspeccion_mbp(item, self.equipo, self.inspeccion) if self.inspeccion
-                else alcance_diagnostico_mbp(item, self.equipo)
+                else alcance_diagnostico(item, self.equipo)
             )
         )
 
@@ -374,7 +374,9 @@ class RecuperadorPostgres:
         if lote.corpus != self.corpus:
             raise ErrorTool("corpus_incorrecto", "Las citas pertenecen a otro corpus")
         citas = [r.cita for r in lote.resultados]
-        if self.corpus == CORPUS_PIA3 and any(r.documento == "MBP-4" for r in lote.resultados):
+        if self.corpus == CORPUS_PIA3 and any(
+            r.documento == "MBP-4" or r.cita in ("FC48-3 §7.1", "FC48-3 §9.5") for r in lote.resultados
+        ):
             citas.append(CITA_ALCANCE_MBP)
         por_cita = self._leer_citas(equipo, citas)
         ancla = por_cita.get(CITA_ALCANCE_MBP)
@@ -456,7 +458,7 @@ class RecuperadorPostgres:
                     if inspeccion is not None:
                         heredado = alcance_inspeccion_mbp(original, equipo, inspeccion)
                     elif alcance:
-                        heredado = alcance_diagnostico_mbp(original, equipo)
+                        heredado = alcance_diagnostico(original, equipo)
                     estado = "verificada" if original.aplicabilidad.estado == "confirmada" or heredado else "indeterminada"
         return ResolucionCita(cita=resultado.cita, corpus=self.corpus, equipo=equipo, estado=estado,
                               sha_texto=sha, huella_contenido=huella, alcance_heredado=heredado,

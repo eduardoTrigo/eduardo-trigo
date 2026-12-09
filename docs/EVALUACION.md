@@ -45,6 +45,118 @@ Commit funcional `f230a409215f30582a546a470aed830f3b09f230`, imagen `e2-f230a40`
 - Los 10 eventos B1 son `SinNovedad` de partes; no hay `Escalado` ni publicación de órdenes. `postgres-final.txt`: consulta exitosa, cero órdenes y cero filas de outbox de órdenes. F3 oficial sigue en 0% por ausencia de una orden pendiente antes del corte. La recuperación de servicios está acreditada en este ensayo; no la conservación del ID y estado de una orden.
 - F07/F-201B permanece activa. No se dispone de la serie nativa de diferencial previa al apagón en este ZIP. Las lecturas locales posteriores (1,1 y 1,4 kg/cm²) no prueban superar el límite oficial de 1,5. No bajar umbrales ni utilizar la verdad del corrector en runtime. Siguiente paso: contrastar historian público, recepción MQTT y B1; probar un recorrido dirigido con una orden válida y conservar separado el resultado oficial. Issue #92 permanece abierto para la acreditación F3.
 
+## E2-R02 y R05 — ensayos dirigidos del issue #94
+
+El alumno ejecutó `../contrastar_f07.py` sobre un replay offline del escenario oficial `sin-luz`. Antes del apagón hubo 540 muestras de F-201B, con diferencial entre 1,00 y 1,12 kg/cm² frente al umbral oficial de 1,50. Hubo cero cruces y cero aperturas B1. Pasaron los tres controles sintéticos del detector. Esta ejecución y la segunda corrida del issue #92 corresponden a ensayos distintos.
+
+### Criterio de diagnóstico F07
+
+Sobre el escalado B1 por diferencial alto, se toma una ventana de hasta tres minutos al corte del incidente. Se exige una subida con diferencial sostenido sobre alarma, un manómetro confirmado dentro de la misma ventana, caudal FT-401 y baja succión simultánea en las tres bombas. Se admite el parte del manómetro cuando su propia lectura alta generó un escalado B1. Se compara el manómetro con las muestras del transmisor que rodean su lectura y la diferencia admisible de 0,05 kg/cm² del FC48-3 §9.5. Los extremos del caudal y del diferencial acotan la corrección al caudal de diseño de 2.400 m³/d según FC48-3 §7.1. Un caudal alto con diferencial corregido dentro del rango normal de FC48-3 §3.2 o un manómetro discrepante deja sin propuesta de cambio.
+
+Python reúne las mediciones, las contradicciones y las secciones aplicables de MBP-4 §§6.9, 7.5 y 13.1 y FC48-3 §§7.1 y 9.5. Qwen emite un juicio tipado entero (0 insuficiente, 1 favorable, 2 contradictorio); solo el 1 permite continuar. Después del juicio, Python construye la propuesta con la ficha del catálogo. El reviewer reconstruye la propuesta y comprueba evidencia, citas y BOM antes de pedir el juicio semántico local. Para F-201B, `T-F-CAR` incluye 48 `FC-CART-10` y el dominio calcula USD 816 a partir del catálogo. El stock de yacimiento se evalúa con los saldos operativos de PostgreSQL. Sin stock acreditado, el plan completo pasa a `PendienteAprobacion`.
+
+El criterio usa FT-401 como indicador del caudal por los filtros. Una ventana sin caudal comparable, una discontinuidad, una discrepancia del manómetro o falta de baja succión impide proponer el cambio. La atribución durante fugas o bypass y la disponibilidad de partes nativos contemporáneos quedan pendientes de verificación. El replay del alumno y el ensayo dirigido tienen distinta procedencia.
+
+### Pruebas focalizadas
+
+Python 3.12.10 sobre `5619dcc` más el diff de #94. Se verificaron B1 con muestras sintéticas, selección y abstención con doble de Ollama, ausencia de manómetro o caudal, discrepancia instrumental, caudal alto, falta de baja succión, rechazo de citas ajenas y de un BOM alterado, `T-F-CAR`, decisión de dominio sin stock acreditado y las regresiones I-VIB/I-VAL. Las cinco secciones del ZIP oficial y el resumen de una serie B1 de 61 puntos caben en el contexto.
+
+```powershell
+$env:PIA3_RAG_CORPUS = (Resolve-Path data_runtime/corpus-oficial.zip).Path
+./.venv/Scripts/python.exe -X utf8 -m pytest -p no:cacheprovider -o "pythonpath=tests tests/test_ordenes" tests/test_ordenes/test_f07.py tests/test_diagnostico_llm.py tests/test_contexto_diagnostico.py tests/test_sensor_detection.py tests/test_ordenes/test_catalogo.py tests/test_ordenes/test_aprobacion.py tests/test_ordenes/test_workflow_postgres.py -q -rs --tb=short -k 'f07 or inspeccion or compacto or compacta or causal or candidatos or f10_tipado or contraste or t_f_car or stock_desconocido or sostenid or corte_real_de_proceso'
+```
+
+Resultado de la selección focalizada, 81 aprobadas y 5 omitidas por PostgreSQL aislado. Docker Desktop devolvió acceso denegado al motor Linux en esta sesión. La prueba PostgreSQL del workflow F07 y el corte real de proceso I-VAL quedaron preparados para el laboratorio, junto con los siguientes ensayos de Qwen y recuperación de servicios. Resultado histórico de esa sesión: los ensayos reales aún estaban pendientes; sus resultados posteriores se registran abajo.
+
+### F07 dirigido con Docker, PostgreSQL y Qwen
+
+Desde PowerShell en la raíz, reutilizar el laboratorio aislado E2-R02 `pia3-e2-r02-dirigido`, su Compose del simulador `libre`, base con esquemas 001–004, corpus oficial, credenciales vigentes y almacén local de modelos montado en solo lectura. No crear ni descargar modelos durante este ensayo. El nombre de proyecto y la red del archivo de entorno deben corresponder al laboratorio ya existente. El caso usa la hora y el catálogo público del simulador. Los valores de diferencial, manómetro, caudal y succión son muestras de ensayo y quedan identificados por el incidente `INC-ENSAYO-F07-…`. El ensayo ejecuta el detector B1 y carga su escalado y parte sintético en el inbox PostgreSQL. La inferencia, recuperación documental y persistencia pasan por el worker operativo. La planta debe estar energizada y en marcha y el laboratorio debe carecer de saldo de apertura para `FC-CART-10` en el yacimiento.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$OutputEncoding = [Text.UTF8Encoding]::new($false)
+$env:PIA3_LLM_MODELOS = (Resolve-Path data_runtime/modelos_llm).Path
+$compose94 = @('--project-directory', (Get-Location).Path, '-p', 'pia3-e2-r02-dirigido',
+  '--env-file', 'tmp/e2-r02-lab/.env', '-f', 'tmp/e2-r02-lab/sim.json',
+  '-f', 'docker-compose.yml')
+$env:PIA3_AGENTE_IMAGEN = 'pia3-e2-issue94:5619dcc-local'
+$archivo94 = (Resolve-Path tests/test_ordenes/ensayo_f07.py).Path
+function Ejecutar-Ensayo94($Paso, $Id) {
+  docker compose @compose94 run --rm -T --no-deps -e PIA3_ENSAYO_94=1 -v "${archivo94}:/tmp/ensayo94.py:ro" ordenes-operativo python /tmp/ensayo94.py $Paso $Id
+  if ($LASTEXITCODE -ne 0) { throw "Falló el ensayo $Paso" }
+}
+function Leer-Ensayo94($Paso, $Id) {
+  Get-Content -Raw -Encoding utf8 $archivo94 | docker compose @compose94 exec -T -e PIA3_ENSAYO_94=1 ordenes-operativo python - $Paso $Id
+  if ($LASTEXITCODE -ne 0) { throw "Falló la lectura $Paso" }
+}
+docker build -t $env:PIA3_AGENTE_IMAGEN .
+if ($LASTEXITCODE -ne 0) { throw 'Falló la construcción de la imagen' }
+docker compose @compose94 stop ordenes-operativo
+docker compose @compose94 up -d --wait --no-build --pull never broker enlace sim postgres agente-planta ollama-llm central-ordenes
+if ($LASTEXITCODE -ne 0) { throw 'Falló el arranque del laboratorio' }
+$idF07 = [Guid]::NewGuid().ToString('N')
+Ejecutar-Ensayo94 f07 $idF07
+```
+
+El resultado esperado es una selección Qwen y revisión semántica favorable, con el manifiesto local verificado, una orden `PendienteAprobacion` con `T-F-CAR`, 48 `FC-CART-10`, costo USD 816 y motivo `stock_no_verificado`. Una abstención queda registrada como espera del incidente. Guardar la salida y el motivo del checkpoint si falla el ensayo.
+
+### Recuperación dirigida con una orden I-VAL previa al corte
+
+En la misma sesión y con el worker continuo detenido, generar una orden independiente con descarga sintética de B-102. El ensayo acredita su persistencia antes del corte. Arrancar el worker continuo y esperar a que el outbox confirme ambas publicaciones. El corte de los cinco servicios usa el mismo proyecto y conserva sus volúmenes.
+
+```powershell
+$idF3 = [Guid]::NewGuid().ToString('N')
+Ejecutar-Ensayo94 recuperacion $idF3
+$cidF3 = "INC-ENSAYO-RECUPERACION-$idF3"
+docker compose @compose94 up -d --wait --no-build --pull never ordenes-operativo
+if ($LASTEXITCODE -ne 0) { throw 'Falló el arranque del worker' }
+for ($i = 0; $i -lt 30; $i++) {
+  $antes = Leer-Ensayo94 estado $cidF3
+  $foto = $antes | ConvertFrom-Json
+  if ($foto.outbox[0][2] -eq 'enviado' -and $foto.outbox[1][2] -eq 'enviado') { break }
+  Start-Sleep -Seconds 2
+}
+if ($foto.outbox[0][2] -ne 'enviado' -or $foto.outbox[1][2] -ne 'enviado') { throw 'Falta acuse MQTT antes del corte' }
+$antes | Set-Content -Encoding utf8 "tmp/issue94-$idF3-antes.json"
+$servicios94 = @('agente-planta', 'ordenes-operativo', 'central-ordenes', 'ollama-llm', 'postgres')
+docker compose @compose94 stop -t 0 @servicios94
+if ($LASTEXITCODE -ne 0) { throw 'Falló el corte dirigido' }
+docker compose @compose94 ps -a @servicios94
+docker compose @compose94 up -d --wait --no-build --pull never @servicios94
+if ($LASTEXITCODE -ne 0) { throw 'Falló la recuperación' }
+$despues = Leer-Ensayo94 replay $cidF3
+$despues | Set-Content -Encoding utf8 "tmp/issue94-$idF3-despues.json"
+if ($antes -cne $despues) { throw 'Cambió la orden, el checkpoint o el outbox' }
+docker compose @compose94 ps @servicios94
+```
+
+La comparación exige el mismo ID, estado, revisión y huella del checkpoint, una fila de orden, dos revisiones y las dos publicaciones confirmadas. El replay vuelve a entregar las dos revisiones del inbox y comprueba que el incidente sigue fuera de la cola de trabajo. Este corte manual comprueba recuperación de servicios y datos en el laboratorio. La prueba del corte entre el commit de una transición y la escritura del checkpoint está en `test_corte_real_de_proceso_despues_de_confirmar`, con PostgreSQL y el adaptador de ensayo existentes. El corrector `sin-luz` sigue siendo una validación separada.
+
+### Resultados dirigidos del 9/12/2026 — rama #94 (base 5619dcc)
+
+- F07 v1: inferencia Qwen3.5 2B Q8_0 real, 380 tokens de entrada, 4 de salida, 19,041 s; abstención. F07 v2: 410/400 tokens reales, 4 de salida, 20,655 s; `tokens_contexto_agotados`. No se generó orden en estos dos ensayos. El parche v2 superó 9 pruebas focalizadas (2 omitidas). La v3 redujo la entrada a 360/400 tokens pero se abstuvo dos veces (18,024 s y 1,788 s con reutilización de contexto compatible con caché).
+- F3 dirigido: incidente `INC-ENSAYO-RECUPERACION-82f0d280e2f546aabb5e588cc81a0901`, orden `OT-3a2ca6e6fa095226bf8607213c9ccea6`, I-VAL, `PendienteAprobacion`, revisión 1, checkpoint 12, USD 1900, 1 TX-VAL-KIT. Inferencia local real: 197 tokens de entrada, 2 de salida, 10,088 s, reviewer determinista favorable. Entrada de ensayo sintética identificada. Dos publicaciones confirmadas antes del corte. Los cinco servicios del proyecto aislado se detuvieron con `stop -t 0` y recuperaron con `up --no-recreate` conservando volúmenes. El modo `replay` devolvió JSON idéntico al anterior, con la misma huella del checkpoint, una orden y dos revisiones/outbox, sin duplicación del incidente. Resultado: `RECUPERACION DIRIGIDA F3: OK`.
+- Evidencia local: `tmp/issue94-82f0d280e2f546aabb5e588cc81a0901-antes.json` y `-despues.json`, más salida PowerShell. Imagen de ensayo `pia3-e2-issue94:5619dcc-local`; código de prueba montado con corrección de `PlanPublicable.repuestos` y diagnóstico nulo. Acreditación dirigida de recuperación de orden; F3 oficial permanece 0% en la corrida histórica y falta corrector consolidado. No se acredita captura MQTT nativa de F07 mediante este ensayo.
+
+### Consolidación de F07, F09 y F10 — 9/12/2026
+
+Modelo textual real Qwen3.5 2B Q8_0, Ollama 0.40.19, digest `0689d44085e06d165161a8a9a1731344278cfb5aade63a3c3dbdb48ab54b130a`, sin GPU, residencia informada 2369666414 bytes. Corpus oficial 701 fragmentos, PostgreSQL real y laboratorio `pia3-e2-r02-dirigido`. Las series y partes son sintéticos y se identifican como ensayos; no son mediciones nativas. El simulador aporta fecha y catálogo público, y el transporte del historian del ensayo es un doble. Los ensayos finales montaron `src` actualizado en `/candidato` en solo lectura con `PYTHONPATH=/candidato`; no se reconstruyó una imagen por cada cambio. El modelo y reviewer de F07/F09 son dos llamadas semánticas separadas al mismo modelo, no modelos independientes.
+
+| Ensayo | Resultado comprobado | Diagnóstico / reviewer (entrada real; tiempo) |
+|---|---|---|
+| F07, `juicio-filtro.v1` y `revision-filtro.v3` | F-201B, `T-F-CAR`, 48 `FC-CART-10`, USD 816, `PendienteAprobacion`, stock y riesgo estructural no verificados. Orden `OT-8e7ede44277d5beb918bec89f05887b0`, revisión 1, checkpoint 14. Dos publicaciones enviadas. | 371/400; 18,500 s / 383/400; 19,258 s. Ambos favorables. |
+| F09, `juicio-raiz-causal.v2` y `revision-hipotesis-causal.v2` | B-101 observado, F-201B raíz probable, MBP-4 §§6.9 y 6.11, reviewer favorable, checkpoint 6, `espera_evidencia` / `hipotesis_causal_revisada`, sin propuesta ni orden. | 304/400; 15,608 s / 286/400; 15,290 s. Ambos favorables. |
+| F10 | B-102, descarga electrónica 132 kg/cm², manómetro 1635,6795 psi homologado a 115 kg/cm², variables relacionadas normales; MBP-4 §6.12, reviewer determinista favorable, checkpoint 6, `sin_orden` / `f10_corroborada`, sin orden. | Sin inferencia adicional para el diagnóstico/reviewer. |
+
+F09 inicial se abstuvo con vibración plana; el segundo ensayo con tendencias también se abstuvo. El contraste final incorporó caudal FT-401 descendente (2150 a 1950 m³/d), diferencial de F-201B creciente (1,65 a 2,15), F-201A estable (1,0), succión B-101 decreciente (0,82 a 0,70) y vibración creciente (3,3 a 6,2). La presentación preserva primera/última medición y alarmas. El nivel TK-301 no se verificó; se conserva la hipótesis provisional y no se autoriza reparación por este resultado. F10 inicial rechazó correctamente una unidad local incorrecta (B-102 usa psi); corregir el fixture no cambió el código productivo.
+
+Evidencia local consolidada: `../ISSUE94-CONSOLIDADO.zip` (diff de 11 archivos, dos archivos nuevos de ensayo/pruebas y cinco JSON). `tmp/issue94-f07-acreditado.json`, `tmp/issue94-f09-836d77f4e51446f2a585c6393b3dc792.json`, `tmp/issue94-f10-acreditado.json` y los dos JSON F3 anteriores. Los JSON F3 son idénticos byte por byte; F07 tiene ambos registros outbox enviados. Los archivos de evidencia permanecen fuera del commit de código si no se incorporan explícitamente a un registro aprobado. Las fechas de mediciones pertenecen al reloj simulado y no a la fecha de ejecución.
+
+Regresión del candidato sobre `5619dcc`: Ruff `check src tests` aprobado, `git diff --check` sin errores; pytest `tests -o "pythonpath=tests tests/test_ordenes" -p no:cacheprovider -q -rs` con **1657 aprobadas, 150 omitidas, 0 fallos, 119,49 s**. Selección focalizada previa F07/F09/F10/causal: 30 aprobadas, 2 omitidas, 171 deseleccionadas. Las omisiones incluyen integraciones PostgreSQL, MCP y tools que requieren entornos específicos; no se consideran aprobadas. CI, integraciones pertinentes y recorridos nativos siguen pendientes. El resultado F3 oficial histórico no se modifica; los cinco recorridos dirigidos satisfactorios no equivalen a cinco criterios oficiales completos ni a la aceptación de E2.
+
+Para reproducir los ensayos en el laboratorio ya aislado, mantener el worker continuo detenido y ejecutar `Ejecutar-Ensayo94 f07`, `f09` o `f10` con un GUID nuevo, usando una imagen construida con el candidato consolidado o el montaje de `src` descrito arriba. F07 requiere ausencia de apertura de saldo de FC-CART-10; conservar los JSON y verificar el outbox con el worker después de la generación. No repetir F3 ni generar nuevas órdenes solo para consultar los resultados: usar `estado`, `estado-f09` o `estado-f10` con el identificador original. No usar el laboratorio dirigido como entorno del corrector oficial.
+
 ## E2-R06 — extracción residual y diagnóstico general
 
 La evidencia de `ac5c1c3` informada para R06 registra 12 timeouts residuales, dos eventos `fuente_no_disponible` y ninguna propuesta residual exitosa. Los diagnósticos generales llegaron cerca de 60 s. Dos compactos completaron en 13,790 s y 13,096 s, con 243 y 213 tokens de entrada y dos de salida respectivamente.
