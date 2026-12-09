@@ -38,7 +38,11 @@ from sistema.ordenes.workflow import WorkflowOrdenes
 from sistema.part_store import AlmacenPartes
 from sistema.plant_tool_http import LectorPlanta
 from sistema.plant_tool_models import ErrorTool, Sha256
-from sistema.postgres import ConfiguracionPostgres, ErrorConexionPostgres
+from sistema.postgres import (
+    LOOPBACK_POSTGRES, SERVICIO_POSTGRES, ConfiguracionPostgres, ErrorConexionPostgres, resolver_postgres_interno,
+)
+from sistema.rag_corpus import MAX_ARCHIVO, leer_corpus, preparar_corpus
+from sistema.rag_store import ingestar
 from sistema.security_outbox import OutboxSeguridad
 from sistema.vision_evidencia import analizar_fotos_locales
 from sistema.vision_modelos import ConfiguracionVisionLocal
@@ -292,27 +296,44 @@ def _visualizador(ruta, motor, almacen):
     return partial(analizar_fotos_locales, proveedor, partes=partes, eventos=eventos, presupuesto=PRESUPUESTO_COMPACTO)
 
 
+def _reanudar(flujo, correlation_id):
+    if flujo.checkpoints.obtener(correlation_id) is None:
+        raise ValueError("No existe el checkpoint que se pidió reanudar")
+    paso = flujo.avanzar(correlation_id, reanudar_acreditacion=True)
+    while paso is not None and paso.espera is None and paso.intentos == 0:
+        if paso.nodo in ("aprobada", "rechazada", "sin_orden", "bloqueado"):
+            break
+        paso = flujo.avanzar(correlation_id)
+    if paso is not None:
+        logger.info("Reanudación correlation_id=%s nodo=%s orden=%s motivo=%s", correlation_id, paso.nodo,
+                    paso.estado.get("orden_id"), paso.estado.get("motivo"))
+
+
 def ejecutar(ruta: Path, config: ConfiguracionPostgres, *, limite: int, destino_planta: str, transporte=None,
              perfil=None, fuentes=None, continuo=False, precargar=False, inspeccion_compacta=False,
-             reanudar=None, almacen_vision: Path | None = None) -> None:
-    if not ruta.is_file() or not 1 <= limite <= 100:
+             reanudar=None, almacen_vision: Path | None = None, corpus: Path | None = None) -> None:
+    if not 1 <= limite <= 100 or ((not continuo or reanudar is not None) and not ruta.is_file()):
         raise ValueError("Se requiere un SQLite B1 existente y un límite entre 1 y 100")
-    if config.host not in ("127.0.0.1", "::1"):
-        raise ValueError("La consulta FTS acotada requiere PostgreSQL en loopback")
+    if config.host not in LOOPBACK_POSTGRES and config.host != SERVICIO_POSTGRES:
+        raise ValueError("La consulta FTS acotada requiere loopback o el servicio interno postgres")
+    corpus_pendiente = None
+    if corpus is not None:
+        with corpus.open("rb") as archivo:
+            corpus_pendiente = preparar_corpus(leer_corpus(archivo.read(MAX_ARCHIVO + 1)))
     lecturas = LecturasDiagnostico(config, transporte, destino_planta=destino_planta,
                                   inspeccion_compacta=inspeccion_compacta)
     repo = RepositorioOrdenes(config)
     motor = DiagnosticoOllama(os.getenv("PIA3_LLM_URL", "http://ollama-llm:11434"),
                              configuracion=perfil, red_compose=True) if perfil else None
     acreditador = None
+    saldos_pendientes = ()
     if perfil is not None:
         iniciales = _fuentes(fuentes)
         ahora = datetime.now(timezone.utc)
         autoridad = iniciales.autoridad or _autoridad_runtime(ahora)
         if autoridad.rol != "sistema" or not autoridad.vigente(ahora):
             raise ValueError("La ejecución requiere autoridad del sistema vigente")
-        if iniciales.saldos:
-            InventarioOrdenes(repo).registrar_aperturas(iniciales.saldos)
+        saldos_pendientes = iniciales.saldos
         catalogo = cargar_catalogo_ordenes()
         checkpoints = RepositorioCheckpoints(repo)
         acreditador = AcreditadorOperativo(
@@ -328,36 +349,43 @@ def ejecutar(ruta: Path, config: ConfiguracionPostgres, *, limite: int, destino_
     visualizar = _visualizador(ruta, motor, almacen_vision) if almacen_vision is not None else None
     flujo = WorkflowOrdenes(repo, adaptador, solo_contexto=motor is None, acreditador=acreditador,
                            modelo_acreditado=perfil if acreditador else None, visualizar=visualizar)
-    if reanudar is not None:
-        if flujo.checkpoints.obtener(reanudar) is None:
-            raise ValueError("No existe el checkpoint que se pidió reanudar")
-        paso = flujo.avanzar(reanudar, reanudar_acreditacion=True)
-        while paso is not None and paso.espera is None and paso.intentos == 0:
-            if paso.nodo in ("aprobada", "rechazada", "sin_orden", "bloqueado"):
-                break
-            paso = flujo.avanzar(reanudar)
-        if paso is not None:
-            logger.info("Reanudación correlation_id=%s nodo=%s orden=%s motivo=%s", reanudar, paso.nodo,
-                        paso.estado.get("orden_id"), paso.estado.get("motivo"))
-        return
-    relay = TraspasoB1(ruta, flujo.inbox.recibir)
+    relay = None
     disponible, detener = Event(), Event()
     requiere_precarga = motor is not None and precargar
     if not requiere_precarga:
         disponible.set()
-    elif continuo:
-        Thread(target=_precargar_en_continuo, args=(motor, disponible, detener),
-               name="pia3-precarga-ollama", daemon=True).start()
     try:
         while True:
             try:
+                if config.host == SERVICIO_POSTGRES:
+                    # La dirección puede cambiar entre lotes. Las consultas del lote usan hostaddr.
+                    repo.config = lecturas.config = resolver_postgres_interno(config)
+                if corpus_pendiente is not None:
+                    cambios = ingestar(repo.config, corpus_pendiente)
+                    logger.info("Corpus operativo %s cambios=%s chunks=%d", corpus_pendiente.identidad, cambios,
+                                len(corpus_pendiente.chunks))
+                    corpus_pendiente = None
+                if saldos_pendientes:
+                    InventarioOrdenes(repo).registrar_aperturas(saldos_pendientes)
+                    saldos_pendientes = ()
+                if reanudar is not None:
+                    _reanudar(flujo, reanudar)
+                    return
+                if relay is None:
+                    if not ruta.is_file():
+                        sleep(2)
+                        continue
+                    relay = TraspasoB1(ruta, flujo.inbox.recibir)
+                    if continuo and requiere_precarga:
+                        Thread(target=_precargar_en_continuo, args=(motor, disponible, detener),
+                               name="pia3-precarga-ollama", daemon=True).start()
                 relay.transferir_lote(limite)
                 if not continuo and requiere_precarga and _intentar_precarga(motor):
                     disponible.set()
                 if disponible.is_set():
                     flujo.procesar(limite=limite)
-            except (OperationalError, ErrorConexionPostgres, ConflictoOrden):
-                if not continuo:
+            except (OperationalError, ErrorConexionPostgres, ConflictoOrden) as error:
+                if not continuo or reanudar is not None or (saldos_pendientes and isinstance(error, ConflictoOrden)):
                     raise
                 logger.warning("Lote de órdenes suspendido con evidencia durable", exc_info=True)
             if not continuo:
@@ -372,6 +400,7 @@ def main() -> None:
     parser.add_argument("--sqlite", required=True, type=Path)
     parser.add_argument("--limite", default=20, type=int)
     parser.add_argument("--modelo-config")
+    parser.add_argument("--corpus", type=Path, help="Prepara e ingesta el corpus oficial antes de procesar órdenes")
     parser.add_argument("--fuentes", type=Path)
     parser.add_argument("--continuo", action="store_true")
     parser.add_argument("--precargar", action="store_true")
@@ -386,7 +415,7 @@ def main() -> None:
                  perfil=cargar_configuracion(opciones.modelo_config) if opciones.modelo_config else None,
                  fuentes=opciones.fuentes, continuo=opciones.continuo, precargar=opciones.precargar,
                  inspeccion_compacta=opciones.inspeccion_compacta, reanudar=opciones.reanudar,
-                 almacen_vision=opciones.almacen_vision)
+                 almacen_vision=opciones.almacen_vision, corpus=opciones.corpus)
     except (OSError, ValueError) as error:
         parser.error(str(error))
 

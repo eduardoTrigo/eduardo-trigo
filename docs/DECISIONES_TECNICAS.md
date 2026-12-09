@@ -5,15 +5,20 @@ Registro de realineación aprobado por el alumno el 7/12/2026. Las decisiones an
 | ID | Decisión vigente | Motivo / límite |
 |---|---|---|
 | EA-001 | Inferencia exclusivamente local. | Jonathan Velázquez, 4/12/2026: «No hay lista cerrada al final, la idea es que trabajen con modelos locales únicamente». Sustituye lista cerrada y nube para inferencia; no elimina visión, sincronización, routing o medición. Captura privada custodiada por alumno. |
-| RB-01 | Conservar cinco servicios propios, Python, LangChain, Pydantic, PostgreSQL/pgvector, MQTT, MCP, Docker; SQLite local existente. | Requisitos y base funcional; no migración general a LangGraph/OpenSpec ni stack de métricas obligatorio. |
+| RB-01 | Conservar la base funcional: Python, LangChain, Pydantic, PostgreSQL/pgvector, MQTT, MCP y Docker Compose. Cinco servicios actuales; SQLite transitorio en los carriles existentes. | Decisión del alumno 9/12: migración selectiva por componente cuando se demuestre contención o pérdida, con pruebas de equivalencia y rollback; sin migración masiva ni nuevos frameworks. |
 | RB-02 | Qwen3.5 2B Q8_0 histórico inicialmente; Whisper small INT8; BGE-M3 para indexación/evaluación. | Anexo 2 pide LLM de E1. Sustituir solo por evidencia y decisión documentada; EA-001 no confirma específicamente esa sustitución. No se exige autorización académica individual sin nueva evidencia. |
 | RB-03 | FTS rápido para diagnóstico; semántica/híbrido si beneficio y presupuesto. | Mantener indexación pgvector, metadatos, recall y vigencia. No presentar FTS como búsqueda vectorial. |
 | RB-04 | Reviewer efectivo de citas, vigencia y materiales en código; revisión semántica selectiva cuando aporta valor. | Anexo 2 no obliga un segundo LLM para todo caso. El cambio de puertas actuales es trabajo R02, no realizado por esta documentación. No aprobar reparación sin evidencia. |
-| RB-05 | Visión local; veto estructural y abstención conservados. | Ensayos Qwen visual negativos. Presupuesto 15 s interno revisable; alerta <30 s real sí exigida. Alternativa solo con hipótesis y evidencia. |
+| RB-05 | Visión local; veto estructural y abstención conservados. | Ensayos Qwen3.5 visual y Moondream negativos. Candidato autorizado por el alumno el 9/12: Qwen2.5-VL 3B Q4_K_M en Ollama, todavía no evaluado. Un modelo residente a la vez, cuotas 4 CPU/8 GB y cero GPU. Presupuesto visual interno revisable; alerta <30 s real sí exigida. Integrar solo con evidencia positiva. |
 | RB-06 | Autoridad de dominio, stock, reserva, ejecutor, roles, contrato y revalidación conservados. | Datos faltantes no se inventan. No rebajar seguridad para subir nota. |
 | RB-07 | Sincronización externa propuesta: receptor autorizado sin inferencia, transferencias por proxy. | E3; pendiente diseño/implementación. No contar cola LAN como transferencia externa ni falsear `pendientes_sincronizar`. |
 | RB-08 | Simplificar docs y revisiones; pruebas focalizadas, regresión/CI antes de merge relevante y cierre. | Reducir consumo. Mantener evaluación separada, revisión crítica, versiones de modelos/prompts y autorización de operaciones destructivas. |
 | RB-09 | Tags independientes; preservar E1. | Releases por entrega con evidencia, no por cantidad de tests. |
+
+## Criterio operativo aprobado por el alumno (9/12/2026)
+- Priorizar exclusivamente E2 hasta su cierre académico; mantener E3/E4 pendientes.
+- Workflow fijo: ingreso validado, recuperación de evidencia, candidatos y faltantes; LangChain y el LLM local ordenan o cuestionan causas y pueden abstenerse. El reviewer comprueba citas, vigencia, aplicabilidad y materiales; Python construye la orden desde el catálogo y aplica las cinco reglas de aprobación, veto y roles. No reemplazar el análisis por respuestas prefijadas ni usar verdad del corrector.
+- Conservar lo acreditado. Reparar o sustituir un componente aislado cuando el defecto se reproduzca; preferir parche manual, Codex solo si es necesario. Los cambios propuestos no constituyen acreditación.
 
 ## Ambigüedades no resueltas
 - Continuidad exacta del LLM E1 al cambiar modelo; justificar cualquier cambio y registrar riesgo.
