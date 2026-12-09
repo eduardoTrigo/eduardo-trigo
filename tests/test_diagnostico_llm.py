@@ -541,7 +541,7 @@ def test_diagnostico_general_conserva_evidencia_y_restringe_el_texto_a_documento
     diagnostico = adaptador.diagnosticar(caso, contexto, "Falta medir caudal", monotonic() + 2)
 
     entrada = json.loads(peticiones[0]["messages"][1]["content"])
-    assert diagnostico.traza.prompt == "diagnostico.v2"
+    assert diagnostico.traza.prompt == "diagnostico.v3"
     assert entrada["observado"] == "B-101" and entrada["B1"][0]["evento_id"] == evento.evento.id
     assert entrada["corroboraciones"][0]["referencia"] == {"evento_id": evento.evento.id, "revision": 1}
     assert entrada["correccion"] == "Falta medir caudal"
@@ -651,6 +651,47 @@ def test_orden_de_claves_jsonb_no_cambia_el_payload_de_diagnostico(breve):
     for contexto in (original, restaurado):
         adaptador.diagnosticar(caso, contexto, None, monotonic() + 2)
     assert len(peticiones) == 2 and peticiones[0] == peticiones[1]
+
+
+@pytest.mark.parametrize("acotado", [False, True])
+def test_diagnostico_general_compacta_series_sin_perder_muestras_ni_modificar_checkpoint(acotado):
+    muestras = [
+        {"ts": (CORTE - timedelta(seconds=segundos)).isoformat(), "valor": valor,
+         "unidad": "mm/s", "calidad": calidad}
+        for segundos, valor, calidad in ((180, 6.0, "buena"), (120, 9.5, "buena"),
+                                        (60, 2.0, "dudosa"), (0, 7.4, "buena"))
+    ]
+    evento = captura("medicion", variable="vibracion")
+    caso = _caso(evento)
+    peticiones = []
+    adaptador = AdaptadorDiagnostico(ContextoEnsayo((_documento("B-101"),)),
+                                     mock_ollama([json.dumps(salida())], peticiones), revision_acotada=acotado)
+    origen = documento(adaptador.contextualizar(caso, (evento,), 0))
+    herramientas = origen["diagnostico"]["contexto"]["resultados_tools"]
+    for fuente in ("historian_a", "historian_b"):
+        herramientas.append({
+            "fuente": "consultar_historial_sensores", "obtenida_en": CORTE.isoformat(),
+            "naturaleza": "medicion_historian", "datos": {
+                "origen": fuente, "tag": "B-101", "variable": "vibracion", "muestras": muestras,
+                "desde": muestras[0]["ts"], "hasta": muestras[-1]["ts"], "cobertura_verificada": False,
+            },
+        })
+    contexto = desde_jsonb(ContextoCaso, origen)
+    antes = documento(contexto)
+    adaptador.diagnosticar(caso, contexto, None, monotonic() + 2)
+    peticion, = peticiones
+    datos = json.loads(peticion["messages"][1]["content"])
+    series = datos["historian"] if acotado else datos["lecturas"]["medicion_historian"]
+    primera, segunda = series
+    assert primera["origen"] != segunda["origen"]
+    assert primera["muestras"] == segunda["muestras"]
+    assert primera["desde"] == muestras[0]["ts"] and segunda["hasta"] == muestras[-1]["ts"]
+    assert primera["cobertura_verificada"] is False
+    tabla = datos["series_compartidas"][primera["muestras"]["serie"]]
+    assert [dict(zip(tabla["columnas"], p, strict=True)) | tabla["comunes"] for p in tabla["puntos"]] == muestras
+    assert datos["B1"][0]["evento_id"] == evento.evento.id
+    assert "TX350-D §8.4" in (datos["extractos"] if acotado else datos["documentos"])
+    assert documento(contexto) == antes
 
 
 def test_inspeccion_requiere_b1_y_se_deriva_ante_abstencion():
@@ -827,7 +868,7 @@ def test_f09_y_f10_exigen_corroboracion_independiente(tipo, corroborada):
     esperado = ("revisar" if tipo == "f09" else "sin_orden") if corroborada else "espera_evidencia"
     assert clasificar_diagnostico(caso.observado, contexto, resultado)[0] == esperado
     assert len(llamadas) == 1
-    assert resultado.traza.prompt == "diagnostico-acotado.v1"
+    assert resultado.traza.prompt == "diagnostico-acotado.v2"
     assert validar_diagnostico(caso, contexto, resultado.analisis, adaptador.catalogo) is None
 
 

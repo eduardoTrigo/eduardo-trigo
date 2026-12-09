@@ -1,6 +1,6 @@
 # Plan vigente — PIA-3 / Novit BBB
 
-Estado de referencia del 8/12/2026 sobre `ac5c1c3`, con PR #78, #79, #81, #83, #84 y #85 integrados. Trabajo activo en E2-R05.
+Estado de referencia del 8/12/2026 sobre `68b2b69`, con PR #78, #79, #81, #83, #84, #85 y #87 integrados. Intervención activa E2-R06.
 
 - E1 preservada: `v1.0.0-entrega1` → `2d17e290dfa4ad0cf5e267fa732542aaeeb1451b`.
 - E2 parcial con aprobación automática de 65,7/100, 88 de 93 puntos medidos y cero eliminatorias. F3 y G1 sin datos en la última corrida. G2 y G3 requieren revisión manual. [Resultados del 8/12](EVALUACION.md#e2-r05--evaluaciones-oficiales-del-8122026).
@@ -15,6 +15,7 @@ Estado de referencia del 8/12/2026 sobre `ac5c1c3`, con PR #78, #79, #81, #83, #
 | E2-R03 | Visión local real de empaquetadura, correas, acoples, manómetros y filtros; daño grave, abstención, cola durable, veto y alerta independiente. | R01 | Integrado parcialmente por PR #81. Visión desactivada y [acreditación pendiente](EVALUACION.md#e2-r03--visión-local) |
 | E2-R04 | Recorridos reales orden→aprobación autorizada→NotaCierre→Ejecutada, cierre propio y observación/certificación contractual con habilita. | R02 (y R03 si hay evidencia visual pertinente) | G1 y observación de Servipat verificados en simulador. Quedan el cierre propio, la extracción completa y la certificación. [Evidencia y bloqueos](EVALUACION.md#e2-r04--cierre-por-voz-y-certificación) |
 | E2-R05 | Recuperar la recepción durable de recorridas y respuestas y reducir la contención SQLite. Probar `tormenta-perfecta`, `sin-luz`, `contratista` y `fuga-sin-enlace`; F3 mismo ID/estado; G2/G3 manuales, controles de eliminatorias, regresión, README e informe. | R02–R04 | En curso, 65,7/100 en evaluación automática parcial |
+| E2-R06 | Evitar inferencia residual sin candidato admisible, acotar a un intento y compactar la presentación del diagnóstico general. Conservar el contexto durable, el revisor y las rutas de inspección y contraste. | R02/R05 | Implementado localmente, acreditación operativa pendiente |
 
 Cierre E2: requisitos del anexo acreditados en su alcance, escenarios y revisión manual, sin eliminatorias, limitaciones explícitas y candidato reproducible. Solo entonces tag `v2.0.0-entrega2` en main aprobado.
 

@@ -30,8 +30,8 @@ from sistema.ordenes.workflow_modelos import (
 from sistema.rag_corpus import INSPECCION_POR_VARIABLE
 
 
-PROMPT_DIAGNOSTICO = "diagnostico.v2"
-PROMPT_DIAGNOSTICO_ACOTADO = "diagnostico-acotado.v1"
+PROMPT_DIAGNOSTICO = "diagnostico.v3"
+PROMPT_DIAGNOSTICO_ACOTADO = "diagnostico-acotado.v2"
 PROMPT_REVISOR = "revision.v2"
 PROMPT_INSPECCION = "inspeccion-breve.v2"
 PROMPT_REVISOR_BREVE = "revision-breve.v4"
@@ -47,6 +47,7 @@ _ANALIZAR = (
     "Identifica el equipo observado y usa solo referencias B1 visibles. Distingue hechos, antecedentes y faltantes. "
     "Para respaldar una causa cita una sección verificada cuyo texto la sustente para ese equipo. "
     "Una hipótesis compatible permite explorar una inspección; para reparar exige respaldo de la causa y la tarea. "
+    "Cada punto sigue el orden de columnas y hereda los campos comunes. Busca los alias serie en series_compartidas. "
     "Usa F09 solo con corroboración en el otro equipo y F10 solo con corroboración del sensor sin otra anomalía. "
     "Si la evidencia es insuficiente, usa ruta insuficiente y omite la propuesta. Devuelve JSON breve."
 )
@@ -395,7 +396,8 @@ class AdaptadorDiagnostico:
             analisis, traza = self._diagnosticar_inspeccion(caso, contexto, entrada, etapa, correccion, plazo)
         else:
             if self.revision_acotada:
-                datos, _ = presentar(contexto, _cita_elegible, correccion=correccion, tope_extractos=3)
+                datos, _ = presentar(contexto, _cita_elegible, correccion=correccion, tope_extractos=3,
+                                     series_compactas=True)
                 prompt = PROMPT_DIAGNOSTICO_ACOTADO
             else:
                 datos = presentar_general(contexto, _cita_elegible, correccion=correccion)
