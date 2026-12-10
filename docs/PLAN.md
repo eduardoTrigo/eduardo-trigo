@@ -27,6 +27,8 @@ Cierre E2: requisitos del anexo acreditados en su alcance, escenarios y revisió
 | E3-R03 | Transferencia real a receptor externo sin inferencia en nube; cola durable, orden y dedupe; pendientes suben y drenan, estado enlace real; parte/alerta local. | E2 estable |
 | E3-R04 | `tormenta-perfecta`, `fuga-sin-enlace`, `sin-luz`, tabla de mediciones, informe y release. | R01–R03 |
 
+Seguimiento E3: #97 integrado por PR #98, pendiente de acreditación integral. #99 consolida la [matriz de modelos](MATRIZ_MODELOS_E3.md). Continuar R02 y R04 sin reabrir las investigaciones de E2.
+
 Cierre E3: requisitos del anexo E3 medidos y demostrados, cero eliminatorias, tag `v3.0.0-entrega3` tras aprobación.
 
 ## E4 — producción

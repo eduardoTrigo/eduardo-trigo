@@ -3,7 +3,7 @@
 Sistema agéntico de planta de inyección: parte de recorrida por voz, detección local, órdenes de mantenimiento, cierre y certificación. Python, LangChain, Pydantic, MQTT, MCP, PostgreSQL 16/pgvector, SQLite y Docker Compose. Inferencia local (4 CPU/8 GB sin GPU en planta).
 
 ## Estado
-E1 versionada (`v1.0.0-entrega1`); E2 avanzada pero incompleta. Corrector parcial 78,9/100 en dos escenarios sobre `33a3365`, no sobre `ab94c40`. E3/E4 pendientes de consolidación. Consultar [plan](docs/PLAN.md), [trazabilidad](docs/TRAZABILIDAD.md), [evaluación](docs/EVALUACION.md) e [informe técnico](INFORME.md).
+E1 versionada (`v1.0.0-entrega1`). E2 publicada (`v2.0.0-entrega2`): 76,6/100 en cuatro escenarios evaluados, cero eliminatorias, con limitaciones documentadas. E3 en desarrollo: sincronización externa integrada por PR #98, acreditación integral pendiente. Consultar [plan](docs/PLAN.md), [trazabilidad](docs/TRAZABILIDAD.md), [evaluación](docs/EVALUACION.md), [informe técnico](INFORME.md) y [matriz E3](docs/MATRIZ_MODELOS_E3.md).
 
 ## Preparación (Windows PowerShell)
 1. Obtener el [simulador oficial](https://github.com/NovitSoftware/academia2026-tp) en un directorio hermano `academia2026-tp`; usar revisión compatible con el contrato fijado en `pyproject.toml`. Levantar la planta en su directorio con `docker compose up -d`; verificar su LAN, broker y API. No levantar una segunda planta sobre redes/volúmenes habituales.
