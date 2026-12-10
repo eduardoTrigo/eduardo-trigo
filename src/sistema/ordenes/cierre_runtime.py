@@ -18,6 +18,7 @@ from pydantic import ValidationError
 from sistema.audio_service import descargar_audio
 from sistema.execution_budget import CorteEjecucion
 from sistema.mqtt_client import cliente_cierres
+from sistema.note_latency import medir
 from sistema.ordenes.cierre_ingreso import InboxCierres, ingresar_cierre
 from sistema.ordenes.cierre_modelos import DetalleCierre
 from sistema.ordenes.estados import TransicionInvalida
@@ -107,13 +108,14 @@ class WorkerCierres:
             self.inbox.actualizar(nota.id, "completada")
 
     def _preparar(self, nota, plan):
-        audio = self.descargar(nota.audio_url, plazo=8, limite_bytes=1_500_000)
-        if not 0 < validar_audio(audio) <= 45:
-            raise ValueError("Duración inválida para cierre")
-        texto = self.transcribir(audio).strip()
-        if not 0 < len(texto) <= 4096:
-            raise ValueError("Transcripción ausente o excesiva")
-        declaracion = self.extraer.extraer_cierre(nota.id, texto, plan)
+        with medir(nota.id, "preparar_cierre", orden_id=nota.orden_id):
+            audio = self.descargar(nota.audio_url, plazo=8, limite_bytes=1_500_000)
+            if not 0 < validar_audio(audio) <= 45:
+                raise ValueError("Duración inválida para cierre")
+            texto = self.transcribir(audio).strip()
+            if not 0 < len(texto) <= 4096:
+                raise ValueError("Transcripción ausente o excesiva")
+            declaracion = self.extraer.extraer_cierre(nota.id, texto, plan)
         return DetalleCierre(
             tecnico=nota.tecnico, empresa=nota.empresa, ts_nota=nota.ts, audio_url=nota.audio_url,
             audio_sha256=hashlib.sha256(audio).hexdigest(), fotos=tuple(nota.fotos), transcripcion=texto,

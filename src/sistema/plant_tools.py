@@ -5,12 +5,14 @@ from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from functools import cached_property
 from importlib.resources import files
+from time import monotonic
 from typing import NamedTuple
 
 import httpx
 from planta_contrato import EstadoOrden
 from pydantic import ValidationError
 
+from sistema.auditoria import ArgumentosTool, estado_error, registrar_paso
 from sistema.part_context import ClientePlanta
 from sistema.plant_tool_http import LectorPlanta
 from sistema.plant_tool_models import (
@@ -132,24 +134,41 @@ class CatalogoToolsPlanta:
         if not isinstance(nombre, str) or nombre not in self._tools:
             raise ErrorTool("tool_desconocida", "Tool de planta no autorizada")
         tool = self._tools[nombre]
+        inicio, resultado, consulta = monotonic(), "ok", None
+        try:
+            consulta = self._validar_entrada(tool, argumentos)
+            try:
+                salida = tool.ejecutar(consulta)
+            except (ValueError, TypeError, OverflowError):
+                raise ErrorTool("respuesta_invalida", "La fuente no cumple el contrato de salida") from None
+            return salida.model_dump(mode="json", exclude_unset=True)
+        except ErrorTool as error:
+            resultado = error.codigo
+            raise
+        except Exception as error:
+            resultado = type(error).__name__
+            raise
+        finally:
+            registrables = {campo: getattr(consulta, campo) for campo in ArgumentosTool.model_fields
+                            if consulta is not None and campo in type(consulta).model_fields}
+            registrar_paso(etapa="tool_planta", clase="herramienta", herramienta=nombre, argumentos=registrables,
+                           estado="ok" if resultado == "ok" else estado_error(resultado), resultado=resultado,
+                           duracion_ms=(monotonic() - inicio) * 1000)
+
+    @staticmethod
+    def _validar_entrada(tool, argumentos):
         try:
             if isinstance(argumentos, (str, bytes)):
                 if len(argumentos) > _MAX_BYTES_ARGUMENTOS or (
                     isinstance(argumentos, str) and len(argumentos.encode("utf-8")) > _MAX_BYTES_ARGUMENTOS
                 ):
                     raise ErrorTool("limite_excedido", "Argumentos JSON demasiado grandes")
-                consulta = tool.entrada.model_validate_json(argumentos)
-            else:
-                if not isinstance(argumentos, dict):
-                    raise ValueError("Se requiere un objeto")
-                consulta = tool.entrada.model_validate(argumentos)
+                return tool.entrada.model_validate_json(argumentos)
+            if not isinstance(argumentos, dict):
+                raise ValueError("Se requiere un objeto")
+            return tool.entrada.model_validate(argumentos)
         except (ValueError, OverflowError):
             raise ErrorTool("argumentos_invalidos", "Argumentos incompatibles con el contrato de la tool") from None
-        try:
-            resultado = tool.ejecutar(consulta)
-        except (ValueError, TypeError, OverflowError):
-            raise ErrorTool("respuesta_invalida", "La fuente no cumple el contrato de salida") from None
-        return resultado.model_dump(mode="json", exclude_unset=True)
 
     def _cliente(self) -> ClientePlanta:
         return ClientePlanta(self._destino, leer_json=self._leer_http)

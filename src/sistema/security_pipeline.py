@@ -31,10 +31,12 @@ def analizar_nota(
 
     with medir(nota_id, "descarga_http"):
         audio = descargar_audio(audio_url)
-    with medir(nota_id, "stt"):
+    identidad = getattr(motor, "identidad_auditoria", None)
+    with medir(nota_id, "stt", clase="inferencia", **(identidad if isinstance(identidad, dict) else {})):
         texto = transcribir_audio(audio, motor)
 
-    condiciones = detectar_condiciones_inseguras(texto)
+    with medir(nota_id, "detectar_seguridad", clase="determinista"):
+        condiciones = detectar_condiciones_inseguras(texto)
 
     return ResultadoAnalisis(
         texto=texto,

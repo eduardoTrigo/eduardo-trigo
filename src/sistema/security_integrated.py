@@ -17,12 +17,14 @@ import threading
 from functools import partial
 from pathlib import Path
 
+from sistema.auditoria import diario_desde_entorno
 from sistema.b1_event_store import AlmacenEventosB1
 from sistema.b1_event_worker import WorkerEventosB1
 from sistema.b1_evidence import EnriquecedorB1
 from sistema.estado_operativo import MonitorEstadoOperativo
 from sistema.mqtt_client import conectar_mqtt, ejecutar_heartbeat, retomar_ingreso
 from sistema.mqtt_session import sesion_durable
+from sistema.note_latency import marca, registrar
 from sistema.note_store import AlmacenNotas
 from sistema.security_outbox import OutboxSeguridad
 from sistema.persistent_ingress import crear_entrada_persistente
@@ -55,6 +57,7 @@ logger = logging.getLogger(__name__)
 
 
 def main():
+    inicio_agente = marca()
     logger.info("Iniciando seguridad integrada PIA-3")
     ruta_modelo = ruta_modelo_operativo()
 
@@ -181,8 +184,15 @@ def main():
 
         logger.info("Cargando motor Whisper desde %s", ruta_modelo)
         logging.getLogger("sistema.whisper_adapter").setLevel(logging.WARNING)
-        whisper = WhisperLocal(modelo=str(ruta_modelo), solo_local=True)
-        motor = TranscripcionPrioritaria(whisper, almacen.hay_seguridad_lista)
+        inicio_whisper = marca()
+        identidad_stt = {"modelo": "whisper", "revision_modelo": ruta_modelo.name}
+        try:
+            whisper = WhisperLocal(modelo=str(ruta_modelo), solo_local=True)
+        except Exception as error:
+            registrar(None, "carga_whisper", inicio=inicio_whisper, resultado=type(error).__name__, **identidad_stt)
+            raise
+        registrar(None, "carga_whisper", inicio=inicio_whisper, **identidad_stt)
+        motor = TranscripcionPrioritaria(whisper, almacen.hay_seguridad_lista, identidad_auditoria=identidad_stt)
         logger.info("Motor Whisper disponible (%s)", ruta_modelo.name)
         planta_partes = ClientePlanta(planta.url)
         modelo = None
@@ -236,6 +246,7 @@ def main():
             worker_publicacion_b1.iniciar()
 
         logger.info("Sistema integrado iniciado")
+        registrar(None, "arranque_agente", inicio=inicio_agente)
 
         while not detener_sistema.wait(0.5):
             retomar_ingreso(cliente)
@@ -333,4 +344,5 @@ def ejecutar(argumentos: list[str]) -> None:
 
 if __name__ == "__main__":
     signal.signal(signal.SIGTERM, signal.default_int_handler)
-    ejecutar(sys.argv[1:])
+    with diario_desde_entorno():
+        ejecutar(sys.argv[1:])

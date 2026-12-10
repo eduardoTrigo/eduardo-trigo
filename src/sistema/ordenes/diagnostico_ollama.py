@@ -13,6 +13,7 @@ from time import monotonic
 
 import httpx
 
+from sistema.auditoria import estado_error, registrar_paso
 from sistema.context_builder import _SENSIBLE, _estimar_tokens
 from sistema.execution_budget import CorteEjecucion
 from sistema.ordenes.configuracion_modelo import CONTROL_HISTORICO, ConfiguracionModeloLocal, normalizar_endpoint_ollama
@@ -20,12 +21,11 @@ from sistema.ordenes.diagnostico_modelos import (
     DecisionCompacta, ErrorInferencia, HipotesisBreve, JuicioBreve, RevisionCompacta, SeleccionCausal, TrazaInferencia,
 )
 from sistema.ordenes.persistencia import huella
-from sistema.part_ollama import _conteo, _json, _objeto_sin_duplicados
+from sistema.part_ollama import _conteo, _json, _objeto_sin_duplicados, metricas_ollama
 
 
 logger = logging.getLogger(__name__)
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
-_METRICAS_NS = ("total_duration", "load_duration", "prompt_eval_duration", "eval_duration")
 
 
 @dataclass(frozen=True)
@@ -252,9 +252,7 @@ class DiagnosticoOllama:
             traza = traza.model_copy(update={
                 "entrada_real": _conteo(respuesta.get("prompt_eval_count")),
                 "salida_real": _conteo(respuesta.get("eval_count")),
-                "metricas_ollama_ns": {campo: valor for campo in _METRICAS_NS if (
-                    type(valor := respuesta.get(campo)) is int and 0 <= valor < 2**63
-                )},
+                "metricas_ollama_ns": metricas_ollama(respuesta),
             })
             if monotonic() >= plazo:
                 raise TimeoutError
@@ -284,6 +282,11 @@ class DiagnosticoOllama:
             "modelo_verificado": verificado["modelo"] if verificado else None,
         })
         logger.info("inferencia correlation_id=%s traza=%s", correlation_id, traza.model_dump_json())
+        registrar_paso(correlation_id=correlation_id, etapa=traza.etapa, clase="inferencia", resultado=motivo,
+                       estado="ok" if motivo == "ok" else estado_error(motivo), duracion_ms=traza.duracion_ms,
+                       modelo=traza.modelo, revision_modelo=traza.artefacto, version_runtime=traza.version,
+                       tokens_entrada_reales=traza.entrada_real, tokens_salida_reales=traza.salida_real,
+                       **{campo + "_ns": valor for campo, valor in traza.metricas_ollama_ns.items()})
         if motivo != "ok":
             raise ErrorInferencia(motivo, traza)
         return resultado, traza

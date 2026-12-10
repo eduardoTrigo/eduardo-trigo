@@ -4,6 +4,7 @@ import argparse
 import logging
 from math import isfinite
 import os
+import signal
 from datetime import datetime, timedelta, timezone
 from functools import partial
 from pathlib import Path
@@ -14,9 +15,11 @@ from time import monotonic, sleep
 from psycopg import OperationalError
 from pydantic import AwareDatetime, model_validator
 
+from sistema.auditoria import diario_desde_entorno
 from sistema.b1_event_store import AlmacenEventosB1
 from sistema.contexto_diagnostico_lecturas import LecturasDiagnostico
 from sistema.execution_budget import CorteEjecucion
+from sistema.note_latency import marca, registrar
 from sistema.note_store import AlmacenNotas
 from sistema.ollama_contratos import DIGEST, VENTANA_OPERATIVA
 from sistema.ordenes.acreditacion import AcreditadorOperativo, AporteRegistrado, HechosOperativos, ResultadoAcreditacion
@@ -262,12 +265,18 @@ def _autoridad_runtime(ahora):
 
 
 def _intentar_precarga(motor: DiagnosticoOllama) -> bool:
+    inicio = marca()
     try:
         residencia = motor.precargar()
     except CorteEjecucion as error:
         logger.warning("Precarga de Ollama fallida: %s. El ingreso B1 continúa disponible", error.motivo)
+        registrar(None, "precarga_ollama", inicio=inicio, resultado=error.motivo)
         return False
     logger.info("Residencia de Ollama comprobada: %s", residencia)
+    cfg = getattr(motor, "configuracion", None)
+    identidad = {campo: valor for campo, atributo in (("modelo", "etiqueta"), ("revision_modelo", "digest"),
+                 ("version_runtime", "version_runtime")) if isinstance(valor := getattr(cfg, atributo, None), str)}
+    registrar(None, "precarga_ollama", inicio=inicio, **identidad)
     return True
 
 
@@ -427,4 +436,9 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    with diario_desde_entorno():
+        try:
+            main()
+        except KeyboardInterrupt:
+            pass

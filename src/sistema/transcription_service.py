@@ -58,10 +58,11 @@ def transcribir_audio(
 class TranscripcionPrioritaria:
     """Comparte el motor local con tablet cuando el worker de seguridad está libre."""
 
-    def __init__(self, motor, hay_seguridad: Callable[[], bool]):
+    def __init__(self, motor, hay_seguridad: Callable[[], bool], *, identidad_auditoria=None):
         self._motor = motor
         self._hay_seguridad = hay_seguridad
         self._motor_en_uso = Lock()
+        self.identidad_auditoria = identidad_auditoria or {}
 
     def transcribir(self, audio: bytes) -> str:
         with self._motor_en_uso:

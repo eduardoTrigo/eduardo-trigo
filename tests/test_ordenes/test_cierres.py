@@ -13,6 +13,8 @@ import httpx
 import pytest
 from planta_contrato import EstadoOrden, NotaCierre, NotaRecorrida, Topicos
 
+from sistema.auditoria import diario_desde_entorno
+from sistema.auditoria_postgres import leer_diario
 from sistema.mqtt_client import cliente_cierres
 from sistema.note_store import AlmacenNotas
 from sistema.ordenes.certificacion import (
@@ -167,6 +169,8 @@ def test_mqtt_confirma_despues_de_sqlite_y_reentrega_si_falla(tmp_path):
 
 def test_cadena_langchain_y_reinicio_del_worker(tmp_path, monkeypatch):
     monkeypatch.setenv("PIA3_ORDENES_MODELO", "historico-compacto")
+    ruta_auditoria = tmp_path / "auditoria.jsonl"
+    monkeypatch.setenv("PIA3_AUDITORIA_RUTA", str(ruta_auditoria))
     nota = NotaCierre(id="C-2", orden_id="OT-1", tecnico="Ana", empresa="Servipat", ts=registro().inicio_trabajo,
                       audio_url="/media/audios/C-2.wav", fotos=["/media/fotos/fin.jpg"])
     inbox = InboxCierres(tmp_path / "notas.sqlite3")
@@ -188,6 +192,7 @@ def test_cadena_langchain_y_reinicio_del_worker(tmp_path, monkeypatch):
         consulta.append(request.url.path)
         return httpx.Response(200, json={
             "model": MODELO, "done": True, "done_reason": "stop", "eval_count": 88,
+            "prompt_eval_count": 103, "eval_duration": 5_000_000_000,
             "message": {"role": "assistant", "content": declaracion().model_dump_json()},
         })
 
@@ -201,7 +206,8 @@ def test_cadena_langchain_y_reinicio_del_worker(tmp_path, monkeypatch):
     servicio.registrar_cierre.side_effect = [AprobacionSinPublicar(), SimpleNamespace(bloqueo=None)]
     motor = Mock(return_value=texto)
     agente = AgenteCierre("http://127.0.0.1:11434", transporte=httpx.MockTransport(ollama))
-    WorkerCierres(inbox, servicio, motor, agente, descargar=lambda *a, **k: wav.getvalue()).procesar(nota)
+    with diario_desde_entorno():
+        WorkerCierres(inbox, servicio, motor, agente, descargar=lambda *a, **k: wav.getvalue()).procesar(nota)
     assert inbox.estado(nota.id) == "espera_aprobacion_publicada"
     detalle = inbox.detalle(nota.id)
     assert detalle.fotos == tuple(nota.fotos)
@@ -210,6 +216,12 @@ def test_cadena_langchain_y_reinicio_del_worker(tmp_path, monkeypatch):
     WorkerCierres(relanzado, servicio, motor, agente).procesar(nota)
     assert relanzado.estado(nota.id) == "completada"
     assert motor.call_count == len(consulta) == 1
+    inferencia, validacion, preparacion = leer_diario(ruta_auditoria, [0])
+    assert inferencia.etapa == "metricas_ollama_cierre" and inferencia.nota_id == nota.id
+    assert inferencia.tokens_entrada_reales == 103 and inferencia.tokens_salida_reales == 88
+    assert inferencia.eval_duration_ns == 5_000_000_000 and inferencia.estado == "ok"
+    assert validacion.etapa == "validacion_cierre" and preparacion.orden_id == nota.orden_id
+    assert texto.encode() not in ruta_auditoria.read_bytes()
 
 
 def test_extraccion_de_cierre_no_retiene_ingreso_de_seguridad(tmp_path):
