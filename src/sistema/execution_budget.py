@@ -10,6 +10,8 @@ from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from sistema.auditoria import estado_error, registrar_paso, sanear_argumentos
+
 
 logger = logging.getLogger(__name__)
 Conteo = Annotated[int, Field(ge=0)]
@@ -198,13 +200,31 @@ class ControlEjecucion:
         self.medir()
 
     def traza(self, etapa, resultado, *, inicio=None, herramienta=None, argumentos=None):
+        ahora = datetime.now(timezone.utc)
+        duracion = round((self.reloj() - (self.inicio if inicio is None else inicio)) * 1000, 2)
+        argumentos = sanear_argumentos(argumentos)
         logger.info("parte_runtime %s", json.dumps({
             "nota_id": self.nota_id, "ejecucion_id": self.id, "etapa": etapa, "resultado": resultado,
-            "ts_utc": datetime.now(timezone.utc).isoformat(),
+            "ts_utc": ahora.isoformat(),
             "modo": self.modo, "modelo": self.modelo, "revision_modelo": self.revision_modelo, "costo": None,
-            "herramienta": herramienta, "argumentos": argumentos,
-            "duracion_ms": round((self.reloj() - (self.inicio if inicio is None else inicio)) * 1000, 2),
+            "herramienta": herramienta,
+            "argumentos": argumentos.model_dump(mode="json", exclude_none=True) if argumentos else None,
+            "duracion_ms": duracion,
             "restante_ms": int(self.restante() * 1000),
             "consumo": self.consumo.model_dump(), "motivo": self.motivo, "fallback": self.fallback,
             "intentos_sin_conteo_modelo": self.consumo.intentos_modelo - self.consumo.usos_modelo_medidos,
         }, ensure_ascii=True))
+        motivo = self.motivo or self.fallback
+        estado = "ok"
+        if motivo or resultado not in {"ok", "nota", "operador", "persistido", "sin_cambios"}:
+            estado = estado_error(motivo or resultado)
+        if etapa == "fallback_determinista" or etapa == "cierre" and self.estado == "revision_manual":
+            if estado != "timeout":
+                estado = "abstencion"
+            motivo = motivo or self.estado
+        clase = "herramienta" if herramienta else "inferencia" if etapa == "proponer_extraccion" else "determinista"
+        registrar_paso(nota_id=self.nota_id, correlation_id=self.id, etapa=etapa, ts_utc=ahora, clase=clase,
+                       resultado=motivo or resultado, estado=estado, duracion_ms=duracion,
+                       herramienta=herramienta, argumentos=argumentos,
+                       modelo=self.modelo if clase == "inferencia" else None,
+                       revision_modelo=self.revision_modelo if clase == "inferencia" else None)

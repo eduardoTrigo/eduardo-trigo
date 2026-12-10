@@ -32,6 +32,7 @@ services:
 
       # Base persistente SQLite
       PIA3_DB_PATH: /app/data_runtime/seguridad.sqlite3
+      PIA3_AUDITORIA_RUTA: /app/data_runtime/auditoria-agente.jsonl
 
       # Memoria conversacional (rol de aplicación)
       POSTGRES_HOST: ${POSTGRES_HOST:-postgres}
@@ -121,6 +122,7 @@ services:
       - ./infra/postgres/002-memoria.sql:/docker-entrypoint-initdb.d/002-memoria.sql:ro
       - ./infra/postgres/003-rag.sql:/docker-entrypoint-initdb.d/003-rag.sql:ro
       - ./infra/postgres/004-ordenes.sql:/docker-entrypoint-initdb.d/004-ordenes.sql:ro
+      - ./infra/postgres/005-auditoria.sql:/docker-entrypoint-initdb.d/005-auditoria.sql:ro
     healthcheck:
       test:
         - CMD-SHELL
@@ -148,6 +150,7 @@ services:
     labels:
       academia.planta: "pc"
     environment:
+      PIA3_AUDITORIA_RUTA: /app/data_runtime/auditoria-ordenes.jsonl
       POSTGRES_HOST: postgres
       POSTGRES_DB: ${POSTGRES_DB:-pia3}
       POSTGRES_USER: ${POSTGRES_USER:-pia3_app}

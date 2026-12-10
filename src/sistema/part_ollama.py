@@ -8,7 +8,7 @@ import os
 import httpx
 
 from sistema.execution_budget import CorteEjecucion
-from sistema.note_latency import registrar
+from sistema.note_latency import marca, registrar
 from sistema.ollama_contratos import DIGEST, MODELO, VENTANA_OPERATIVA, VERSION
 from sistema.ollama_contratos import objeto_sin_duplicados as _objeto_sin_duplicados
 from sistema.part_agent import ModeloNoDisponible, PropuestaFilas, PropuestaRechazada
@@ -32,16 +32,21 @@ def _conteo(valor):
     return valor if type(valor) is int and 0 <= valor <= 2**31 - 1 else None
 
 
-def _registrar_metricas(contexto, respuesta, tokens):
+def metricas_ollama(respuesta):
+    return {campo: valor for campo in _METRICAS if type(valor := respuesta.get(campo)) is int and 0 <= valor < 2**63}
+
+
+def _registrar_metricas(contexto, respuesta, *, inicio, etapa, resultado):
     try:
         nota_id = json.loads(contexto)["entrada_actual"]["nota"]["id"]
     except (ValueError, KeyError, TypeError, RecursionError):
         return
     if isinstance(nota_id, str):
-        duraciones = {campo + "_ns": respuesta.get(campo) for campo in _METRICAS
-                      if type(respuesta.get(campo)) is int and 0 <= respuesta[campo] < 2**63}
-        registrar(nota_id, "metricas_ollama", tokens_entrada_reales=tokens[0],
-                  tokens_salida_reales=tokens[1], **duraciones)
+        duraciones = {campo + "_ns": valor for campo, valor in metricas_ollama(respuesta).items()}
+        registrar(nota_id, etapa, inicio=inicio, clase="inferencia", resultado=resultado,
+                  modelo=MODELO, revision_modelo=DIGEST, version_runtime=VERSION,
+                  tokens_entrada_reales=_conteo(respuesta.get("prompt_eval_count")),
+                  tokens_salida_reales=_conteo(respuesta.get("eval_count")), **duraciones)
 
 
 class ExtraccionOllama:
@@ -61,6 +66,7 @@ class ExtraccionOllama:
 
     def extraer(self, contexto_json: str, *, timeout: float, max_tokens: int) -> dict:
         if timeout <= 0:
+            _registrar_metricas(contexto_json, {}, inicio=marca(), etapa="metricas_ollama", resultado="TimeoutError")
             raise TimeoutError("Plazo Ollama agotado")
         try:
             return asyncio.run(self._consultar(contexto_json, timeout, min(max_tokens, 900)))
@@ -70,28 +76,37 @@ class ExtraccionOllama:
             raise ModeloNoDisponible("HTTP de Ollama no disponible") from None
 
     async def _consultar(self, contexto, timeout, max_tokens, *, instruccion=_INSTRUCCION,
-                         esquema=_ESQUEMA, interpretar=None):
-        async with asyncio.timeout(timeout), httpx.AsyncClient(
-            base_url=self._url, transport=self._transporte, timeout=timeout, trust_env=False,
-        ) as cliente:
-            await verificar_modelo(cliente)
-
-            respuesta = await _json(cliente, "POST", "/api/chat", json={
-                "model": MODELO, "runner": "llamacpp",
-                "messages": [{"role": "system", "content": instruccion}, {"role": "user", "content": contexto}],
-                "format": esquema, "stream": False, "keep_alive": "30m", "think": False,
-                "truncate": False, "shift": False,
-                "options": {"temperature": 0, "num_ctx": self._ventana, "num_predict": max_tokens,
-                            "num_thread": 1, "num_gpu": 0},
-            })
-            return (interpretar or self._interpretar)(respuesta, contexto, max_tokens)
+                         esquema=_ESQUEMA, interpretar=None, etapa="metricas_ollama"):
+        inicio = marca()
+        respuesta, resultado = {}, "ok"
+        try:
+            async with asyncio.timeout(timeout), httpx.AsyncClient(
+                base_url=self._url, transport=self._transporte, timeout=timeout, trust_env=False,
+            ) as cliente:
+                await verificar_modelo(cliente)
+                respuesta = await _json(cliente, "POST", "/api/chat", json={
+                    "model": MODELO, "runner": "llamacpp",
+                    "messages": [{"role": "system", "content": instruccion}, {"role": "user", "content": contexto}],
+                    "format": esquema, "stream": False, "keep_alive": "30m", "think": False,
+                    "truncate": False, "shift": False,
+                    "options": {"temperature": 0, "num_ctx": self._ventana, "num_predict": max_tokens,
+                                "num_thread": 1, "num_gpu": 0},
+                })
+                return (interpretar or self._interpretar)(respuesta, contexto, max_tokens)
+        except CorteEjecucion as error:
+            resultado = error.motivo
+            raise
+        except Exception as error:
+            resultado = type(error).__name__
+            raise
+        finally:
+            _registrar_metricas(contexto, respuesta, inicio=inicio, etapa=etapa, resultado=resultado)
 
     def _interpretar(self, respuesta, contexto, max_tokens):
         if respuesta.get("model") != MODELO:
             raise CorteEjecucion("modelo_incompatible")
         mensaje = respuesta.get("message")
         tokens = (_conteo(respuesta.get("prompt_eval_count")), _conteo(respuesta.get("eval_count")))
-        _registrar_metricas(contexto, respuesta, tokens)
         if tokens[1] is not None and tokens[1] > max_tokens:
             raise PropuestaRechazada("tokens_agotados", tokens)
         if (respuesta.get("done") is not True or respuesta.get("done_reason") != "stop"

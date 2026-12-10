@@ -5,6 +5,8 @@ Sistema agéntico de planta de inyección: parte de recorrida por voz, detecció
 ## Estado
 E1 versionada (`v1.0.0-entrega1`). E2 publicada (`v2.0.0-entrega2`): 76,6/100 en cuatro escenarios evaluados, cero eliminatorias, con limitaciones documentadas. E3 en desarrollo: sincronización externa integrada por PR #98, acreditación integral pendiente. Consultar [plan](docs/PLAN.md), [trazabilidad](docs/TRAZABILIDAD.md), [evaluación](docs/EVALUACION.md), [informe técnico](INFORME.md) y [matriz E3](docs/MATRIZ_MODELOS_E3.md).
 
+Los resultados históricos, costos energéticos parametrizados y medidas pendientes se resumen en [Recursos y costos E3-R02](docs/MATRIZ_MODELOS_E3.md#10-recursos-y-costos-e3-r02).
+
 ## Preparación (Windows PowerShell)
 1. Obtener el [simulador oficial](https://github.com/NovitSoftware/academia2026-tp) en un directorio hermano `academia2026-tp`; usar revisión compatible con el contrato fijado en `pyproject.toml`. Levantar la planta en su directorio con `docker compose up -d`; verificar su LAN, broker y API. No levantar una segunda planta sobre redes/volúmenes habituales.
 2. En este repo usar Python 3.12 como en CI. Instalar dependencias con constraints (ver [DevSecOps](docs/DEVSECOPS.md)). Preparar `.env` desde `.env.example` con contraseñas de administración/aplicación distintas. No versionar secretos.

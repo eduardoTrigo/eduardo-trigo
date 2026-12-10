@@ -11,6 +11,7 @@ from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.runnables import RunnableLambda
 from langsmith import tracing_context
 
+from sistema.auditoria import correlacionar
 from sistema.context_builder_models import EntradaCasoDiagnostico
 from sistema.contexto_diagnostico import CORPUS_DIAGNOSTICO
 from sistema.ordenes.catalogo import TareaCatalogo, cargar_catalogo_ordenes, consolidar_repuestos
@@ -499,7 +500,8 @@ class AdaptadorDiagnostico:
         return contexto is not None and contexto.contraste is not None and contexto.contraste.tipo == "instrumento"
 
     def contextualizar(self, caso, evidencia, plazo, **opciones):
-        contexto = self.lecturas.contextualizar(caso, evidencia, plazo, **opciones)
+        with correlacionar(caso.correlation_id):
+            contexto = self.lecturas.contextualizar(caso, evidencia, plazo, **opciones)
         entrada = _entrada(caso, contexto)
         if entrada is None:
             return contexto

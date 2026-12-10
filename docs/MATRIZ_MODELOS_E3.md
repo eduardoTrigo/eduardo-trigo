@@ -137,8 +137,7 @@ de diagnostico. PostgreSQL permanece como persistencia principal.
 - Sincronizacion externa: metadatos por proxy oficial, PR #98.
   La sincronizacion no ejecuta inferencia ni autoriza ordenes.
 
-Estas son las rutas existentes; E3-R02 debe comprobar su
-cobertura y registrar los recursos y decisiones faltantes.
+E3-R02 conserva estas rutas. El perfil compacto comparte contexto de 4096 tokens y `keep_alive: 30m` entre partes, diagnóstico y cierre. Las lecturas del parte reutilizan el catálogo y las series consultadas dentro de cada turno. El diagnóstico limita el contexto por presupuesto y usa FTS en la ruta operativa. En #94 se observaron 18,024 s y 1,788 s para dos abstenciones con contexto compatible con caché. Esa observación corresponde a un ensayo dirigido, con efecto incremental de caché ND. [Evidencia de #94](EVALUACION.md#e2-r02-y-r05--ensayos-dirigidos-del-issue-94)
 
 ## 8. Evidencias y reproducibilidad
 
@@ -168,8 +167,8 @@ Dataset de contexto versionado:
 - Memoria y calidad desagregadas por tarea cuando figuran ND.
 - WER/CER y cobertura suficiente de respuestas y cierres.
 - Tokens/s, recursos agregados y arranque del candidato actual.
-- Costo operativo por nota, orden y 1000 notas.
-- Registro persistido y consultable de cada decision.
+- Energía y costos completos por nota, orden y 1.000 notas con potencia y tarifa verificadas.
+- Verificación de la migración y del recorrido de auditoría hasta PostgreSQL en laboratorio aislado.
 - Integracion oficial de sincronizacion, corte y recuperacion.
 - Reconocimiento visual local valido.
 
@@ -177,5 +176,25 @@ E3-R02 concentra las mediciones y trazas faltantes.
 E3-R04 concentra la evaluacion integral.
 Los resultados negativos no se convierten en aprobaciones.
 
-Issue #99: matriz y seleccion consolidadas; acreditacion
-completa de todas las mediciones pendiente.
+Issue #99: matriz y selección consolidadas. El issue #101 agrega la instrumentación y el procedimiento de medición.
+
+## 10. Recursos y costos E3-R02
+
+| Medición | Evidencia histórica disponible | Candidato #101 |
+|---|---|---|
+| CPU y RAM de planta | Cuota de 4 CPU y 7.616 MiB sin GPU. Una muestra agregada de aproximadamente 3,95 GiB para los cinco servicios en E2-R01. CPU consumida ND. | Cuotas conservadas en Compose. Consumo agregado ND. |
+| Latencia por nota | STT de 22 audios p50 4,905 s y p95 5,837 s. Alerta S1 de extremo a extremo 7,680 s en una muestra de E2-R01. | Recepción, STT, salida del parte y PUBACK registrados. Distribución real ND. |
+| Tokens de generación | Qwen Q8_0, una solicitud caliente de 64 tokens a 5,14 tok/s. F07 dirigido, dos inferencias de 18,500 y 19,258 s de solicitud. | Captura de `eval_count` y `eval_duration` en extracción, diagnóstico, reviewer y cierre. Tasa con inferencia real ND. |
+| Carga y recuperación | Precarga de 32,629 s desde volumen Docker en E2-R01. Recuperación dirigida de estado e identidad en F3 de #94. Tiempo de arranque tras apagón ND. | Marcas de carga de Whisper, precarga de Ollama y workers iniciados. Medición conjunta y tras apagón ND. |
+
+La tasa de salida es `eval_count × 10⁹ / eval_duration` con duración positiva en ns. Se conserva como ND si falta un contador. Latencia HTTP, validación y tiempo de carga son otras medidas. Para un ensayo se informan muestras, errores y timeouts por ruta, versión/digest del modelo e ID de imagen.
+
+El costo de API de inferencia local es **0** por nota, por orden y para 1.000 notas. Para energía usar `costo = P × t × T / 3.600.000`, con `P` potencia media en W, `t` duración en s y `T` tarifa en moneda por kWh. Para 1.000 notas de mezcla conocida se multiplica por 1.000 el costo medio de esa mezcla. La estimación siguiente conserva `P` y `T` como parámetros porque la evidencia no contiene vatímetro ni tarifa aplicable.
+
+| Unidad | Duración de referencia | Energía de referencia (kWh) | Costo energético de referencia |
+|---|---|---|---|
+| Una nota S1 | 7,680 s en E2-R01 | `0,0000021333 × P_nota` | `0,0000021333 × P_nota × T` |
+| Una orden F07, solo inferencias | 18,500 + 19,258 = 37,758 s en #94 | `0,0000104883 × P_orden` | `0,0000104883 × P_orden × T` |
+| 1.000 notas con la misma duración S1 | 7.680 s proyectados | `0,0021333 × P_nota` | `0,0021333 × P_nota × T` |
+
+La proyección de 1.000 notas supone ejecución secuencial, potencia media constante y la duración de una única muestra. El costo energético de una orden completa queda ND. Con medición de potencia incremental restar la potencia de reposo; si solo se dispone de potencia total, declarar qué servicios y tiempo en espera incluye. Hardware, mano de obra y mantenimiento quedan fuera de esta estimación de energía. [Procedimiento y evidencia](EVALUACION.md#e3-r02--auditoría-y-medición)

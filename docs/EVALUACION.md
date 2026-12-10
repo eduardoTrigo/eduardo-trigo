@@ -559,3 +559,128 @@ docker compose @plantaE3 exec -T broker mosquitto_sub -t sistema/estado -C 1 -W 
 Recibidos-E3
 # Set-EnlaceE3 0 para el corte, Set-EnlaceE3 1 para recuperar.
 ```
+
+## E3-R02 — Auditoría y medición
+
+Issue #101, base `3843c04`, con `a181ffc` y PR #98. Cobertura implementada sobre los puntos de medición existentes:
+
+| Carril | Registro disponible |
+|---|---|
+| Recorrida y seguridad | Recepción, persistencia e ingreso, descarga, Whisper, detección determinista y acuses MQTT por nota. Whisper carece de conteo real de tokens en esta interfaz. |
+| Parte | Pasos de presupuesto, fuentes consultadas, fallback y cierre de turno por nota e ID de ejecución. Ollama informa tokens y duraciones en su registro de inferencia separado. |
+| Órdenes | Tools que pasan por el catálogo central, pasos del workflow y trazas Ollama de diagnóstico, corrección y reviewer, por `correlation_id`. Las consultas documentales que llaman directamente al lector y las transiciones humanas de la Central quedan fuera del diario. |
+| Cierre | Tiempo de preparación por nota y orden, respuesta o fallo de Ollama con los contadores disponibles y validación estructurada. Persistencia y autoridad conservadas en el ingreso y servicio de cierres. |
+| Arranque | Whisper, precarga de Ollama y agente integrado listo. El límite de recursos configurado permanece en Compose. |
+
+Cada registro distingue medición, herramienta, ruta determinista o inferencia, y estado de éxito, error, timeout o abstención. El costo de API local es cero. La auditoría usa una lista cerrada de argumentos técnicos, sin consulta libre, contenido de resultados, transcripciones, audio, prompts ni credenciales. Las métricas de una solicitud fallida reflejan lo recibido del motor. Una llamada sin respuesta carece de conteos. El diario complementa las transacciones y checkpoints de negocio. Las trazas anteriores a habilitarlo, la clasificación B1 detallada, las lecturas fuera de los puntos instrumentados y las acciones humanas permanecen en sus mecanismos existentes.
+
+El agente y el worker de órdenes escriben diarios JSONL separados en `pia3_datos`. Los productores entregan a una cola acotada sin esperar disco ni PostgreSQL. El escritor anexa y sincroniza lotes de hasta 32 líneas. Ante fallo de disco retiene el lote, reintenta cada 5 s y advierte si la cola se llena. Un corte brusco puede perder la cola residente o el lote todavía sin sincronizar. La importación omite y cuenta los fragmentos inválidos y usa la huella del registro canónico como clave, por lo que se puede reanudar sobre todo el archivo. Cuando la base falla se preserva el diario. El tamaño y la retención de esos archivos requieren seguimiento durante una operación prolongada.
+
+Validación del 10/12/2026 con Python 3.12.10. La selección focalizada inicial dio 291 aprobadas, 23 omitidas por integraciones PostgreSQL y dos fallos en la fixture documental y en la instrumentación de un doble de precarga. Tras corregir ambos, la selección de auditoría, cierre y arranque dio 16 aprobadas y una omitida. Los ensayos usaron archivos locales y transporte Ollama simulado. Se observó reapertura del diario, clave estable, saneamiento, éxito y timeout de inferencia, captura de métricas de cierre y confirmación local de alerta con el diario indisponible. Ruff, `git diff --check` y los tres perfiles Compose pasaron. El motor Linux de Docker Desktop denegó el acceso. La migración en PostgreSQL real, las consultas sobre datos importados y las medidas reales del candidato quedan pendientes de ejecución.
+
+### Migración y consulta en el laboratorio existente
+
+PostgreSQL ejecuta `005-auditoria.sql` al inicializar un volumen nuevo. Para un volumen ya inicializado del laboratorio, aplicar explícitamente el archivo por stdin, con el rol administrador existente y sin reinicializar la base. Repetir el comando una vez en ese volumen de prueba para comprobar idempotencia. Este procedimiento requiere que los servicios y volúmenes correspondan al laboratorio autorizado.
+
+```powershell
+$proyectoE3 = '<proyecto aislado del alumno>'
+$alumnoR02 = @('-p', $proyectoE3, '--env-file', '<archivo de entorno del laboratorio>')
+Get-Content -Raw infra/postgres/005-auditoria.sql |
+    docker compose @alumnoR02 exec -T postgres sh -ec 'exec psql -X -U $POSTGRES_USER -d $POSTGRES_DB'
+if ($LASTEXITCODE -ne 0) { throw 'Falló la migración 005' }
+@'
+\set ON_ERROR_STOP on
+\getenv app_user PIA3_POSTGRES_APP_USER
+SELECT to_regclass('auditoria.paso') IS NOT NULL AS tabla,
+       has_schema_privilege(:'app_user', 'auditoria', 'USAGE') AS acceso,
+       has_table_privilege(:'app_user', 'auditoria.paso', 'SELECT') AS leer,
+       has_table_privilege(:'app_user', 'auditoria.paso', 'INSERT') AS importar,
+       NOT has_table_privilege(:'app_user', 'auditoria.paso', 'UPDATE') AS inmutable_para_app,
+       NOT has_table_privilege(:'app_user', 'auditoria.paso', 'DELETE') AS conserva_registro;
+SELECT huella = ordenes.huella_esquema() AS huella_ordenes_valida FROM ordenes.esquema WHERE version = 1;
+'@ | docker compose @alumnoR02 exec -T postgres sh -ec 'exec psql -X -U $POSTGRES_USER -d $POSTGRES_DB'
+```
+
+Con la imagen E3-R03 ya disponible, preparar un candidato sobre ella y actualizar solo los productores en el laboratorio. Conservar las dependencias, los modelos y la configuración existentes. Después de que ambos carriles hayan generado trazas legítimas, importar los diarios y repetir la importación. En una ventana sin escritura concurrente, la segunda ejecución informa cero insertadas y las filas anteriores como repetidas.
+
+```powershell
+docker image inspect pia3-e3-r03:local --format '{{.Id}}'
+if ($LASTEXITCODE -ne 0) { throw 'Falta la imagen local de E3-R03' }
+$env:PIA3_AGENTE_IMAGEN = 'pia3-e3-r02:local'
+@'
+FROM pia3-e3-r03:local
+COPY src/ /candidato/
+ENV PYTHONPATH=/candidato
+'@ | docker build --pull=false --network=none -f - -t $env:PIA3_AGENTE_IMAGEN .
+if ($LASTEXITCODE -ne 0) { throw 'Falló la construcción local' }
+docker compose @alumnoR02 up -d --no-build --pull never --no-deps agente-planta ordenes-operativo
+docker compose @alumnoR02 exec -T agente-planta python -m sistema.auditoria_postgres importar `
+    /app/data_runtime/auditoria-agente.jsonl /app/data_runtime/auditoria-ordenes.jsonl
+docker compose @alumnoR02 exec -T agente-planta python -m sistema.auditoria_postgres consultar `
+    --nota-id '<id de nota legítima>' --desde '2026-12-10T00:00:00-03:00' --limite 100
+docker compose @alumnoR02 exec -T agente-planta python -m sistema.auditoria_postgres consultar `
+    --correlation-id '<id del incidente>' --etapa diagnostico --limite 20
+```
+
+Si la terminal ya tiene acceso de aplicación a un PostgreSQL aislado con la migración aplicada, el ensayo de filtros combinados y reimportación usa `PIA3_AUDITORIA_POSTGRES_INTEGRATION=1` y el `POSTGRES_*` de ese entorno. Ejecutar `.venv/Scripts/python.exe -m pytest -q tests/test_auditoria.py` allí. Los fixtures de esta prueba son exclusivos del laboratorio de integración.
+
+### Procedimiento para la única medición conjunta de E3-R04
+
+Capturar varias muestras durante la ventana de operación con el mismo conjunto de contenedores de planta. Este ejemplo toma 20 muestras, informa CPU en núcleos equivalentes con `100 % = 1 CPU` y suma la RAM por instante. `docker stats` en Linux excluye caché inactiva de su memoria mostrada. Identificar las imágenes, fechas y reinicios del mismo conjunto.
+
+```powershell
+$idsE3 = @(docker ps --filter "label=com.docker.compose.project=$proyectoE3" `
+    --filter 'label=academia.planta=pc' --format '{{.ID}}')
+if ($LASTEXITCODE -ne 0 -or $idsE3.Count -eq 0) { throw 'Sin servicios de planta en ejecución' }
+docker inspect --format '{{.Name}} {{.Image}} {{.State.StartedAt}}' @idsE3
+$unidadesE3 = @{B=1; KiB=1KB; MiB=1MB; GiB=1GB}
+$culturaE3 = [Globalization.CultureInfo]::InvariantCulture
+1..20 | ForEach-Object {
+    $filasE3 = @(docker stats --no-stream --format '{{json .}}' @idsE3 | ConvertFrom-Json)
+    if ($LASTEXITCODE -ne 0 -or $filasE3.Count -ne $idsE3.Count) { throw 'Muestra Docker incompleta' }
+    $cpuE3 = 0.0
+    $ramE3 = 0.0
+    foreach ($filaE3 in $filasE3) {
+        $cpuE3 += [double]::Parse($filaE3.CPUPerc.TrimEnd('%'), $culturaE3) / 100
+        if ($filaE3.MemUsage -notmatch '^([0-9.]+)\s*(B|KiB|MiB|GiB)\s*/') { throw 'Memoria sin unidad reconocida' }
+        $ramE3 += [double]::Parse($Matches[1], $culturaE3) * $unidadesE3[$Matches[2]] / 1MB
+    }
+    [pscustomobject]@{utc = [datetime]::UtcNow.ToString('o'); cpu = $cpuE3; ram_mib = $ramE3; servicios = $idsE3.Count}
+} | Export-Csv -NoTypeInformation tmp/e3-recursos.csv
+```
+
+Tras importar, calcular la latencia de cada nota como diferencia entre `recepcion_mqtt` y el primer `cierre` del parte o `puback_mqtt` de seguridad, según la métrica. Registrar notas sin hito final por separado. Para muestras con `eval_duration_ns > 0`, usar `tokens_salida_reales × 10⁹ / eval_duration_ns`. Contabilizar por etapa y estado los intentos sin conteo y los timeouts, y conservar fecha e identidad del modelo de cada lote. Las marcas `carga_whisper`, `precarga_ollama` y `arranque_agente` separan carga de modelos de arranque. Para recuperación, tomar como origen la reposición de energía del mecanismo oficial y medir hasta el primer latido válido, la primera nota procesada y el agente listo. El script existente [medir_ollama_diagnostico.py](../scripts/medir_ollama_diagnostico.py) conserva los contadores del ensayo aislado si se necesita verificar una solicitud concreta.
+
+Para energía, aplicar `P_W × t_s × tarifa_kWh / 3.600.000` al tiempo observado, declarar unidad monetaria, fuente de potencia y tarifa, y multiplicar el promedio de la mezcla de recorridas por 1.000. El subtotal LLM de F07 y el ejemplo secuencial S1 quedan parametrizados en la [matriz](MATRIZ_MODELOS_E3.md#10-recursos-y-costos-e3-r02). CPU y RAM por sí solas no determinan potencia.
+
+### E3-R02 — Validación PostgreSQL real — issue #101
+
+Fecha: 10/12/2026.
+
+- Base de trabajo: 3843c04.
+- Los 23 archivos coincidieron con el ZIP revisado.
+- Imagen incremental: `pia3-e3-r02:local`.
+- SHA256: `6a708eb38c51414b7ec2cae09b801d6fd03612f86c499a9c66e4909a8e247d1f`.
+- Construcción incremental e importaciones correctas.
+- PostgreSQL 16 con pgvector 0.8.7, en entorno aislado.
+- Migraciones 001 a 004 inicializadas.
+- Migración 005 aplicada dos veces correctamente.
+- Comprobación de huella del esquema de órdenes satisfactoria.
+- Permisos de lectura e inserción verificados.
+- Primera importación: 1 leída, 1 insertada, 0 repetidas.
+- Segunda importación: 1 leída, 0 insertadas, 1 repetida.
+- Consulta por nota, correlación, etapa y fecha satisfactoria.
+- Consulta de identificador inexistente sin resultados.
+
+El registro utilizado fue un fixture de integración.
+No representa una inferencia real de producción.
+
+La prueba acredita migración aditiva, importación,
+idempotencia y consulta en PostgreSQL real.
+No se modificaron las bases históricas.
+
+La importación continúa siendo manual mediante CLI.
+Quedan pendientes las mediciones agregadas del candidato,
+la recuperación tras apagón y la acreditación integral
+durante E3-R04. La construcción incremental no sustituye
+una construcción limpia desde cero.

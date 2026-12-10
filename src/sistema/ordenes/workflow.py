@@ -9,6 +9,7 @@ from uuid import NAMESPACE_URL, uuid5
 from planta_contrato import EstadoOrden
 from pydantic import ValidationError
 
+from sistema.auditoria import estado_error, registrar_paso
 from sistema.context_builder import ErrorContexto
 from sistema.contexto_diagnostico import seleccionar_evidencia
 from sistema.execution_budget import AisladorLecturas, ConsumoEjecucion, ControlEjecucion, CorteEjecucion, PresupuestoEjecucion
@@ -148,10 +149,28 @@ class WorkflowOrdenes:
 
     def avanzar(self, correlation_id: str, *, reanudar_acreditacion: bool = False) -> CheckpointOrdenes | None:
         # El lock vive en otra sesión. Un corte no deja un reclamo persistente y cada efecto conserva su commit propio.
-        with conectar_postgres(self.repo.config, timeout_sentencia_ms=5000) as lock:
-            lock.autocommit = True
-            tomado, = lock.execute("SELECT pg_try_advisory_lock(hashtextextended(%s, 51))", (correlation_id,)).fetchone()
-            return self._avanzar(correlation_id, reanudar_acreditacion=reanudar_acreditacion) if tomado else None
+        inicio = monotonic()
+        try:
+            with conectar_postgres(self.repo.config, timeout_sentencia_ms=5000) as lock:
+                lock.autocommit = True
+                tomado, = lock.execute("SELECT pg_try_advisory_lock(hashtextextended(%s, 51))",
+                                        (correlation_id,)).fetchone()
+                avance = self._avanzar(correlation_id, reanudar_acreditacion=reanudar_acreditacion) if tomado else None
+        except Exception as error:
+            resultado = type(error).__name__
+            registrar_paso(correlation_id=correlation_id, etapa="avance_orden", clase="determinista",
+                           resultado=resultado, estado=estado_error(resultado), duracion_ms=(monotonic() - inicio) * 1000)
+            raise
+        if avance is not None:
+            nodo = avance.nodo
+            motivo = avance.estado.get("motivo")
+            estado = "abstencion" if nodo in {"bloqueado", "espera_evidencia", "sin_orden"} else "ok"
+            if motivo and estado == "ok":
+                estado = estado_error(motivo)
+            registrar_paso(correlation_id=correlation_id, orden_id=avance.estado.get("orden_id"), etapa=nodo,
+                           clase="determinista", resultado=motivo or nodo, estado=estado,
+                           duracion_ms=(monotonic() - inicio) * 1000)
+        return avance
 
     def _avanzar(self, correlation_id, *, reanudar_acreditacion=False):
         if self._huella_modelo(self._configuracion_activa()) != self.huella_modelo:

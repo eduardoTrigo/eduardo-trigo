@@ -5,6 +5,7 @@ import json
 
 from langchain_core.runnables import RunnableLambda
 
+from sistema.note_latency import medir
 from sistema.ordenes.cierre_modelos import DeclaracionCierre
 from sistema.part_ollama import ExtraccionOllama, PropuestaRechazada, _conteo, _objeto_sin_duplicados
 from sistema.plant_tools import cargar_referencia
@@ -30,7 +31,11 @@ class AgenteCierre(ExtraccionOllama):
         tareas = {t.codigo: t.nombre for t in (*referencia.tareas_estandar, *referencia.tareas_no_estandar)
                   if t.equipos is None or plan.equipo in t.equipos}
         repuestos = {r.codigo: r.nombre for r in referencia.repuestos}
-        cadena = RunnableLambda(self._consultar_cierre) | RunnableLambda(DeclaracionCierre.model_validate_json)
+        def validar(declaracion):
+            with medir(nota_id, "validacion_cierre", clase="determinista"):
+                return DeclaracionCierre.model_validate_json(declaracion)
+
+        cadena = RunnableLambda(self._consultar_cierre) | RunnableLambda(validar)
         return cadena.invoke(json.dumps({
             "entrada_actual": {"nota": {"id": nota_id}, "transcripcion": texto},
             "codigos_y_unidades": {
@@ -45,7 +50,7 @@ class AgenteCierre(ExtraccionOllama):
         # El cierre se extrae fuera del carril de alertas y necesita tiempo para completar el JSON en CPU.
         return asyncio.run(self._consultar(
             contexto, 90, 900, instruccion=_INSTRUCCION, esquema=DeclaracionCierre.model_json_schema(),
-            interpretar=self._interpretar_cierre,
+            interpretar=self._interpretar_cierre, etapa="metricas_ollama_cierre",
         ))
 
     @staticmethod
