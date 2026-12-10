@@ -60,6 +60,7 @@ services:
       HTTPS_PROXY: http://enlace:3128
       NO_PROXY: broker,sim,postgres,central-ordenes,ollama-llm,localhost,127.0.0.1
       PIA3_ENLACE_DESTINO: ${PIA3_ENLACE_DESTINO:-example.com:443}
+      PIA3_SYNC_DESTINO: receptor-e3:8097
 
     volumes:
       # Conserva notas y alertas ante reinicios
@@ -75,6 +76,17 @@ services:
 
     cpus: 1.75
     mem_limit: 2g
+
+  receptor-e3:
+    image: ${PIA3_AGENTE_IMAGEN:-eduardo-trigo-agente-planta:latest}
+    pull_policy: never
+    command: [python, -m, sistema.receptor_sincronizacion]
+    restart: unless-stopped
+    networks: [control]
+    volumes:
+      - pia3_receptor_e3:/datos
+    cpus: 0.1
+    mem_limit: 64m
 
   postgres:
     image: pgvector/pgvector:0.8.7-pg16-bookworm@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f
@@ -282,10 +294,14 @@ networks:
   planta-lan:
     external: true
     name: ${PLANTA_RED:-planta}-lan
+  control:
+    external: true
+    name: ${PLANTA_RED:-planta}-control
 
 volumes:
   pia3_datos:
   pia3_postgres:
+  pia3_receptor_e3:
   modelos_llm_local:
     external: true
     name: ${PIA3_LLM_VOLUME_NAME:-pia3_modelos_llm}

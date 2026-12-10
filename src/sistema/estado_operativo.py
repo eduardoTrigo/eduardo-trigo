@@ -19,8 +19,6 @@ _AUTORIDAD = re.compile(r"[a-zA-Z0-9.-]+:[0-9]{1,5}")
 _RESPUESTA_OK = re.compile(rb"HTTP/1\.[01] 200(?: [\t -~]*)?")
 _CABECERA_HTTP = re.compile(rb"[!#$%&'*+.^_\x60|~0-9A-Za-z-]+:[\t -~\x80-\xff]*")
 
-# El despliegue actual solo tiene consumidores en la LAN.
-FUENTES_EXTERNAS: tuple[Callable[[], int], ...] = ()
 LeerEstadoOperativo = Callable[[], tuple[bool, int | None]]
 
 
@@ -35,7 +33,7 @@ def contar_pendientes_externos(fuentes: tuple[Callable[[], int], ...]) -> int:
 
 
 def estado_sin_sondeo() -> tuple[bool, int | None]:
-    return False, contar_pendientes_externos(FUENTES_EXTERNAS) if not FUENTES_EXTERNAS else None
+    return False, 0
 
 
 class SondaProxy:
@@ -74,7 +72,7 @@ class MonitorEstadoOperativo:
     def __init__(
         self,
         sondear: Callable[[], Awaitable[bool | None]] | None = None,
-        fuentes: tuple[Callable[[], int], ...] = FUENTES_EXTERNAS,
+        fuentes: tuple[Callable[[], int], ...] = (),
         *,
         reloj: Callable[[], float] = monotonic,
     ):

@@ -491,3 +491,71 @@ Conservar distractores/Rev. C, recall@k completo y otras métricas del [original
 
 ## E3/E4 pendientes
 E3 matriz por tarea, latencia/tokens/memoria/costo, arranque, sincronización real, degradación; [INFORME](../INFORME.md). E4 suite unificada con un comando, datos oficiales (partes, retrieval, historial, cierres), evaluación reducida en CI, siete escenarios, SLO/release/rollback. No atribuir resultados no ejecutados. Registrar nuevas corridas aquí sin duplicar documentos.
+
+## E3-R03 — Sincronización externa durable
+
+Issue #97, base `7891649`, revisión oficial `d361e2d13c64fb1c76e83a1bad54b6003af4f58e`. La outbox SQLite conserva los eventos oficiales de `sistema/eventos` en la transacción que los genera. Para `AlertaSeguridad`, `Escalado` y `SinNovedad` se replican la huella SHA-256 del ID del evento, la fecha, el tipo, el origen y el equipo si está disponible. El esquema externo excluye texto libre, notas, avisos de tablet, órdenes, revisiones, audio, fotos y credenciales.
+
+La cola incluye los eventos históricos ya persistidos en el volumen autorizado, ordenados por inserción y sin un acuse externo. Cada intento procesa una fila, con plazo de E/S de 2 s por operación de socket y espera creciente de 1 a 8 s ante fallos. El receptor valida el mensaje v1, persiste en su SQLite y responde HTTP 204 con la huella del cuerpo. La planta registra el acuse de esa fila solo después de validar la respuesta. Un reenvío idéntico devuelve el mismo acuse y un ID con contenido distinto devuelve HTTP 409. Un fallo en la primera fila mantiene el orden y los pendientes, inclusive ante un registro inválido o un conflicto permanente. El expediente local, la voz y la publicación MQTT tienen sus propios carriles y acuses.
+
+El monitor sondea el destino real por `enlace:3128` y cuenta eventos sin acuse en la outbox, inclusive durante el envío. El latido MQTT conserva el contrato oficial. `receptor-e3` usa su volumen `pia3_receptor_e3` en `${PLANTA_RED}-control`, sin puerto publicado ni etiqueta de PC de planta. El agente pertenece solo a `${PLANTA_RED}-lan`. La topología confía en el aislamiento de esas redes. Conservar ambos volúmenes como conjunto para una restauración coherente. El conteo y la selección consultan la outbox histórica, cuyo volumen de largo plazo queda sin medir.
+
+### Evidencia focalizada
+
+Ensayo del 10/12/2026 con Python 3.12.10, contrato 0.2.0, dos bases SQLite aisladas, receptor HTTP real y las funciones `proxy` y `control` del `enlace.py` oficial sin cambios, ligadas a puertos efímeros de loopback. El POST oficial a `/estado` provocó latidos `(true, 0)`, `(false, 2)` y `(true, 0)`. Se usaron fixtures de una alerta y un escalado B1. Durante el corte el receptor tuvo cero filas. Se perdió deliberadamente el primer acuse después del commit y se reinició el worker. El receptor terminó con dos registros en orden y sin duplicados. El latido se serializó con el contrato oficial y se capturó con un doble de MQTT. La prueba del receptor verificó reinicio, conflicto y rechazo de mensajes inválidos. El ensayo no ejecutó inferencia ni el corrector.
+
+Selección focalizada con 90 aprobadas y 7 omitidas por requerir PostgreSQL aislado. Para ejecutar Pytest dentro de la sesión restringida de Windows se usó un `--basetemp` nuevo bajo `tmp/` y se hizo que solo los directorios de esa corrida heredaran los permisos del directorio padre, ya que `mkdir(0700)` devolvía acceso denegado al propio proceso. El comando siguiente corresponde a una terminal con permisos normales.
+
+```powershell
+$env:PIA3_ENLACE_OFICIAL = (Resolve-Path ../academia2026-tp/planta/enlace/enlace.py).Path
+.venv/Scripts/python.exe -m pytest -q -rs tests/test_sincronizacion.py tests/test_estado_operativo.py tests/test_mqtt_client.py tests/test_security_persistent_processor.py tests/test_security_outbox.py tests/test_b1_publication.py tests/test_part_integration.py
+```
+
+`docker compose config --quiet` pasó con la base, contingencia y modelos en volumen. La configuración resultante asigna 4 CPU y 7616 MiB al conjunto etiquetado como planta, sin dispositivos GPU. Docker Desktop devolvió acceso denegado a `dockerDesktopLinuxEngine`. Queda pendiente observar aislamiento, volúmenes, latido MQTT y generación de eventos legítimos con los contenedores en ejecución.
+
+### Arranque y ensayo en el laboratorio aislado existente
+
+Con el simulador oficial ya iniciado, usar el archivo de entorno y nombre del proyecto del laboratorio aprobado. `PLANTA_RED` en ese archivo debe corresponder al prefijo de sus redes `-lan` y `-control`. El laboratorio debe tener Whisper y la imagen de E2 disponibles localmente. Construir un candidato con un tag propio a partir de esa imagen y el código local.
+
+```powershell
+$env:PIA3_AGENTE_IMAGEN = 'pia3-e3-r03:local'
+docker image inspect pia3-e2-ordenes-integradas:20261210-122228 --format '{{.Id}}'
+if ($LASTEXITCODE -ne 0) { throw 'Falta la imagen local de E2' }
+@'
+FROM pia3-e2-ordenes-integradas:20261210-122228
+COPY src/ /candidato/
+ENV PYTHONPATH=/candidato
+'@ | docker build --pull=false --network=none -f - -t $env:PIA3_AGENTE_IMAGEN .
+if ($LASTEXITCODE -ne 0) { throw 'Falló la construcción del candidato local' }
+$alumnoE3 = @('-p', '<proyecto aislado del alumno>', '--env-file', '<archivo de entorno del laboratorio>')
+$plantaE3 = @('-p', '<proyecto aislado del simulador>', '-f', '../academia2026-tp/docker-compose.yml')
+docker compose @alumnoE3 up -d --no-build --pull never receptor-e3 agente-planta
+```
+
+Esperar a que el latido indique enlace disponible y cero pendientes. Registrar el número de filas del receptor, bajar el enlace, producir una recorrida legítima que genere un evento y tomar un nuevo latido. La evidencia esperada durante el corte es `enlace_ok=false`, aumento de pendientes, publicación local y el mismo número de filas en destino. Restaurar el enlace y esperar a que el latido indique cero y el receptor refleje el incremento. Usar el mecanismo oficial del proxy con el valor inicial al terminar el ensayo.
+
+```powershell
+function Set-EnlaceE3([int] $arriba) {
+@'
+import http.client, json, sys
+c = http.client.HTTPConnection('127.0.0.1', 8081, timeout=2)
+c.request('POST', '/estado', json.dumps({'arriba': bool(int(sys.argv[1]))}))
+r = c.getresponse()
+print(r.read().decode())
+assert r.status == 200
+'@ | docker compose @plantaE3 exec -T enlace python - $arriba
+}
+
+function Recibidos-E3 {
+@'
+import sqlite3
+with sqlite3.connect('/datos/eventos.sqlite3') as db:
+    print(db.execute('SELECT COUNT(*) FROM eventos_recibidos').fetchone()[0])
+'@ | docker compose @alumnoE3 exec -T receptor-e3 python -
+}
+
+# Ejecutar en cada fase para capturar el siguiente latido real.
+docker compose @plantaE3 exec -T broker mosquitto_sub -t sistema/estado -C 1 -W 40
+Recibidos-E3
+# Set-EnlaceE3 0 para el corte, Set-EnlaceE3 1 para recuperar.
+```

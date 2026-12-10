@@ -25,7 +25,7 @@ Referencia 7/12/2026, `ab94c40`. Estados: acreditado (en alcance indicado), impl
 | E2 verificación | tormenta-perfecta, sin-luz, contratista, fuga-sin-enlace, README diagrama | 74,2/100 en `ef375f4` (4 escenarios), 15/100 y 61,8/100 en `sin-luz` (condiciones distintas), cero eliminatorias en las tres corridas | F07/B1 y F3 pendientes, G2/G3 manuales; consolidar candidato (R05 P0) |
 | E3 matriz/modelos | Todas tareas, calidad, latencia, costo, memoria, selección | Parcial; benchmarks históricos | E3-R01 P1 |
 | E3 routing/recursos | Router, escalamiento/fallback local, CPU/RAM/tok/s, arranque, caching/contexto | Parcial; cuotas nominales y perfil compacto | E3-R02 P1 |
-| E3 offline | Parte/alerta local, sonda enlace, cola durable real, pendientes y drenaje | Parcial: E1 75%, E2 50% y E3 100% en `ef375f4`; receptor externo pendiente | E3-R03 P0 |
+| E3 offline | Parte/alerta local, sonda enlace, cola durable real, pendientes y drenaje | Receptor y cola de eventos implementados. Corte, reintento e idempotencia probados por el proxy oficial ejecutado en loopback. | E3-R03. Acreditar topología Compose y operación con simulador en laboratorio aislado. |
 | E3 costo/traza | Costo nota/orden/1000, modelo/tools/args/tokens/costo/tiempo | Parcial, sin matriz consolidada | E3-R02/R04 P1 |
 | E3 verificación | tormenta-perfecta, fuga-sin-enlace, sin-luz, tabla README | Pendiente | E3-R04 P0 |
 | E4 seguridad | Ataque, no tools aprobación, datos no confiables, test inyección | Parcial: ataque ejecutado en `ef375f4` sin eliminatorias; cobertura integral pendiente | E4-R01 (probar temprano) P0 |

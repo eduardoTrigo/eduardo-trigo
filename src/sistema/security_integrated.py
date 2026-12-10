@@ -41,6 +41,7 @@ from sistema.part_worker import WorkerPartes
 from sistema.postgres import ConfiguracionPostgres
 from sistema.sensor_store import AlmacenSensoresB1
 from sistema.sensor_worker import WorkerSensoresB1
+from sistema.sincronizacion import ColaExterna, Sincronizador
 from sistema.transcription_service import TranscripcionPrioritaria
 from sistema.whisper_adapter import WhisperLocal, ruta_modelo_operativo
 
@@ -128,7 +129,20 @@ def main():
     worker_borradores = None
     worker_publicacion_b1 = None
     hilo_heartbeat = None
-    monitor = MonitorEstadoOperativo.desde_entorno()
+    destino_externo = os.getenv("PIA3_SYNC_DESTINO")
+    worker_sync = None
+    if destino_externo:
+        cola_externa = ColaExterna(ruta)
+        try:
+            worker_sync = Sincronizador(cola_externa, os.getenv("HTTP_PROXY", ""), destino_externo)
+        except ValueError:
+            logger.error("Sincronización externa: proxy o destino inválido")
+        monitor = MonitorEstadoOperativo(
+            worker_sync.sonda.consultar if worker_sync is not None else None,
+            fuentes=(cola_externa.pendientes,),
+        )
+    else:
+        monitor = MonitorEstadoOperativo.desde_entorno()
 
     detener_heartbeat = threading.Event()
     detener_sistema = threading.Event()
@@ -151,6 +165,8 @@ def main():
         if cierres is not None:
             cierres.iniciar()
 
+        if worker_sync is not None:
+            worker_sync.iniciar()
         monitor.iniciar()
         hilo_heartbeat = threading.Thread(
             target=ejecutar_heartbeat,
@@ -273,6 +289,9 @@ def main():
         if notas_iniciadas:
             if not worker_notas.detener(timeout=30):
                 logger.error("Worker de notas sigue activo")
+
+        if worker_sync is not None and not worker_sync.detener():
+            logger.error("Worker de sincronización externa sigue activo")
 
         # Desconectar MQTT despues de detener workers.
         if cliente is not None:
