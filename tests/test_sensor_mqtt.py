@@ -405,3 +405,25 @@ def test_entrypoint_cablea_sensores_y_conserva_decision_pendiente(tmp_path, monk
     assert (apertura["epoca"], apertura["publicacion"]) == ("ensayo", "pendiente")
     cliente.publish.assert_not_called()
     cliente.loop_stop.assert_called_once()
+
+
+def test_ingreso_y_sensor_antes_de_whisper(tmp_path, monkeypatch):
+    from sistema import security_integrated
+    monkeypatch.setenv("PIA3_DB_PATH", str(tmp_path / "runtime.sqlite"))
+    monkeypatch.setenv("PIA3_ENABLE_OUTBOX", "0")
+    monkeypatch.setenv("PIA3_CIERRES", "0")
+    monkeypatch.setenv("PIA3_PUBLICAR_ORDENES", "0")
+    cliente = MagicMock()
+    sensor = MagicMock()
+    monkeypatch.setattr(security_integrated, "conectar_mqtt", MagicMock(return_value=cliente))
+    monkeypatch.setattr(security_integrated, "ejecutar_heartbeat", MagicMock())
+    monkeypatch.setattr(security_integrated.WorkerSensoresB1, "iniciar", sensor)
+
+    def cargar(**kw):
+        cliente.loop_start.assert_called_once()
+        sensor.assert_called_once()
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(security_integrated, "WhisperLocal", cargar)
+    security_integrated.main()
+    cliente.loop_stop.assert_called_once()

@@ -125,7 +125,7 @@ class RuntimeCierres:
     def __init__(self, ruta, ruta_modelo, *, publicar, recibir=True):
         self.inbox = InboxCierres(ruta) if recibir else None
         self.ruta_modelo = ruta_modelo
-        identidad = huella(os.getenv("SISTEMA_NOMBRE", "Eduardo-Trigo"))[:16]
+        identidad = huella(os.getenv("PIA3_MQTT_SESION") or os.getenv("SISTEMA_NOMBRE", "Eduardo-Trigo"))[:16]
         prefijo = "pia3-cierres" if recibir else "pia3-ordenes"
         self.cliente = cliente_cierres(f"{prefijo}-{identidad}", partial(ingresar_cierre, self.inbox) if recibir else None)
         self.parar = Event()

@@ -67,9 +67,11 @@ def conectar_mqtt(
     host = os.getenv("MQTT_HOST", "localhost")
     puerto = int(os.getenv("MQTT_PORT", "1883"))
 
+    sesion = os.getenv("PIA3_MQTT_SESION")
+    identidad = sesion or os.getenv("SISTEMA_NOMBRE", "Eduardo-Trigo")
     cliente = mqtt.Client(
         callback_api_version=mqtt.CallbackAPIVersion.VERSION2,
-        client_id=os.getenv("PIA3_MQTT_INGRESO_ID", f"pia3-ingreso-{os.getenv('SISTEMA_NOMBRE', 'Eduardo-Trigo')}"),
+        client_id=os.getenv("PIA3_MQTT_INGRESO_ID", f"pia3-ingreso-{identidad}"),
         clean_session=False, manual_ack=True,
     )
 

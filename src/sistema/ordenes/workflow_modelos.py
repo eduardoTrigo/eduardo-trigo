@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Annotated, Literal, Protocol
 
 from pydantic import AwareDatetime, Field, model_validator
 
-from sistema.context_builder_models import EntradaCasoDiagnostico, ResultadoContexto
+from sistema.context_builder_models import DocumentoContexto, EntradaCasoDiagnostico, ResultadoContexto
 from sistema.ordenes.contraste_causal import ContrasteCausal
 from sistema.ordenes.diagnostico_modelos import (
     AnalisisMantenimiento, Motivo, PresupuestoInferencia, ReferenciaEvidencia, RutaDiagnostico, TrazaInferencia,
@@ -48,7 +48,7 @@ class CorroboracionDiagnostico(ContratoOrden):
     correlation_id: Identificador
     hallazgo: Hallazgo
     huella_evidencia: Sha256
-    fuente: Literal["fixture_laboratorio", "medicion_b1", "contraste_temporal"]
+    fuente: Literal["fixture_laboratorio", "medicion_b1", "contraste_temporal", "parte_tendencia"]
 
 
 class ContextoCaso(ContratoOrden):
@@ -56,6 +56,10 @@ class ContextoCaso(ContratoOrden):
     hallazgos: Annotated[tuple[Hallazgo, ...], Field(max_length=30)] = ()
     diagnostico: ResultadoContexto | None = Field(default=None, exclude_if=lambda valor: valor is None)
     contraste: ContrasteCausal | None = Field(default=None, exclude_if=lambda valor: valor is None)
+    # Documentos del paso de inspección; no alteran el contexto original enviado al LLM.
+    documentos_inspeccion_parte: Annotated[tuple[DocumentoContexto, ...], Field(max_length=3)] = Field(
+        default=(), exclude_if=lambda valor: not valor,
+    )
     corroboraciones: Annotated[tuple[CorroboracionDiagnostico, ...], Field(max_length=30)] = Field(
         default=(), exclude_if=lambda valor: not valor,
     )
@@ -90,9 +94,14 @@ class ContextoCaso(ContratoOrden):
                     equipo = entrada.caso.equipo_observado
                 if (prueba.correlation_id != entrada.caso.correlation_id
                         or firmas.get((ref.evento_id, ref.revision)) != (prueba.huella_evidencia, equipo)
-                        or prueba.fuente == "medicion_b1" and prueba.hallazgo.tipo != "inspeccion"):
+                        or prueba.fuente in {"medicion_b1", "parte_tendencia"} and prueba.hallazgo.tipo != "inspeccion"):
                     raise ValueError("Corroboración ajena al incidente o a la revisión seleccionada")
-        elif self.corroboraciones or self.contraste:
+                if prueba.fuente == "parte_tendencia" and not any(
+                    (e.evento_id, e.revision, e.origen) == (ref.evento_id, ref.revision, "parte")
+                    for e in entrada.caso.evidencias
+                ):
+                    raise ValueError("La inspección de parte requiere su evidencia cualitativa original")
+        elif self.corroboraciones or self.contraste or self.documentos_inspeccion_parte:
             raise ValueError("Una corroboración requiere el contexto de diagnóstico")
         return self
 
@@ -155,6 +164,7 @@ class EstadoWorkflow(ContratoOrden):
         default=(), exclude_if=lambda valor: not valor,
     )
     diagnostico: Diagnostico | None = None
+    diagnostico_previo_inspeccion: Diagnostico | None = Field(default=None, exclude_if=lambda valor: valor is None)
     primera_huella: Identificador | None = None
     correccion: Motivo | None = None
     preparacion: Preparacion | None = None

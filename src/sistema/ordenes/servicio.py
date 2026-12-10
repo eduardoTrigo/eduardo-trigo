@@ -21,7 +21,7 @@ from sistema.ordenes.modelos import ContratoOrden, Fuente, Identificador, Revisi
 from sistema.ordenes.persistencia import (
     ConflictoOrden, RepositorioOrdenes, VerificarOperacion, bloquear, desde_jsonb, documento, huella,
 )
-from sistema.ordenes.recursos import Almacen, capturar_recursos
+from sistema.ordenes.recursos import Almacen, capturar_recursos, conciliar_consumo_propio
 from sistema.ordenes.reglas_aprobacion import (
     ConfirmacionIVIB, DecisionAutomatica, EvaluacionAprobacion, evaluar_aprobacion, riesgo_resuelto,
 )
@@ -535,6 +535,11 @@ class ServicioOrdenes:
             db.execute("""
                 UPDATE ordenes.reserva_bomba SET liberada_en = %s WHERE orden_id = %s AND liberada_en IS NULL
             """, (cmd.ts, cmd.orden_id))
+        if cmd.accion == "cerrar" and siguiente.plan.repuestos:
+            if siguiente.cierre.detalle is not None:
+                conciliar_consumo_propio(db, siguiente)
+            else:
+                logger.warning("Cierre sin declaración documentada: reservas materiales conservadas")
         if siguiente.plan is not None:
             self.repositorio._encolar(db, siguiente)
         return ResultadoComando(orden=siguiente, evaluacion=siguiente.evaluacion_aprobacion if aprobacion else decision)

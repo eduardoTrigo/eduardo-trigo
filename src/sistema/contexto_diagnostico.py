@@ -31,6 +31,7 @@ _TEMAS = (
     (r"\bcartuchos?\b|\bcolmatad\w*\b|\bcolmatacion\b", "cartuchos colmatación filtro"),
     (r"\bsuccion\b|\bcavitacion\b|\bpiedras\b", "cavitación succión"),
     (r"\breten\b|\bpinon\b|\bcarter\b|\bperdida de aceite\b", "retén piñón pérdida nivel aceite"),
+    (r"\bgolpeteo metalico\b", "golpeteo metálico válvulas pulsación"),
     (r"\brodamientos?\b|\bdesgaste\b", "desgaste rodamiento vibración"),
     (r"\btransmisor\b|\bderiva\b|\bmanometro\b|\bvalor plano\b", "lectura inconsistente transmisor manómetro deriva"),
     (r"\by?a se (?:alineo|reemplazo|cambio)\b|\breincidencia\b", "historial reincidencia"),

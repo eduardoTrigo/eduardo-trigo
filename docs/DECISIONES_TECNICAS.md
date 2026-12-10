@@ -28,3 +28,8 @@ Registro de realineación aprobado por el alumno el 7/12/2026. Las decisiones an
 
 ## Referencias
 [Contrato](https://github.com/NovitSoftware/academia2026-tp/blob/main/docs/contrato.md) · [Rúbrica](https://github.com/NovitSoftware/academia2026-tp/blob/main/correccion/rubrica.yaml) · [Clases](https://github.com/NovitSoftware/academia2026-ejemplos) · [Histórico EA-001](https://github.com/eduardoTrigo/eduardo-trigo/blob/ab94c409a4126b6f4839892026f50baef096c701/docs/ACLARACIONES_ACADEMICAS.md).
+
+
+### Consumo de materiales en cierre propio documentado (G2)
+
+El saldo de apertura conserva su cantidad y procedencia originales. Al cerrar una orden propia con declaración conciliada, se liquidan las reservas de la revisión aprobada en la misma transacción del cierre. La fecha de liberación coincide con la revisión terminal Cerrada y distingue ese consumo de otras liberaciones. La existencia operativa es apertura menos consumo confirmado; la disponibilidad resta también las reservas activas. Un cierre histórico sin declaración no permite inferir consumo y conserva las reservas. No se modifica el tratamiento de contratistas, ni se cambia el esquema o los permisos de PostgreSQL. La recuperación de un cierre histórico exige la misma conciliación, bloqueo de orden y autorización explícita; no repite la transición.

@@ -23,13 +23,14 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from sistema.ordenes.acreditacion import AporteInspeccion
-from sistema.ordenes.checkpoint import RepositorioCheckpoints
+from sistema.ordenes.checkpoint import RepositorioCheckpoints, SolicitudRecuperacion
 from sistema.ordenes.certificacion import RegistroComercial
 from sistema.ordenes.cierre_ingreso import InboxCierres
 from sistema.ordenes.estados import Autoridad, TransicionInvalida, rol_accion
 from sistema.ordenes.modelos import ContratoOrden, Fuente, Identificador
 from sistema.ordenes.planta_operativa import verificar_ivib_simulada
 from sistema.ordenes.persistencia import ConflictoOrden, RepositorioOrdenes, documento
+from sistema.ordenes.recuperacion import recuperar_presupuesto
 from sistema.ordenes.servicio import (
     VALIDACIONES_CIERRE, CoordinacionAcreditada, DecisionHumana, LiberacionVencida, ServicioOrdenes,
 )
@@ -153,6 +154,15 @@ def crear_app(servicio: ServicioOrdenes, credenciales: tuple[Credencial, ...], *
         except (ValidationError, ClientDisconnect):
             raise HTTPException(422, "Solicitud inválida") from None
 
+    async def recuperar(request):
+        autoridad = autenticar(request)
+        if autoridad.rol != "planificador":
+            raise HTTPException(403, "Se requiere autoridad de planificación")
+        solicitud = await leer_cuerpo(request, SolicitudRecuperacion)
+        cursor = await run_in_threadpool(recuperar_presupuesto, repo,
+                                       _id(request.path_params["incidente"]), solicitud, autoridad, reloj=reloj)
+        return _json({"correlation_id": cursor.correlation_id, "revision": cursor.revision, "nodo": cursor.nodo})
+
     async def aportar(request):
         autoridad = autenticar(request)
         aporte = await leer_cuerpo(request, AporteInspeccion)
@@ -200,6 +210,7 @@ def crear_app(servicio: ServicioOrdenes, credenciales: tuple[Credencial, ...], *
     return Starlette(routes=[
         Route("/api/ordenes", listar),
         Route("/api/acreditaciones", acreditaciones),
+        Route("/api/incidentes/{incidente}/recuperacion", recuperar, methods=["POST"]),
         Route("/api/ordenes/{orden_id}", detalle),
         Route("/api/ordenes/{orden_id}/decisiones", decidir, methods=["POST"]),
         Route("/api/ordenes/{orden_id}/evidencias", aportar, methods=["POST"]),

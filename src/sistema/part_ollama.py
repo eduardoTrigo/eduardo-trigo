@@ -79,7 +79,8 @@ class ExtraccionOllama:
             respuesta = await _json(cliente, "POST", "/api/chat", json={
                 "model": MODELO, "runner": "llamacpp",
                 "messages": [{"role": "system", "content": instruccion}, {"role": "user", "content": contexto}],
-                "format": esquema, "stream": False, "think": False, "truncate": False, "shift": False,
+                "format": esquema, "stream": False, "keep_alive": "30m", "think": False,
+                "truncate": False, "shift": False,
                 "options": {"temperature": 0, "num_ctx": self._ventana, "num_predict": max_tokens,
                             "num_thread": 1, "num_gpu": 0},
             })

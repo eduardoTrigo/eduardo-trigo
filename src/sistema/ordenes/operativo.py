@@ -7,6 +7,7 @@ import os
 from datetime import datetime, timedelta, timezone
 from functools import partial
 from pathlib import Path
+from sqlite3 import OperationalError as ErrorSQLite, SQLITE_BUSY, SQLITE_LOCKED
 from threading import Event, Thread
 from time import monotonic, sleep
 
@@ -354,6 +355,9 @@ def ejecutar(ruta: Path, config: ConfiguracionPostgres, *, limite: int, destino_
     requiere_precarga = motor is not None and precargar
     if not requiere_precarga:
         disponible.set()
+    if continuo and requiere_precarga:
+        Thread(target=_precargar_en_continuo, args=(motor, disponible, detener),
+               name="pia3-precarga-ollama", daemon=True).start()
     try:
         while True:
             try:
@@ -376,14 +380,16 @@ def ejecutar(ruta: Path, config: ConfiguracionPostgres, *, limite: int, destino_
                         sleep(2)
                         continue
                     relay = TraspasoB1(ruta, flujo.inbox.recibir)
-                    if continuo and requiere_precarga:
-                        Thread(target=_precargar_en_continuo, args=(motor, disponible, detener),
-                               name="pia3-precarga-ollama", daemon=True).start()
                 relay.transferir_lote(limite)
                 if not continuo and requiere_precarga and _intentar_precarga(motor):
                     disponible.set()
                 if disponible.is_set():
                     flujo.procesar(limite=limite)
+            except ErrorSQLite as error:
+                if (not continuo or reanudar is not None
+                        or getattr(error, "sqlite_errorcode", 0) & 0xff not in (SQLITE_BUSY, SQLITE_LOCKED)):
+                    raise
+                logger.warning("SQLite B1 ocupado; se reintentará el lote sin perder el ingreso", exc_info=True)
             except (OperationalError, ErrorConexionPostgres, ConflictoOrden) as error:
                 if not continuo or reanudar is not None or (saldos_pendientes and isinstance(error, ConflictoOrden)):
                     raise

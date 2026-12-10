@@ -27,6 +27,28 @@ class ConflictoOrden(RuntimeError):
     """La identidad, revisión o evidencia no coincide con la guardada."""
 
 
+class InspeccionYaPendiente(ConflictoOrden):
+    """La inspección no invasiva equivalente ya está pendiente de decisión humana."""
+
+
+def _misma_inspeccion_pendiente(orden, previa):
+    # No confundir una repetición operativa con nueva evidencia visual o un cambio de riesgo.
+    return bool(orden.plan is not None and previa.plan is not None
+                and orden.plan.tareas == previa.plan.tareas == ("I-VIB",)
+                and orden.plan.equipo == previa.plan.equipo
+                and not orden.plan.detiene_equipo and not previa.plan.detiene_equipo
+                and not orden.plan.reduce_inyeccion and not previa.plan.reduce_inyeccion
+                and orden.plan.ejecutor == previa.plan.ejecutor
+                and orden.plan.repuestos == previa.plan.repuestos == ()
+                and previa.estado in (EstadoOrden.borrador, EstadoOrden.pendiente)
+                and previa.evaluacion is not None
+                and previa.evaluacion.estado_propuesto == EstadoOrden.pendiente
+                and orden.evaluacion is not None
+                and orden.evaluacion.estado_propuesto == EstadoOrden.pendiente
+                and orden.evaluacion.estado_riesgo_visual == "sin_fotos"
+                and (previa.reevaluacion_pendiente or previa.evaluacion).estado_riesgo_visual == "sin_fotos")
+
+
 def documento(modelo: BaseModel) -> dict:
     return modelo.model_dump(mode="json")
 
@@ -79,6 +101,21 @@ class RepositorioOrdenes:
                 raise ConflictoOrden("La orden requiere eventos registrados para su incidente")
             actual = self._obtener(db, identidad.id)
             if actual is None:
+                if (orden.plan is not None and orden.plan.tareas == ("I-VIB",)
+                        and orden.evaluacion is not None and orden.evaluacion.estado_riesgo_visual == "sin_fotos"):
+                    # Serializa la creación de inspecciones sobre el mismo equipo, sin modificar la orden previa.
+                    bloquear(db, f"inspeccion-pendiente:{orden.plan.equipo}:I-VIB")
+                    filas = db.execute("""
+                        SELECT r.documento, r.version, r.costo_usd FROM ordenes.orden o
+                        JOIN ordenes.revision r ON (r.orden_id, r.revision) = (o.id, o.revision)
+                        WHERE o.id <> %s AND r.estado = ANY(%s) AND r.documento #>> '{plan,equipo}' = %s
+                        AND r.documento #> '{plan,tareas}' = '["I-VIB"]'::jsonb
+                        ORDER BY o.id
+                    """, (identidad.id, [EstadoOrden.borrador.value, EstadoOrden.pendiente.value], orden.plan.equipo)).fetchall()
+                    for fila in filas:
+                        previa = self._decodificar(fila)
+                        if _misma_inspeccion_pendiente(orden, previa):
+                            raise InspeccionYaPendiente(f"inspeccion_equivalente_pendiente:{previa.identidad.id}")
                 if identidad.revision != 0:
                     raise ConflictoOrden("La primera revisión del borrador debe ser cero")
                 db.execute("""

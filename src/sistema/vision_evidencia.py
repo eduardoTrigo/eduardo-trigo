@@ -199,7 +199,7 @@ def antecedentes_no_descartados(entrada, antecedentes):
                  and not inspeccion_descarta_riesgo(entrada, t.equipo, t.capturada_en))
 
 
-def estado_riesgo_visual(entrada, contexto, antecedentes=()):
+def estado_riesgo_visual(entrada, contexto, antecedentes=(), *, parte_documentada=False):
     riesgo = riesgo_acreditado(entrada)
     if riesgo is None and antecedentes_no_descartados(entrada, antecedentes):
         return "indicios_danio"
@@ -234,6 +234,18 @@ def estado_riesgo_visual(entrada, contexto, antecedentes=()):
         for e in evidencias
     ):
         return "sin_fotos"
+    # Solo la ruta documental revalidada por el workflow puede acreditar ausencia
+    # de fotos en un parte. Ausencia de fotos no significa ausencia de daño.
+    if (parte_documentada and not resultados and not contexto.contexto.evidencia_visual
+            and not antecedentes and entrada.riesgo == Hecho[RiesgoEstructural]()
+            and entrada.plan.tareas == ("I-VIB",)
+            and entrada.plan.equipo == entrada.identidad.equipo_observado == caso.equipo_observado
+            and entrada.identidad.correlation_id == caso.correlation_id
+            and len(caso.evidencias) == len(evidencias) == 1):
+        e, = evidencias
+        if (e.origen == "parte" and e.estado == "registrado" and not e.fotos and not e.omisiones
+                and e.detalle.get("estado_fotos") == "sin_referencias"):
+            return "sin_fotos"
     return "evidencia_insuficiente"
 
 
