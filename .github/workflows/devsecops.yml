@@ -212,8 +212,8 @@ jobs:
         run: |
           docker compose --env-file .env.example config --quiet
           test "$(docker compose --env-file .env.example config --services | sort | paste -sd ' ')" = \
-            "agente-planta central-ordenes ollama-llm ordenes-operativo postgres"
+            "agente-planta central-ordenes ollama-llm ordenes-operativo postgres receptor-e3"
           contingencia=(docker compose --env-file .env.example -f docker-compose.yml -f docker-compose.contingencia.yml)
           "${contingencia[@]}" config --quiet
-          test "$("${contingencia[@]}" config --services | sort | paste -sd ' ')" = "agente-planta postgres"
+          test "$("${contingencia[@]}" config --services | sort | paste -sd ' ')" = "agente-planta postgres receptor-e3"
           docker compose --env-file .env.example -f docker-compose.yml -f docker-compose.modelos-volumen.yml config --quiet
