@@ -45,6 +45,20 @@ Commit funcional `f230a409215f30582a546a470aed830f3b09f230`, imagen `e2-f230a40`
 - Los 10 eventos B1 son `SinNovedad` de partes; no hay `Escalado` ni publicación de órdenes. `postgres-final.txt`: consulta exitosa, cero órdenes y cero filas de outbox de órdenes. F3 oficial sigue en 0% por ausencia de una orden pendiente antes del corte. La recuperación de servicios está acreditada en este ensayo; no la conservación del ID y estado de una orden.
 - F07/F-201B permanece activa. No se dispone de la serie nativa de diferencial previa al apagón en este ZIP. Las lecturas locales posteriores (1,1 y 1,4 kg/cm²) no prueban superar el límite oficial de 1,5. No bajar umbrales ni utilizar la verdad del corrector en runtime. Siguiente paso: contrastar historian público, recepción MQTT y B1; probar un recorrido dirigido con una orden válida y conservar separado el resultado oficial. Issue #92 permanece abierto para la acreditación F3.
 
+### F-201B antes del corte de `sin-luz` — 10/12/2026, issue #92
+
+Replay offline del simulador `d361e2d`, escenario oficial sin cambios, semilla 404 y worker B1 de `79514cf`. Entre las 06:30 y el corte de las 15:30 del 6/11 (hora simulada argentina), las 3.240 lecturas del transmisor, una por paso físico de 10 s, fueron de calidad `buena` y se mantuvieron entre 1,00 y 1,12 kg/cm². El catálogo fija alarmas en 0,15 y 1,50 kg/cm². El worker recibió todos los payloads en memoria y registró cero episodios en SQLite de ensayo. Las 540 muestras del historian dieron el mismo intervalo. La corrección por caudal de FC48-3 §7.1, con FT-401 simultáneo, dio 0,994–1,098 kg/cm², dentro del rango normal del manual. Las dos notas generadas que mencionaron diferencial se refirieron a F-201A.
+
+Con tres lecturas separadas por 60 s simulados, el mismo worker abrió un episodio a 1,50 y otro a 1,80 kg/cm², en controles independientes. El control a 1,49 quedó sin episodio. En este replay, el primer bloqueo es la ausencia de evidencia de alarma antes del corte. El escenario anuncia colmatación y una orden pendiente previa al corte, pero su telemetría reproducida no satisface la alarma. Sigue faltando la serie MQTT o del historian archivada de la corrida en vivo para confirmar su causa individual. Corresponde contrastar esa captura o pedir a la cátedra una revisión del escenario que entregue evidencia pública suficiente antes del apagón.
+
+Evidencia local en `tmp/f07-79514cf-precorte.json`, reproducible con `.venv/Scripts/python.exe tmp/f07-79514cf-precorte.py` y la revisión oficial indicada en el directorio hermano `academia2026-tp`. El replay usa el transporte en memoria y notas generadas sin audio. El corrector no se ejecutó.
+
+Pruebas focalizadas de detección, ingreso MQTT con dobles, SQLite, publicación y clasificación de partes: 159 aprobadas y 7 omitidas por requerir PostgreSQL aislado.
+
+```powershell
+& .venv/Scripts/python.exe tmp/issue92-pytest.py -o pythonpath=tests tests/test_sensor_detection.py tests/test_sensor_mqtt.py tests/test_sensor_store.py tests/test_b1_publication.py tests/test_part_classification.py -q -rs
+```
+
 ## E2-R02 y R05 — ensayos dirigidos del issue #94
 
 El alumno ejecutó `../contrastar_f07.py` sobre un replay offline del escenario oficial `sin-luz`. Antes del apagón hubo 540 muestras de F-201B, con diferencial entre 1,00 y 1,12 kg/cm² frente al umbral oficial de 1,50. Hubo cero cruces y cero aperturas B1. Pasaron los tres controles sintéticos del detector. Esta ejecución y la segunda corrida del issue #92 corresponden a ensayos distintos.
