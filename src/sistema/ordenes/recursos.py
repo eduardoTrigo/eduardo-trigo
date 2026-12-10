@@ -158,19 +158,19 @@ def capturar_recursos(db, entrada: EvaluacionAprobacion, plan: PlanPublicable, a
     materiales = []
     faltantes = []
     for repuesto in plan.repuestos:
-        yacimiento, comprometido = _saldo(db, repuesto.codigo, "yacimiento", repuesto.unidad, instante)
+        yacimiento, fisico_yacimiento, comprometido = _saldo(db, repuesto.codigo, "yacimiento", repuesto.unidad, instante)
         if yacimiento is not None:
             inventario.append(InventarioMaterial(
                 codigo=repuesto.codigo, saldo=Hecho[SaldoMaterial](
                     valor=SaldoMaterial(codigo=repuesto.codigo, unidad=repuesto.unidad,
-                                        yacimiento=yacimiento.cantidad, comprometido=comprometido, reservable=True),
+                                        yacimiento=fisico_yacimiento, comprometido=comprometido, reservable=True),
                     fuente=yacimiento.fuente,
                 ),
             ))
-        elegido, usado = (yacimiento, comprometido) if almacen == "yacimiento" else _saldo(
+        elegido, fisico, usado = (yacimiento, fisico_yacimiento, comprometido) if almacen == "yacimiento" else _saldo(
             db, repuesto.codigo, almacen, repuesto.unidad, instante,
         )
-        if elegido is None or elegido.cantidad - usado < repuesto.cantidad:
+        if elegido is None or fisico - usado < repuesto.cantidad:
             faltantes.append(repuesto.codigo)
         else:
             materiales.append(elegido)
@@ -228,21 +228,96 @@ def motivo_despacho_bombas(
     return "ejecucion_anterior_sin_conciliar" if anterior else None
 
 
+def conciliar_consumo_propio(db, orden) -> bool:
+    """Liquida las reservas del cierre propio documentado; no altera la apertura.
+
+    El llamador conserva el bloqueo de orden y la misma transacción del cierre.
+    La fecha de cierre identifica una reserva consumida, no una cancelación.
+    """
+    from sistema.ordenes.cierre_modelos import conciliar
+
+    if (orden.estado.value != "Cerrada" or orden.plan is None
+            or orden.plan.ejecutor.tipo != "propio" or orden.cierre is None
+            or orden.cierre.diferencias_pendientes or orden.cierre.detalle is None
+            or orden.liberacion is None):
+        raise ConflictoOrden("El consumo exige un cierre propio documentado y conciliado")
+    detalle = orden.cierre.detalle
+    oid = orden.identidad.id
+    if conciliar(orden.plan, oid, detalle.declaracion):
+        raise ConflictoOrden("El consumo no coincide con los materiales declarados")
+    revision = orden.liberacion.identidad.revision + 1
+    if db.execute("""
+        SELECT estado FROM ordenes.outbox WHERE (orden_id, revision) = (%s, %s)
+    """, (oid, revision)).fetchone() != ("enviado",):
+        raise ConflictoOrden("El consumo exige una aprobación publicada")
+    claves = db.execute("""
+        SELECT almacen, codigo FROM ordenes.reserva_material WHERE orden_id = %s
+        ORDER BY almacen, codigo
+    """, (oid,)).fetchall()
+    for almacen, codigo in sorted(set(claves)):
+        bloquear(db, _clave_material(almacen, codigo))
+    filas = db.execute("""
+        SELECT r.revision, r.codigo, r.almacen, r.cantidad, r.liberada_en, s.unidad
+        FROM ordenes.reserva_material r JOIN ordenes.saldo s USING (codigo, almacen)
+        WHERE r.orden_id = %s ORDER BY r.almacen, r.codigo FOR UPDATE OF r
+    """, (oid,)).fetchall()
+    previstos = {r.codigo: (r.cantidad, r.unidad) for r in detalle.declaracion.repuestos}
+    if (len(filas) != len(previstos) or any(f[0] != revision for f in filas)
+            or {f[1]: (f[3], f[5]) for f in filas} != previstos
+            or [(f[2], f[1]) for f in filas] != claves):
+        raise ConflictoOrden("Reservas incompatibles con el consumo conciliado")
+    if all(f[4] == orden.ts for f in filas):
+        return False
+    if any(f[4] is not None for f in filas):
+        raise ConflictoOrden("Reservas ya liberadas por otra operación")
+    cambio = db.execute("""
+        UPDATE ordenes.reserva_material SET liberada_en = %s
+        WHERE (orden_id, revision) = (%s, %s) AND liberada_en IS NULL
+    """, (orden.ts, oid, revision))
+    if cambio.rowcount != len(filas):
+        raise ConflictoOrden("Cambió el conjunto de reservas durante la conciliación")
+    return True
+
+
+def saldo_operativo(db, codigo: str, almacen: Almacen):
+    """Apertura, consumo propio confirmado, reservas activas y existencia física.
+
+    Las reservas liberadas por otro motivo no se consideran consumo. El corte
+    de cierre queda respaldado por la revisión terminal y la fecha de liberación.
+    """
+    fila = db.execute("""
+        SELECT s.apertura, s.unidad, s.cantidad,
+            COALESCE((SELECT sum(r.cantidad) FROM ordenes.reserva_material r
+                WHERE (r.codigo, r.almacen) = (s.codigo, s.almacen)
+                    AND r.liberada_en IS NULL), 0),
+            COALESCE((SELECT sum(r.cantidad) FROM ordenes.reserva_material r
+                JOIN ordenes.orden o ON o.id = r.orden_id
+                JOIN ordenes.revision v ON (v.orden_id, v.revision) = (o.id, o.revision)
+                WHERE (r.codigo, r.almacen) = (s.codigo, s.almacen)
+                    AND v.estado = 'Cerrada' AND r.liberada_en = v.ts), 0)
+        FROM ordenes.saldo s WHERE (s.codigo, s.almacen) = (%s, %s)
+    """, (codigo, almacen)).fetchone()
+    if fila is None:
+        return None
+    apertura = desde_jsonb(SaldoApertura, fila[0])
+    if (apertura.codigo, apertura.almacen, apertura.unidad, apertura.cantidad) != (
+        codigo, almacen, fila[1], fila[2],
+    ):
+        raise ConflictoOrden("El saldo y la evidencia de apertura son inconsistentes")
+    comprometido, consumido = fila[3], fila[4]
+    fisico = apertura.cantidad - consumido
+    if fisico < comprometido:
+        raise ConflictoOrden("El consumo y las reservas exceden la apertura acreditada")
+    return apertura, fisico, comprometido, consumido
+
+
 def _saldo(
     db, codigo: str, almacen: Almacen, unidad: str, instante: datetime,
-) -> tuple[SaldoApertura | None, Decimal]:
-    fila = db.execute("""
-        SELECT s.apertura, s.unidad, s.cantidad, COALESCE((
-            SELECT sum(r.cantidad) FROM ordenes.reserva_material r
-            WHERE (r.codigo, r.almacen) = (s.codigo, s.almacen) AND r.liberada_en IS NULL
-        ), 0)
-        FROM ordenes.saldo s WHERE s.codigo = %s AND s.almacen = %s
-    """, (codigo, almacen)).fetchone()
-    if fila is None or fila[1] != unidad:
-        return None, Decimal(0)
-    apertura = desde_jsonb(SaldoApertura, fila[0])
-    if (apertura.codigo, apertura.almacen, apertura.unidad, apertura.cantidad) != (codigo, almacen, unidad, fila[2]):
-        raise ConflictoOrden("El saldo y la evidencia de apertura son inconsistentes")
-    if not apertura.fuente.vigente(instante):
-        return None, Decimal(0)
-    return apertura, fila[3]
+) -> tuple[SaldoApertura | None, Decimal, Decimal]:
+    saldo = saldo_operativo(db, codigo, almacen)
+    if saldo is None:
+        return None, Decimal(0), Decimal(0)
+    apertura, fisico, comprometido, _ = saldo
+    if apertura.unidad != unidad or not apertura.fuente.vigente(instante):
+        return None, Decimal(0), Decimal(0)
+    return apertura, fisico, comprometido

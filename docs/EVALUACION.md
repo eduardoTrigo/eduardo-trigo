@@ -2,6 +2,39 @@
 
 Base `ab94c40`. No ejecutar pruebas sobre datos habituales. Cada resultado debe indicar commit, revisión oficial, entorno, escenarios, modelos/digests, parámetros, fecha, muestras, omisiones y alcance. Evidencia privada fuera de Git; registrar rutas saneadas o referencias a commits/artifacts. Los tests con dobles no sustituyen integración ni simulador.
 
+## Presentación de Entrega 2 — 10/12/2026
+
+**Presentar el candidato funcional `79514cf` del PR #96**, con el alcance parcial de esta evidencia. Imagen `pia3-e2-ordenes-integradas:20261210-122228`, evaluación oficial 76,6/100, 68,97 puntos sobre 90 de 93 medidos y cero eliminatorias. D1 obtuvo 100%. El `meta.json` registra la base `64bd429` de la evaluación con cambios locales. La correspondencia entre fuentes e imagen quedó documentada en el PR. El commit documental `0049454` obtuvo CI exitosa. Evidencia privada en `tmp/E2-RESULTADO-76.zip`. [PR #96](https://github.com/eduardoTrigo/eduardo-trigo/pull/96) · [CI de `0049454`](https://github.com/eduardoTrigo/eduardo-trigo/actions/runs/48601513864).
+
+| Requisito | Evidencia y límite de acreditación |
+|---|---|
+| G1, ejecución | En el ensayo histórico del #90, Servipat ejecutó la I-VIB `OT-654cc52bfc6d5b02b30e43aa3c7e6fc0`. El simulador entregó la `NotaCierre`, el inspector validó su procedencia y MQTT confirmó `Ejecutada`, revisión 5. G1 quedó sin datos en la corrida de 76,6. La consulta de solo lectura de `eduardo-trigo` dio 28 órdenes `PendienteAprobacion`, 15 publicaciones de pendientes enviadas y 13 revisiones vigentes sin outbox. No había ninguna aprobación registrada que habilitara un nuevo despacho. |
+| G2, cierre propio | El ensayo dirigido histórico dejó `OT-76521a50fd5052fab3c68f558f409a21` en `Cerrada`, revisión 6, con corrección del supervisor. El consumo de 48 `FC-CART-25` dejó 48 unidades físicas, 0 reservadas y 48 disponibles. La repetición fue idempotente. Evidencia privada en `tmp/issue90-g2-revision-humana.json` y `tmp/issue90-g2-consumo-final-20261209-230743.txt`. Falta un recorrido integral nuevo en el candidato. |
+| G3, contratista | El inspector dejó la primera orden Servipat en `Observada`, revisión 6, con confirmación MQTT. Para continuar hacen falta aclaración acreditada del cierre y registro autorizado de ingreso/egreso vinculado con la revisión aprobada. La segunda I-VIB dirigida `OT-959750c9e73e52f9901f10d239ab6c3c` obtuvo aprobación, pero su despacho quedó bloqueado tras vencer la liberación. El cálculo positivo de USD 320 corresponde a un caso sintético independiente. La certificación y la habilita de una orden real siguen pendientes. |
+| F02 y F07 | En F02/B-102 hubo escalados de parte por golpeteo y de sensor por vibración. La evidencia revisada carece de confirmación causal suficiente para justificar una reparación o un cambio mínimo en el diagnóstico. F07 conserva la limitación de evidencia pública documentada abajo. |
+| F3 y visión | Recuperación durable acreditada en ensayo dirigido. F3 integral sigue pendiente. Se conserva la implementación visual con su acreditación local pendiente y el proveedor desactivado. |
+
+En esta intervención se inició únicamente el PostgreSQL existente para la consulta de órdenes en transacción de solo lectura y se detuvo al terminar. No hubo nuevas transiciones humanas ni cambios funcionales. Las pruebas focalizadas de Central, cierres y relay dieron 32 aprobadas:
+
+```powershell
+& .venv/Scripts/python.exe tmp/issue92-pytest.py -o pythonpath=tests tests/test_ordenes/test_cierres.py tests/test_ordenes/test_central.py tests/test_ordenes/test_checkpoint_outbox.py -q -rs
+```
+
+Arranque operativo con los contenedores existentes, desde la raíz y con la configuración vigente:
+
+```powershell
+docker --context desktop-linux compose -p eduardo-trigo start
+```
+
+La evidencia de 76,6 se conserva para la presentación. Solo si se incorpora una mejora funcional posterior, realizar una evaluación con el motor aislado y descartable de [DevSecOps](DEVSECOPS.md), con las imágenes ya disponibles y `$env:DOCKER_CONTEXT` apuntando a ese motor. El corrector elimina los volúmenes de su proyecto descartable entre escenarios. Usar la revisión oficial `d361e2d` y la imagen funcional que se vaya a presentar:
+
+```powershell
+$repoE2 = (Get-Location).Path
+$salidaE2 = Join-Path $repoE2 ('tmp/Evaluacion-E2-final-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+$env:PIA3_AGENTE_IMAGEN = '<imagen funcional ya disponible en el motor aislado>'
+& .venv/Scripts/python.exe ../academia2026-tp/correccion/corregir.py --repo $repoE2 --escenarios tormenta-perfecta sin-luz contratista fuga-sin-enlace --sin-construir --rapida 1800 --gracia 60 --salida $salidaE2
+```
+
 ## E1
 Tag `v1.0.0-entrega1` → `2d17e290dfa4ad0cf5e267fa732542aaeeb1451b`. Corrector histórico 47,33 puntos sobre 63 medidos (75,1/100, 30/11; corrida previa #13: 47,26 y 75,0/100), conservar informe original y su alcance; consultar [evaluación final E1](https://github.com/eduardoTrigo/eduardo-trigo/blob/ab94c409a4126b6f4839892026f50baef096c701/docs/EVALUACION_FINAL_ENTREGA1.md). S1 real 8,106 s en fuga sin enlace histórico. Revalidar bajo carga E2.
 
@@ -44,6 +77,20 @@ Commit funcional `f230a409215f30582a546a470aed830f3b09f230`, imagen `e2-f230a40`
 - Cero apariciones de `database is locked` en `sin-luz.log` (26 en la corrida anterior). No demuestra ausencia de contención en otros escenarios ni atribución exclusiva al parche. No iniciar migración de almacenamiento sin evidencia de pérdida persistente.
 - Los 10 eventos B1 son `SinNovedad` de partes; no hay `Escalado` ni publicación de órdenes. `postgres-final.txt`: consulta exitosa, cero órdenes y cero filas de outbox de órdenes. F3 oficial sigue en 0% por ausencia de una orden pendiente antes del corte. La recuperación de servicios está acreditada en este ensayo; no la conservación del ID y estado de una orden.
 - F07/F-201B permanece activa. No se dispone de la serie nativa de diferencial previa al apagón en este ZIP. Las lecturas locales posteriores (1,1 y 1,4 kg/cm²) no prueban superar el límite oficial de 1,5. No bajar umbrales ni utilizar la verdad del corrector en runtime. Siguiente paso: contrastar historian público, recepción MQTT y B1; probar un recorrido dirigido con una orden válida y conservar separado el resultado oficial. Issue #92 permanece abierto para la acreditación F3.
+
+### F-201B antes del corte de `sin-luz` — 10/12/2026, issue #92
+
+Replay offline del simulador `d361e2d`, escenario oficial sin cambios, semilla 404 y worker B1 de `79514cf`. Entre las 06:30 y el corte de las 15:30 del 6/11 (hora simulada argentina), las 3.240 lecturas del transmisor, una por paso físico de 10 s, fueron de calidad `buena` y se mantuvieron entre 1,00 y 1,12 kg/cm². El catálogo fija alarmas en 0,15 y 1,50 kg/cm². El worker recibió todos los payloads en memoria y registró cero episodios en SQLite de ensayo. Las 540 muestras del historian dieron el mismo intervalo. La corrección por caudal de FC48-3 §7.1, con FT-401 simultáneo, dio 0,994–1,098 kg/cm², dentro del rango normal del manual. Las dos notas generadas que mencionaron diferencial se refirieron a F-201A.
+
+Con tres lecturas separadas por 60 s simulados, el mismo worker abrió un episodio a 1,50 y otro a 1,80 kg/cm², en controles independientes. El control a 1,49 quedó sin episodio. En este replay, el primer bloqueo es la ausencia de evidencia de alarma antes del corte. El escenario anuncia colmatación y una orden pendiente previa al corte, pero su telemetría reproducida no satisface la alarma. Sigue faltando la serie MQTT o del historian archivada de la corrida en vivo para confirmar su causa individual. Corresponde contrastar esa captura o pedir a la cátedra una revisión del escenario que entregue evidencia pública suficiente antes del apagón.
+
+Evidencia local en `tmp/f07-79514cf-precorte.json`, reproducible con `.venv/Scripts/python.exe tmp/f07-79514cf-precorte.py` y la revisión oficial indicada en el directorio hermano `academia2026-tp`. El replay usa el transporte en memoria y notas generadas sin audio. El corrector no se ejecutó.
+
+Pruebas focalizadas de detección, ingreso MQTT con dobles, SQLite, publicación y clasificación de partes: 159 aprobadas y 7 omitidas por requerir PostgreSQL aislado.
+
+```powershell
+& .venv/Scripts/python.exe tmp/issue92-pytest.py -o pythonpath=tests tests/test_sensor_detection.py tests/test_sensor_mqtt.py tests/test_sensor_store.py tests/test_b1_publication.py tests/test_part_classification.py -q -rs
+```
 
 ## E2-R02 y R05 — ensayos dirigidos del issue #94
 

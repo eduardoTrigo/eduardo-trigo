@@ -5,12 +5,36 @@ from typing import Annotated, Literal
 from psycopg.types.json import Jsonb
 from pydantic import AwareDatetime, Field, JsonValue, model_validator
 
+from sistema.ordenes.estados import Autoridad
 from sistema.ordenes.modelos import ContratoOrden, Identificador, Revision, TextoNoVacio
 from sistema.plant_tool_models import Sha256
 from sistema.ordenes.persistencia import ConflictoOrden, RepositorioOrdenes, bloquear, desde_jsonb, documento, huella, json_canonico
 
 
 VERSION_WORKFLOW = "e2-04.v1"
+
+
+class SolicitudRecuperacion(ContratoOrden):
+    revision_esperada: Revision
+    huella_esperada: Sha256
+    motivo: TextoNoVacio
+
+
+class RegistroRecuperacionPresupuesto(ContratoOrden):
+    solicitud: SolicitudRecuperacion
+    autoridad: Autoridad
+    instante: AwareDatetime
+    checkpoint_anterior: dict[str, JsonValue]
+
+    @model_validator(mode="after")
+    def auditoria_coherente(self):
+        anterior = self.checkpoint_anterior
+        if (self.autoridad.rol != "planificador" or not self.autoridad.vigente(self.instante)
+                or anterior.get("revision") != self.solicitud.revision_esperada
+                or huella(anterior) != self.solicitud.huella_esperada
+                or anterior.get("nodo") != "bloqueado" or anterior.get("recuperacion") is not None):
+            raise ValueError("Registro de recuperación incompatible")
+        return self
 
 
 class CheckpointOrdenes(ContratoOrden):
@@ -28,11 +52,18 @@ class CheckpointOrdenes(ContratoOrden):
     aportes_procesados: Sha256 | None = Field(default=None, exclude_if=lambda v: v is None)
     aportes_inspeccion: Annotated[tuple[dict[str, JsonValue], ...], Field(max_length=20, exclude_if=lambda v: not v)] = ()
     comandos_confirmados: Annotated[tuple[Identificador, ...], Field(max_length=100)] = ()
+    recuperacion: RegistroRecuperacionPresupuesto | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @model_validator(mode="after")
     def identidad_estable(self):
         if self.thread_id != self.correlation_id:
             raise ValueError("El thread_id debe ser el identificador estable del incidente")
+        if self.recuperacion is not None:
+            anterior = self.recuperacion.checkpoint_anterior
+            if ((anterior.get("thread_id"), anterior.get("correlation_id"), anterior.get("version_workflow"))
+                    != (self.thread_id, self.correlation_id, self.version_workflow)
+                    or self.revision <= self.recuperacion.solicitud.revision_esperada):
+                raise ValueError("La recuperación debe conservar la identidad y avanzar revisión")
         return self
 
 
@@ -87,6 +118,13 @@ class RepositorioCheckpoints:
             raise ValueError("El checkpoint excede el tamaño permitido")
         if anterior is not None and documento(anterior) == captura:
             return
+        if anterior is not None and anterior.recuperacion is not None:
+            if checkpoint.recuperacion != anterior.recuperacion:
+                raise ConflictoOrden("No se puede cambiar ni quitar la recuperación registrada")
+        elif checkpoint.recuperacion is not None and (
+            anterior is None or checkpoint.recuperacion.checkpoint_anterior != documento(anterior)
+        ):
+            raise ConflictoOrden("La recuperación debe archivar el checkpoint anterior exacto")
         if (
             checkpoint.revision != (anterior.revision + 1 if anterior else 0)
             or anterior and anterior.version_workflow != checkpoint.version_workflow

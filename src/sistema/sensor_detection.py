@@ -148,6 +148,10 @@ def _evidencia_util(serie: Serie, punto: Punto) -> bool:
 
 def intervalo_historial(serie: Serie, punto: Punto, huella: str) -> tuple[datetime, datetime] | None:
     ultimo = serie.ultimo
+    if (not serie.interrumpida and serie.huella == huella and ultimo
+            and serie.activo is None and ultimo.nivel == "normal" and punto.nivel == "alta"
+            and punto.ts - ultimo.ts > HUECO_MAXIMO):
+        return max(ultimo.ts, punto.ts - HISTORIAL_MAXIMO), punto.ts
     if (serie.ventana and not serie.interrumpida and serie.huella == huella and ultimo
             and _evidencia_util(serie, punto) and ultimo.nivel == punto.nivel
             and punto.ts - ultimo.ts > HUECO_MAXIMO):
@@ -205,6 +209,16 @@ def avanzar(
     motivo = punto.motivo
     if _evidencia_util(serie, punto):
         ventana = (punto,)
+        if (ultimo is not None and ultimo.nivel == "normal" and punto.nivel == "alta"
+                and serie.activo is None and not serie.ventana):
+            intervalo = intervalo_historial(serie, punto, huella)
+            if intervalo:
+                # Solo el tramo alto continuo posterior al último normal conocido.
+                # No imputar muestras ni atravesar una discontinuidad de energía/MQTT.
+                if all(intervalo[0] <= p.ts <= punto.ts and
+                       (p.ts != ultimo.ts or _equivalentes(p, ultimo)) for p in historial):
+                    datos = tuple(p for p in historial if p.ts > ultimo.ts)
+                    ventana = _unir_historial((punto,), punto, datos, intervalo[0]) or ventana
         if serie.huella == huella and serie.ventana and serie.ventana[-1].nivel == punto.nivel:
             if punto.ts - ultimo.ts <= HUECO_MAXIMO:
                 ventana = serie.ventana + (punto,)

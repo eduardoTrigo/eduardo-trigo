@@ -73,7 +73,7 @@ services:
         bind:
           create_host_path: false
 
-    cpus: 2.0
+    cpus: 1.75
     mem_limit: 2g
 
   postgres:
@@ -120,7 +120,7 @@ services:
       timeout: 5s
       retries: 5
       start_period: 10s
-    cpus: 0.75
+    cpus: 0.5
     mem_limit: 1g
 
   ordenes-operativo:
@@ -157,12 +157,10 @@ services:
           --fuentes /operacion/fuentes.json "$$@"
     volumes:
       - pia3_datos:/app/data_runtime
-      - type: bind
+      - type: ${PIA3_LLM_MOUNT_TYPE:-bind}
         source: ${PIA3_LLM_MODELOS:-./data_runtime/modelos_llm}
         target: /modelos
         read_only: true
-        bind:
-          create_host_path: false
       - type: bind
         source: ${PIA3_ORDENES_CONFIG_DIR:-./data_runtime/ordenes-config}
         target: /operacion
@@ -175,7 +173,7 @@ services:
         read_only: true
         bind:
           create_host_path: false
-    cpus: 0.15
+    cpus: 0.4
     mem_limit: 256m
 
   central-ordenes:
@@ -219,6 +217,40 @@ services:
   ollama-llm:
     image: ollama/ollama:0.40.19@sha256:7e8c7ba387b11b09dcce1eff1118b1ab433564ed263434a7730c209f2ee346f4
     pull_policy: never
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        origen=/modelos
+        destino=$$(mktemp -d /tmp/pia3-ollama.XXXXXX)
+        manifiesto=manifests/registry.ollama.ai/library/qwen3.5/2b
+
+        test -f "$$origen/$$manifiesto"
+        test -d "$$origen/blobs"
+
+        mkdir -p "$$destino/manifests/registry.ollama.ai/library/qwen3.5"
+        mkdir -p "$$destino/manifests-v2"
+
+        cp "$$origen/$$manifiesto" "$$destino/$$manifiesto"
+        digest=$$(sha256sum "$$origen/$$manifiesto" | cut -d ' ' -f 1)
+
+        test "$$digest" = "0689d44085e06d165161a8a9a1731344278cfb5aade63a3c3dbdb48ab54b130a"
+
+        mkdir -p "$$destino/blobs"
+
+        for blob in "$$origen"/blobs/sha256-*; do
+          test -f "$$blob" || continue
+          nombre=$$(basename "$$blob")
+          test "$$nombre" != "sha256-$$digest" || continue
+          ln -s "$$blob" "$$destino/blobs/$$nombre"
+        done
+
+        cp "$$origen/$$manifiesto" "$$destino/blobs/sha256-$$digest"
+
+
+        export OLLAMA_MODELS="$$destino"
+        exec /bin/ollama serve
+
     restart: unless-stopped
     networks:
       - planta-lan
@@ -234,18 +266,16 @@ services:
       OLLAMA_MAX_LOADED_MODELS: "1"
       CUDA_VISIBLE_DEVICES: "-1"
     volumes:
-      - type: bind
+      - type: ${PIA3_LLM_MOUNT_TYPE:-bind}
         source: ${PIA3_LLM_MODELOS:-./data_runtime/modelos_llm}
         target: /modelos
         read_only: true
-        bind:
-          create_host_path: false
     healthcheck:
       test: [CMD-SHELL, "OLLAMA_HOST=127.0.0.1:11434 ollama list"]
       interval: 15s
       timeout: 3s
       retries: 3
-    cpus: 1.0
+    cpus: 1.25
     mem_limit: 4g
 
 networks:
@@ -256,3 +286,6 @@ networks:
 volumes:
   pia3_datos:
   pia3_postgres:
+  modelos_llm_local:
+    external: true
+    name: ${PIA3_LLM_VOLUME_NAME:-pia3_modelos_llm}

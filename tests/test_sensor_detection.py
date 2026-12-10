@@ -169,3 +169,16 @@ def test_conversion_preserva_origen_y_canonico():
     assert punto.nivel == "alta" and punto.valor_canonico == pytest.approx(126)
     assert punto.unidad == "psi" and punto.unidad_canonica == "kg/cm2"
     assert (punto.alarma_baja, punto.alarma_alta) == (95, 125)
+
+
+def test_primera_alta_tras_hueco_recupera_solo_tramo_posterior_al_normal():
+    inicial = avanzar_con(Serie(), 0, 110).serie
+    actual = evaluar(lectura(240, 130), LIMITES, None)
+    assert intervalo_historial(inicial, actual, LIMITES.huella) == (ts(0), ts(240))
+    historico = tuple(evaluar(lectura(t, v), LIMITES, None, origen="historian")
+                      for t, v in [(0, 110), (60, 110), (120, 130), (180, 130)])
+    paso = avanzar_con(inicial, 240, 130, historial=historico)
+    assert paso.apertura is not None and paso.apertura.inicio == ts(120)
+    assert avanzar_con(inicial, 240, 130, historial=historico[:2]).apertura is None
+    from sistema.sensor_detection import interrumpir
+    assert intervalo_historial(interrumpir(inicial, "cambio_energia"), actual, LIMITES.huella) is None

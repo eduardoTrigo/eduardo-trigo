@@ -109,7 +109,7 @@ def test_precarga_exige_residencia_del_mismo_modelo_en_cpu(vram, motivo):
         if peticion.url.path == "/api/chat":
             solicitud = json.loads(peticion.content)
             assert solicitud["messages"] == []
-            assert solicitud["keep_alive"] == "10m"
+            assert solicitud["keep_alive"] == "30m"
             assert solicitud["options"]["num_ctx"] == CONTROL_HISTORICO.ventana
             assert solicitud["options"]["num_gpu"] == 0
             return httpx.Response(200, json={

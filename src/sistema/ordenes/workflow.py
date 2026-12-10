@@ -23,7 +23,9 @@ from sistema.ordenes.diagnostico_modelos import ErrorInferencia
 from sistema.ordenes.estados import ComandoTransicion, TransicionInvalida
 from sistema.ordenes.inbox import InboxOrdenes
 from sistema.ordenes.modelos import IdentidadOrden
-from sistema.ordenes.persistencia import ConflictoOrden, RepositorioOrdenes, desde_jsonb, documento, huella, json_canonico
+from sistema.ordenes.persistencia import (
+    ConflictoOrden, InspeccionYaPendiente, RepositorioOrdenes, desde_jsonb, documento, huella, json_canonico,
+)
 from sistema.ordenes.reglas_aprobacion import EvaluacionAprobacion, RevisionInspeccion
 from sistema.ordenes.servicio import LiberacionVencida, ServicioOrdenes, SolicitudComando
 from sistema.ordenes.workflow_modelos import (
@@ -197,6 +199,11 @@ class WorkflowOrdenes:
             except ValidationError:
                 return self._cerrar(previo, estado, "bloqueado", "entrada_invalida")
             if caso is None or caso.recibidas <= estado.caso.recibidas:
+                # Reanudación dirigida de una hipótesis ya persistida; no concede nuevo presupuesto.
+                if (reanudar_acreditacion and nodo == "espera_evidencia" and estado.motivo == "evidencia_insuficiente"
+                        and caso == estado.caso and not previo.comandos_confirmados
+                        and self._admite_inspeccion_parte(estado)):
+                    return self._guardar(previo, estado.model_copy(update={"motivo": None}), "inspeccion_parte")
                 espera_hechos = nodo == "espera_evidencia" and estado.motivo in (
                     "hechos_operativos_ausentes", "hechos_operativos_vencidos", "plazo_operativo_agotado",
                 )
@@ -213,7 +220,8 @@ class WorkflowOrdenes:
                                    orden_id=estado.orden_id, tokens_entrada=estado.tokens_entrada,
                                    tokens_salida=estado.tokens_salida, ultima_inferencia=estado.ultima_inferencia,
                                    acreditacion_operativa=estado.acreditacion_operativa, huella_modelo=estado.huella_modelo,
-                                   antecedentes_visuales=estado.antecedentes_visuales)
+                                   antecedentes_visuales=estado.antecedentes_visuales,
+                                   diagnostico_previo_inspeccion=estado.diagnostico_previo_inspeccion)
             if caso.recibidas > MAX_EVIDENCIAS:
                 return self._cerrar(previo, nuevo, "bloqueado", "limite_de_evidencias")
             return self._guardar(previo, nuevo, self.nodo_contexto)
@@ -258,6 +266,11 @@ class WorkflowOrdenes:
             funcion, operacion = self._ejecutar_nodo(preparado, reservado, inicio, cuota)
             if tokens is not None and (self.utc() >= preparado.deadline or self.reloj() >= inicio + cuota / 1000):
                 raise TimeoutError
+        except InspeccionYaPendiente as error:
+            # El incidente y sus evidencias permanecen durables, con referencia a la orden existente.
+            logger.info("workflow_ordenes correlation_id=%s motivo=%s", reservado.caso.correlation_id, error)
+            return self._cerrar(preparado, reservado.model_copy(update={"orden_id": None}),
+                                "espera_evidencia", str(error))
         except AcreditacionObsoleta as error:
             return self._cerrar(preparado, reservado, "espera_evidencia", str(error))
         except LiberacionVencida:
@@ -312,6 +325,11 @@ class WorkflowOrdenes:
                 and self.adaptadores.usa_revision_determinista(estado.diagnostico)):
             return estado.limites.cuota_paso_ms, None
         etapa = "revisor" if nodo == "revisar" else "correccion" if estado.correccion else "diagnostico"
+        if (nodo == "diagnostico" and isinstance(self.adaptadores, AdaptadorDiagnostico)
+                and self.adaptadores.usa_hipotesis_parte(estado.caso, estado.contexto, estado.correccion)):
+            ms, entrada, salida = inferencia.cuota(etapa)
+            # El motor aplica los mismos límites al contrato RevisionCompacta.
+            return ms, (min(entrada, 400), min(salida, 8))
         breve = self.configuracion_modelo is not None and self.adaptadores.usa_contrato_breve(
             estado.caso, estado.contexto, estado.diagnostico if nodo == "revisar" else None,
         )
@@ -381,6 +399,11 @@ class WorkflowOrdenes:
                 caso, estado.contexto, estado.correccion, plazo,
             ))
             return self._despues_diagnostico, Diagnostico.model_validate(propuesta)
+        if nodo == "inspeccion_parte":
+            resultado = self._leer(estado, plazo, lambda: self.adaptadores.preparar_inspeccion_parte(
+                caso, estado.contexto, estado.diagnostico, plazo,
+            )) if self._admite_inspeccion_parte(estado) else None
+            return self._despues_inspeccion_parte, resultado
         if nodo == "revisar":
             revision = self._leer(estado, plazo, lambda: self.adaptadores.revisar(
                 caso, estado.contexto, estado.diagnostico, plazo,
@@ -430,7 +453,14 @@ class WorkflowOrdenes:
                         antecedentes = estado.antecedentes_visuales
                         entrada = aplicar_riesgo_visual(datos.evaluacion, contexto, exigir_inspeccion_con_fotos=True,
                                                        antecedentes=antecedentes)
-                        estado_visual = estado_riesgo_visual(entrada, contexto, antecedentes)
+                        parte_documentada = (
+                            isinstance(self.adaptadores, AdaptadorDiagnostico)
+                            and self.adaptadores.usa_revision_parte(estado.diagnostico)
+                            and bool(self._citas_revision_inspeccion(estado))
+                        )
+                        estado_visual = estado_riesgo_visual(
+                            entrada, contexto, antecedentes, parte_documentada=parte_documentada,
+                        )
                         if datos.evaluacion.riesgo.contradictorio and estado_visual != "grave_confirmado":
                             estado_visual = "evidencia_contradictoria"
                         entrada = entrada.model_copy(update={"estado_riesgo_visual": estado_visual})
@@ -534,8 +564,35 @@ class WorkflowOrdenes:
         estado = estado.model_copy(update={"diagnostico": diagnostico, "primera_huella": estado.primera_huella or firma})
         if diagnostico.ruta == "f10" and any(t.equipo == estado.caso.observado for t in estado.antecedentes_visuales):
             return self._cerrar(previo, estado, "espera_evidencia", "danio_estructural_grave")
+        if self._admite_inspeccion_parte(estado):
+            return self._guardar(previo, estado, "inspeccion_parte")
         nodo, motivo = enrutar_diagnostico(estado.caso.observado, estado.contexto, diagnostico)
         return self._cerrar(previo, estado, nodo, motivo) if motivo else self._guardar(previo, estado, nodo)
+
+    def _admite_inspeccion_parte(self, estado):
+        return bool(isinstance(self.adaptadores, AdaptadorDiagnostico) and self.modelo_acreditado is not None
+                    and estado.acreditacion_operativa and estado.orden_id is None
+                    and estado.diagnostico_previo_inspeccion is None and estado.diagnostico is not None
+                    and self._traza_acreditada(estado.diagnostico.traza, ("diagnostico",))
+                    and self.adaptadores.admite_inspeccion_parte(estado.caso, estado.contexto, estado.diagnostico))
+
+    def _despues_inspeccion_parte(self, previo, estado, resultado):
+        if resultado is None:
+            return self._cerrar(previo, estado, "espera_evidencia", "inspeccion_parte_no_acreditada")
+        contexto, diagnostico = resultado
+        if (self._caso(estado.caso.correlation_id) != estado.caso or diagnostico.traza != estado.diagnostico.traza
+                or not self.adaptadores.citas_inspeccion_revisable(estado.caso, contexto, diagnostico)):
+            return self._cerrar(previo, estado, "espera_evidencia", "inspeccion_parte_obsoleta_o_invalida")
+        actualizado = estado.model_copy(update={"contexto": contexto, "diagnostico": diagnostico,
+                                              "diagnostico_previo_inspeccion": estado.diagnostico})
+        nodo, motivo = enrutar_diagnostico(estado.caso.observado, contexto, diagnostico)
+        if (nodo, motivo) != ("revisar", None):
+            return self._cerrar(previo, estado, "espera_evidencia", "inspeccion_parte_no_enrutable")
+        siguiente = previo.model_copy(update={"revision": previo.revision + 1, "nodo": nodo,
+                                              "estado": documento(actualizado), "espera": None, "intentos": 0})
+        if len(json_canonico(documento(siguiente)).encode()) > estado.limites.checkpoint_bytes:
+            return self._cerrar(previo, estado, "espera_evidencia", "inspeccion_parte_excede_checkpoint")
+        return self._guardar(previo, actualizado, nodo)
 
     def _despues_revisor(self, previo, estado, revision):
         if revision.capa is not None:
@@ -552,6 +609,8 @@ class WorkflowOrdenes:
             return self._guardar(previo, estado, "acreditar")
         if revision.veredicto == "incierto" and self._diagnostico_acreditado(estado):
             return self._guardar(previo, estado, "acreditar")
+        if isinstance(self.adaptadores, AdaptadorDiagnostico) and self.adaptadores.usa_revision_parte(estado.diagnostico):
+            return self._cerrar(previo, estado, "espera_evidencia", "inspeccion_parte_no_documentada")
         if estado.correccion is not None:
             return self._cerrar(previo, estado, "espera_evidencia", "revision_correctiva_agotada")
         return self._guardar(previo, estado.model_copy(update={

@@ -151,6 +151,11 @@ class TraspasoB1:
 
     def transferir_siguiente(self) -> bool:
         with closing(sqlite3.connect(self.ruta)) as db:
+            # El fichero SQLite puede existir antes de que el agente termine su esquema B1.
+            tablas = db.execute("SELECT count(*) FROM sqlite_master WHERE type='table' "
+                                "AND name IN ('eventos_b1', 'outbox')").fetchone()[0]
+            if tablas != 2:
+                return False
             fila = db.execute("""
                 WITH candidatas AS (
                     SELECT e.rowid AS secuencia, o.id, o.payload, 0 AS revision,

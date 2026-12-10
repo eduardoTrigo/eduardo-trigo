@@ -177,7 +177,7 @@ class DiagnosticoOllama:
                 inicio = monotonic()
                 salida = await _json(cliente, "POST", "/api/chat", json={
                     "model": cfg.referencia_ollama, "runner": cfg.runner, "messages": [], "stream": False,
-                    "keep_alive": "10m",
+                    "keep_alive": "30m",
                     "options": {"num_ctx": cfg.ventana, "num_thread": cfg.hilos, "num_gpu": 0},
                 })
                 if (salida.get("model") != cfg.referencia_ollama or salida.get("done") is not True
@@ -233,7 +233,7 @@ class DiagnosticoOllama:
                 opciones_razonamiento = {"think": cfg.razonamiento} if "thinking" in verificado["capacidades"] else {}
                 solicitud = {
                     "model": cfg.referencia_ollama, "runner": cfg.runner, "messages": mensajes, "format": esquema,
-                    "stream": False, "keep_alive": "10m", "truncate": False, "shift": False, **opciones_razonamiento,
+                    "stream": False, "keep_alive": "30m", "truncate": False, "shift": False, **opciones_razonamiento,
                     "options": {"temperature": cfg.temperatura, "num_ctx": cfg.ventana, "num_predict": salida,
                                 "num_thread": cfg.hilos, "num_gpu": cfg.gpu},
                 }

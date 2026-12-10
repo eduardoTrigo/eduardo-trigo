@@ -435,7 +435,22 @@ class LecturasDiagnostico:
                     variable = variables[0] if len(variables) == 1 else None
                     tarea = INSPECCION_POR_VARIABLE.get(variable)
                     inspeccion = ()
-                    if (self.inspeccion_compacta and self.modo_documental == "textual" and tarea and definicion
+                    rodamiento = (
+                        self.inspeccion_compacta
+                        and self.modo_documental == "textual"
+                        and equipo in _BOMBAS
+                        and "desgaste rodamiento vibraci\u00f3n" in terminos
+                    )
+                    golpeteo = (self.inspeccion_compacta and self.modo_documental == "textual"
+                                 and equipo in _BOMBAS and "golpeteo metálico válvulas pulsación" in terminos
+                                 and not rodamiento)
+                    if golpeteo:
+                        inspeccion = lector.buscar_secciones(equipo, ("MBP-4 §6.4",))
+                    elif rodamiento:
+                        inspeccion = lector.buscar_secciones(
+                            equipo, ("MBP-4 \u00a76.5",),
+                        )
+                    elif (self.inspeccion_compacta and not terminos and self.modo_documental == "textual" and tarea and definicion
                             and definicion.tag == equipo
                             and (definicion.fabricante, definicion.modelo) == _IDENTIDADES_FABRICANTE.get(equipo)):
                         inspeccion = lector.buscar_inspeccion(

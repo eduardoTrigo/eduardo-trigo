@@ -21,6 +21,10 @@ from sistema.ordenes.diagnostico_modelos import (
     AnalisisMantenimiento, CausaProbable, DecisionCompacta, HipotesisBreve, JuicioBreve, JuicioSemantico,
     ReferenciaEvidencia, RevisionCompacta,
 )
+from sistema.ordenes.diagnostico_parte import (
+    INSTRUCCIONES_PARTE, PROMPT_HIPOTESIS_PARTE, es_parte_golpeteo, es_parte_rodamiento, presentar_hipotesis_parte,
+)
+from sistema.ordenes.inspeccion_parte import analisis_documentado, compatible_previo, preparar_inspeccion
 from sistema.ordenes.diagnostico_prompt import (
     DIAGNOSTICAR_BREVE, DIAGNOSTICO_COMPACTO, REVISAR_BREVE, presentar, presentar_general,
     presentar_inspeccion_compacta,
@@ -378,6 +382,9 @@ def validar_diagnostico(caso, contexto, analisis, catalogo, *, cita_inspeccion=F
     if analisis.ruta == "inspeccion":
         if any(c not in docs or not _cita_elegible(docs[c], equipo) for c in propuesta.citas):
             return "cita_no_elegible"
+        if contexto.documentos_inspeccion_parte or any(p.fuente == "parte_tendencia" for p in contexto.corroboraciones):
+            esperado = analisis_documentado(entrada, contexto, catalogo, _cita_elegible)
+            return None if esperado and esperado[0] == analisis else "inspeccion_parte_no_justificada"
         acreditadas = {p.hallazgo.referencia for p in contexto.corroboraciones
                        if p.hallazgo.tipo == "inspeccion" and p.hallazgo.equipo == equipo}
         justificadas = {codigo for e, codigo in _inspecciones(entrada)
@@ -442,6 +449,11 @@ class AdaptadorDiagnostico:
     def configuracion_modelo(self):
         return getattr(self.modelo, "configuracion", None)
 
+    def usa_hipotesis_parte(self, caso, contexto, correccion=None):
+        entrada = _entrada(caso, contexto) if contexto is not None else None
+        return bool(self.inspeccion_compacta and not correccion and entrada is not None
+                    and (es_parte_rodamiento(entrada) or es_parte_golpeteo(entrada)))
+
     def usa_contrato_breve(self, caso, contexto, diagnostico=None):
         if contexto is not None and contexto.contraste:
             return diagnostico is None or bool(
@@ -461,8 +473,23 @@ class AdaptadorDiagnostico:
                 and diagnostico.traza is not None
                 and diagnostico.traza.prompt == PROMPT_INSPECCION_COMPACTA)
 
+    def usa_revision_parte(self, diagnostico):
+        return bool(self.inspeccion_compacta and diagnostico is not None and diagnostico.ruta == "inspeccion"
+                    and diagnostico.traza is not None and diagnostico.traza.prompt == PROMPT_HIPOTESIS_PARTE)
+
+    def admite_inspeccion_parte(self, caso, contexto, diagnostico):
+        return bool(self.inspeccion_compacta and contexto is not None
+                    and set(contexto.referencias) == set(caso.referencias)
+                    and compatible_previo(_entrada(caso, contexto), contexto, diagnostico, self.catalogo, _cita_elegible))
+
+    def preparar_inspeccion_parte(self, caso, contexto, diagnostico, plazo):
+        if not self.admite_inspeccion_parte(caso, contexto, diagnostico):
+            return None
+        return preparar_inspeccion(_entrada(caso, contexto), contexto, diagnostico, self.catalogo,
+                                   _cita_elegible, self.lecturas.config, plazo)
+
     def usa_revision_determinista(self, diagnostico):
-        return self.usa_revision_compacta(diagnostico) or (
+        return self.usa_revision_parte(diagnostico) or self.usa_revision_compacta(diagnostico) or (
             diagnostico is not None and diagnostico.ruta == "f10"
             and (diagnostico.traza is None or diagnostico.traza.prompt == _PROMPT_F10_PREVIO)
         )
@@ -526,6 +553,8 @@ class AdaptadorDiagnostico:
         if not any(e.estado != "sin_detalle" for e in entrada.evidencias):
             return Diagnostico(ruta="insuficiente", observado=caso.observado, motivo="sin_evidencia_b1")
         etapa = "correccion" if correccion else "diagnostico"
+        if self.usa_hipotesis_parte(caso, contexto, correccion):
+            return self._diagnosticar_hipotesis_parte(caso, contexto, entrada, plazo)
         if contexto.contraste and contexto.contraste.tipo == "filtro":
             return self._diagnosticar_filtro(caso, contexto, entrada, etapa, plazo)
         if contexto.contraste:
@@ -563,6 +592,31 @@ class AdaptadorDiagnostico:
         return Diagnostico(ruta=analisis.ruta, observado=analisis.observado, raiz=analisis.raiz,
                            motivo=analisis.motivo, propuesta=analisis.propuesta,
                            referencias=_referencias(analisis), analisis=analisis, traza=traza)
+
+    def _diagnosticar_hipotesis_parte(self, caso, contexto, entrada, plazo):
+        candidato = presentar_hipotesis_parte(entrada, contexto, _cita_elegible)
+        if candidato is None or set(contexto.referencias) != set(caso.referencias):
+            return Diagnostico(ruta="insuficiente", observado=caso.observado,
+                               motivo="hipotesis_parte_no_representable")
+        e, = entrada.evidencias
+        ref = ReferenciaEvidencia(evento_id=e.evento_id, revision=e.revision)
+        decision, traza = self._inferir(
+            caso.correlation_id, "diagnostico", PROMPT_HIPOTESIS_PARTE, INSTRUCCIONES_PARTE,
+            candidato.datos, RevisionCompacta, plazo,
+        )
+        causas = ()
+        if decision.root == 1:
+            causas = (CausaProbable(equipo=caso.observado, descripcion=candidato.causa,
+                                    respaldo="hipotesis", evidencias=(ref,), citas=(candidato.cita,)),)
+        motivo = ("Hipótesis compatible; falta corroboración para intervenir" if decision.root == 1 else
+                  "Hipótesis contradicha" if decision.root == 2 else "Hipótesis insuficiente")
+        analisis = AnalisisMantenimiento(ruta="insuficiente", observado=caso.observado, motivo=motivo,
+                                        referencias=(ref,), causas=causas, faltantes=candidato.faltantes)
+        fallo = validar_diagnostico(caso, contexto, analisis, self.catalogo)
+        if fallo:
+            return Diagnostico(ruta="insuficiente", observado=caso.observado, motivo=fallo, traza=traza)
+        return Diagnostico(ruta=analisis.ruta, observado=analisis.observado, motivo=motivo,
+                           referencias=(ref,), analisis=analisis, traza=traza)
 
     def _diagnosticar_filtro(self, caso, contexto, entrada, etapa, plazo):
         candidato, motivo = _candidato_filtro(caso, contexto, entrada, self.catalogo)
@@ -723,6 +777,12 @@ class AdaptadorDiagnostico:
         if fallo:
             logger.info("revision_diagnostico correlation_id=%s capa=determinista motivo=%s", caso.correlation_id, fallo)
             return RevisionCandidato(favorable=False, motivo=fallo, capa="determinista")
+        if self.usa_revision_parte(diagnostico):
+            citas = self.citas_inspeccion_revisable(caso, contexto, diagnostico)
+            if not citas:
+                return RevisionCandidato(favorable=False, motivo="inspeccion_parte_no_documentada", capa="determinista")
+            return RevisionCandidato(favorable=True, motivo="Inspección no invasiva; parte, tendencia y manual verificados",
+                                     capa="determinista", alcance="inspeccion_documentada")
         if compacto:
             return self._revisar_compacto(caso, contexto, analisis)
         if contexto.contraste and contexto.contraste.tipo == "filtro":
@@ -798,6 +858,14 @@ class AdaptadorDiagnostico:
     def citas_inspeccion_revisable(self, caso, contexto, diagnostico):
         """Reproduce las comprobaciones exactas del reviewer sin una nueva inferencia."""
         analisis = diagnostico.analisis
+        if self.usa_revision_parte(diagnostico):
+            if contexto is None or analisis is None or (diagnostico.observado, diagnostico.raiz, diagnostico.propuesta,
+                    diagnostico.referencias) != (analisis.observado, analisis.raiz, analisis.propuesta, _referencias(analisis)):
+                return ()
+            if validar_diagnostico(caso, contexto, analisis, self.catalogo):
+                return ()
+            esperado = analisis_documentado(_entrada(caso, contexto), contexto, self.catalogo, _cita_elegible)
+            return esperado[1] if esperado and esperado[0] == analisis else ()
         if (not self.usa_revision_compacta(diagnostico) or contexto is None or analisis is None
                 or analisis.ruta != "inspeccion" or analisis.propuesta is None
                 or (diagnostico.observado, diagnostico.raiz, diagnostico.propuesta, diagnostico.referencias)
