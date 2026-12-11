@@ -352,7 +352,9 @@ def comprobar_servicio_oficial(contenedor, servicio, config, redes, volumenes, r
             raise ErrorEvaluacion("Los cuatro servicios del simulador oficial deben estar en marcha")
         return set()
     disponibles = contenedor["NetworkSettings"].get("Ports") or {}
-    loopback = {destino: [p for p in asignaciones or [] if p["HostIp"] in {"0.0.0.0", "127.0.0.1", ""}]
+    # Solo inspecciona bindings existentes; no abre sockets ni publica puertos.
+    direcciones_loopback = {"0.0.0.0", "127.0.0.1", ""}  # nosec B104
+    loopback = {destino: [p for p in asignaciones or [] if p["HostIp"] in direcciones_loopback]
                 for destino, asignaciones in disponibles.items()}
     if (contenedor["State"].get("Paused") or puertos_publicados(disponibles) != puertos
             or puertos_publicados(loopback) != puertos):
