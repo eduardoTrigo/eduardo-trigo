@@ -9,7 +9,7 @@ from hashlib import sha256
 from http.client import HTTPConnection
 from pathlib import Path
 from threading import Event, Thread
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 
 import pytest
 from planta_contrato import EstadoSistema, EventoSistema, TipoEvento, Topicos
@@ -17,12 +17,15 @@ from planta_contrato import EstadoSistema, EventoSistema, TipoEvento, Topicos
 from sistema.estado_operativo import MonitorEstadoOperativo
 from sistema.mqtt_client import publicar_estado
 from sistema.note_store import AlmacenNotas
+from sistema.outbox_publisher import publicar_siguiente
 from sistema.receptor_sincronizacion import ReceptorEventos, SolicitudEvento
 from sistema.security_detector import CondicionInsegura
 from sistema.security_messages import crear_mensajes_seguridad
 from sistema.security_outbox import OutboxSeguridad
 from sistema.security_transaction import completar_con_alertas
-from sistema.sincronizacion import CABECERA_RECIBO, RUTA_EVENTOS, ColaExterna, EventoExterno, Sincronizador
+from sistema.sincronizacion import (
+    CABECERA_RECIBO, RUTA_EVENTOS, ColaExterna, EstadoCircuito, EventoExterno, FalloComunicacion, Sincronizador,
+)
 from test_security_messages import crear_nota
 
 
@@ -91,6 +94,127 @@ def test_outbox_es_la_cola_transaccional_independiente_de_mqtt(tmp_path):
     assert restaurada.pendientes() == 1
     assert restaurada.siguiente()[0] == segundo.id
     assert b1.pendientes() == 1
+
+
+def test_circuito_abre_reprueba_y_vuelve_a_cerrar_en_orden(tmp_path, monkeypatch):
+    ruta = tmp_path / "planta.sqlite3"
+    outbox = OutboxSeguridad(ruta, b1=True)
+    alerta, tablet = registrar_alerta(ruta)
+    segundo = evento_b1("B1-fixture")
+    assert outbox.guardar(segundo.id, Topicos.EVENTOS, segundo.model_dump_json())
+    cola = ColaExterna(ruta)
+    cola.preparar()
+    reloj = Mock(return_value=100.0)
+    worker = Sincronizador(cola, "http://127.0.0.1:8100", "receptor:8097", reloj=reloj)
+    conexion = MagicMock()
+    respuesta = conexion.getresponse.return_value.__enter__.return_value
+    intentos = []
+
+    def enviar(metodo, url, *, body, headers):
+        assert (metodo, url, headers["Content-Type"]) == ("POST", "http://receptor:8097/v1/eventos", "application/json")
+        evento = EventoExterno.model_validate_json(body)
+        intentos.append((worker.estado_circuito, evento.id))
+        if len(intentos) == 1:
+            raise ConnectionError("enlace caído")
+        respuesta.status = 503 if len(intentos) == 2 else 204
+        acuse = [sha256(body).hexdigest()] if len(intentos) >= 5 else []
+        respuesta.headers.get_all.return_value = acuse
+
+    conexion.request.side_effect = enviar
+    monkeypatch.setattr("sistema.sincronizacion.HTTPConnection", Mock(return_value=conexion))
+    for estado in (EstadoCircuito.CERRADO, EstadoCircuito.CERRADO, EstadoCircuito.ABIERTO):
+        with pytest.raises(FalloComunicacion):
+            worker.transferir_siguiente()
+        assert worker.estado_circuito == estado and cola.pendientes() == 2
+
+    reloj.return_value = 107.99
+    assert not worker.transferir_siguiente() and len(intentos) == 3
+    seguridad = OutboxSeguridad(ruta)
+    mqtt = MagicMock()
+    mqtt.conectado.is_set.return_value = True
+    mqtt.publish.return_value.rc = 0
+    mqtt.publish.return_value.is_published.return_value = True
+    assert publicar_siguiente(seguridad, mqtt) and publicar_siguiente(seguridad, mqtt)
+    assert [json.loads(llamada.kwargs["payload"])["id"] for llamada in mqtt.publish.call_args_list] == [
+        alerta.id, tablet.id,
+    ]
+    assert cola.pendientes() == 2
+
+    reloj.return_value = 108.0
+    with pytest.raises(FalloComunicacion):
+        worker.transferir_siguiente()
+    assert worker.estado_circuito == EstadoCircuito.ABIERTO
+    assert not worker.transferir_siguiente() and len(intentos) == 4
+    reloj.return_value = 116.0
+    assert worker.transferir_siguiente() and cola.pendientes() == 1
+    assert worker.estado_circuito == EstadoCircuito.CERRADO
+    assert worker.transferir_siguiente() and cola.pendientes() == 0
+    alerta_id, segundo_id = (sha256(e.id.encode()).hexdigest() for e in (alerta, segundo))
+    assert intentos == ([(EstadoCircuito.CERRADO, alerta_id)] * 3
+                        + [(EstadoCircuito.SEMIABIERTO, alerta_id)] * 2
+                        + [(EstadoCircuito.CERRADO, segundo_id)])
+
+
+def test_fallos_locales_no_abren_circuito_y_el_acuse_reinicia_racha(monkeypatch):
+    cola = Mock(spec=ColaExterna)
+    evento = evento_b1("B1-fixture")
+    fila = (evento.id, evento.model_dump_json())
+    worker = Sincronizador(cola, "http://127.0.0.1:8100", "receptor:8097")
+    http = Mock(side_effect=ConnectionError)
+    monkeypatch.setattr("sistema.sincronizacion.HTTPConnection", http)
+    cola.siguiente.return_value = fila
+    for _ in range(2):
+        with pytest.raises(FalloComunicacion):
+            worker.transferir_siguiente()
+    cola.siguiente.side_effect = sqlite3.OperationalError("database is locked")
+    with pytest.raises(sqlite3.OperationalError):
+        worker.transferir_siguiente()
+    cola.siguiente.side_effect = None
+    cola.siguiente.return_value = (evento.id, "{}")
+    with pytest.raises(ValueError):
+        worker.transferir_siguiente()
+    assert http.call_count == 2 and worker.estado_circuito == EstadoCircuito.CERRADO
+    cola.siguiente.return_value = fila
+    cola.confirmar.side_effect = sqlite3.OperationalError("disk I/O error")
+    conexion = MagicMock()
+    respuesta = conexion.getresponse.return_value.__enter__.return_value
+    respuesta.status = 204
+    respuesta.headers.get_all.return_value = [sha256(EventoExterno.desde_outbox(*fila).cuerpo()).hexdigest()]
+    http.side_effect = [conexion, ConnectionError(), ConnectionError()]
+    with pytest.raises(sqlite3.OperationalError):
+        worker.transferir_siguiente()
+    cola.confirmar.assert_called_once_with(evento.id)
+    for _ in range(2):
+        with pytest.raises(FalloComunicacion):
+            worker.transferir_siguiente()
+    assert worker.estado_circuito == EstadoCircuito.CERRADO
+
+
+def test_detener_interrumpe_espera_del_circuito(monkeypatch):
+    cola = Mock(spec=ColaExterna)
+    evento = evento_b1("B1-fixture")
+    cola.siguiente.return_value = evento.id, evento.model_dump_json()
+    worker = Sincronizador(cola, "http://127.0.0.1:8100", "receptor:8097")
+    monkeypatch.setattr("sistema.sincronizacion.UMBRAL_FALLOS_EXTERNOS", 1)
+    monkeypatch.setattr("sistema.sincronizacion.HTTPConnection", Mock(side_effect=ConnectionError))
+    esperar = worker._detencion.wait
+    esperando = Event()
+    esperas = []
+
+    def observar(plazo):
+        esperas.append(plazo)
+        esperando.set()
+        return esperar(plazo)
+
+    monkeypatch.setattr(worker._detencion, "wait", observar)
+    worker.iniciar()
+    try:
+        assert esperando.wait(3)
+        assert worker.estado_circuito == EstadoCircuito.ABIERTO and 7 < esperas[0] <= 8
+    finally:
+        assert worker.detener()
+    assert len(esperas) == 1
+    cola.confirmar.assert_not_called()
 
 
 def test_receptor_valida_persiste_y_deduplica_tras_reinicio(tmp_path):

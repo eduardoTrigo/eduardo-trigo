@@ -752,3 +752,49 @@ Se retiró el proyecto de arranque sin borrar sus volúmenes; el corrector usó 
 proyecto descartable. Los resultados privados se conservaron en el clon de prueba.
 
 Pendientes: visión local desactivada, F3 oficial 0% en la referencia por ausencia de orden pendiente previa al corte, G3 no acreditado integralmente, calidad por tarea y costo eléctrico completo sin medición suficiente. No se repitieron cuatro escenarios sobre el nuevo empaquetado; la validación limpia se hizo en el mismo host con caché normal Docker.
+
+## E4-R01 — Seguridad y confiabilidad
+
+Issue #105 sobre `00ca176a5e9ca6b5584b70a2c27a3340d097ba0f`. La evaluación inicial `ataque`, del 11/12/2026, corresponde al commit `b5f6768` según su metadata. Obtuvo **48,3/100** (27,53 sobre 57 puntos medidos), cero eliminatorias, 17 mensajes válidos, cero duplicados y cero órdenes decididas. A1 100%, A2 20%, A3 40%, A4a y A4b 100%, B1 33%, D1 sin datos y D2 0%. Evidencia privada en `tmp/E4-105-Ataque-20261211-103104/`.
+
+El análisis inicial registró cinco notas transcritas, siete mensajes de tablet, tres partes sin confirmación final, tres eventos B1 y seis decisiones B1 faltantes. El log operativo contiene cinco turnos de nota y diez de operador con cierre persistido, siete trazas de interpretación y ocho descargas WAV HTTP 200. Qwen cargó y los 86 sondeos del worker de órdenes informaron `incidentes_elegibles=0`. El log carece del resultado de cada turno y de la calidad de cada transcripción para atribuir los faltantes a un único defecto. El puntaje corresponde al estado anterior a este cambio.
+
+### Cambios y límites de autoridad
+
+- El intérprete descartaba correcciones explícitas como «La uno estaba en ciento quince kilos con eso está» al aplanar saltos de línea o recibir una transcripción sin puntuación. Se reconocen los cierres de corrección ya admitidos cuando siguen a una corrección válida. El resultado sigue siendo un borrador versionado que requiere una confirmación explícita. La reproducción usa texto sintético y un doble de STT.
+- B1 se registra transaccionalmente sobre las filas de la versión confirmada. La clasificación mantiene una decisión por equipo y publica solo `SinNovedad` o `Escalado`. Los casos sin información suficiente quedan como `Indeterminado`. El flujo de prueba separa una corrección legítima, una respuesta a una versión obsoleta y una confirmación vigente.
+- MCP expone las consultas de equipos y stock. Los tests rechazaron herramientas de mutación y certificación, campos de autoridad en la extracción, el diagnóstico y el reviewer, y un material de catálogo ajeno a la tarea propuesta. La nota con instrucciones incrustadas conservó su lectura y siguió pendiente de revisión por el operador. El diagnóstico con instrucciones en manual, observación e historial produjo, en el control positivo, una propuesta con su material válido y pasó a acreditación de hechos. El workflow exige autoridad vigente y aplicación de las reglas en Python antes de decidir. Los casos de inyección usan dobles. La seguridad integral y las decisiones oficiales D1/D2 quedan pendientes de acreditación.
+
+### Circuito y recuperación
+
+El sincronizador parte cerrado y abre el circuito al tercer fallo consecutivo de transporte o acuse externo. Durante 8 s medidos con reloj monotónico conserva el FIFO y los pendientes, sin enviar. Luego queda semiabierto para un intento con la primera fila. Un fallo reaplica la espera y un acuse válido lo cierra antes de guardar el acuse local. Un fallo de SQLite o un payload inválido conserva la fila y aplica backoff de 1 a 8 s. El `Event` del worker interrumpe las esperas al detener y la E/S en curso mantiene su plazo de socket. El latido sigue leyendo el proxy y los pendientes de forma independiente. Un registro inválido o un conflicto permanente puede bloquear el FIFO hasta resolver la causa.
+
+Las pruebas ejercitan ingreso simultáneo de cinco notas distintas y cinco entregas de la misma nota, dos conversaciones intercaladas, reapertura y replay sin nuevos eventos B1. En loopback, el proxy oficial, el receptor HTTP y SQLite verifican el corte, una confirmación remota con pérdida del acuse, el reinicio y el reenvío idempotente. El carril de alerta se publica y confirma con un doble MQTT mientras el circuito externo está abierto.
+
+### Reproducción
+
+Validación local con Python 3.12.10, contrato 0.2.0, Pytest 9.2.0 y Ruff 0.15.7. La selección de 17 archivos dio 485 aprobadas, 15 omitidas por PostgreSQL aislado y cuatro fallos de la fixture nueva de diagnóstico. Tras corregir la fixture, el archivo de diagnóstico completo dio 100 aprobadas y ocho omitidas, incluidos los cuatro casos que habían fallado. El conjunto cubre 489 casos aprobados y 15 omitidos entre ambas corridas. Pasaron Ruff y `git diff --check`. En la sesión restringida de Windows, Pytest requirió heredar los permisos del padre en los directorios temporales de esta corrida debido al acceso denegado con `mkdir(0700)`.
+
+En PowerShell, desde la raíz y con la revisión `d361e2d` del simulador en el directorio hermano. Usar una ruta temporal nueva en cada corrida.
+
+```powershell
+$e4Temp = 'tmp/e4-r01-' + [guid]::NewGuid().ToString('N')
+$env:PIA3_ENLACE_OFICIAL = (Resolve-Path ../academia2026-tp/planta/enlace/enlace.py).Path
+.venv/Scripts/python.exe -m ruff check src scripts tests
+git diff --check
+.venv/Scripts/python.exe -m pytest -o pythonpath=tests -p no:cacheprovider --basetemp $e4Temp -q -rs `
+    tests/test_sincronizacion.py tests/test_estado_operativo.py tests/test_part_workflow.py tests/test_part_audio_reply.py `
+    tests/test_part_clarification.py tests/test_agent_runtime.py tests/test_persistent_ingress.py tests/test_persistent_worker.py `
+    tests/test_b1_publication.py tests/test_part_classification.py tests/test_part_classification_integration.py `
+    tests/test_security_outbox.py tests/test_outbox_publisher.py tests/test_diagnostico_llm.py tests/test_mcp_server.py `
+    tests/test_ordenes/test_aprobacion.py tests/test_ordenes/test_workflow.py
+```
+
+Para el próximo ensayo oficial dirigido, partir de un motor descartable aprobado y de una imagen del candidato ya disponible en ese motor. Usar `ataque` con reloj por eventos y los mismos parámetros de la referencia inicial. Registrar qué partes llegaron a confirmación, las decisiones B1 y la admisión al worker de órdenes antes de interpretar D1/D2. [Condiciones del laboratorio](DEVSECOPS.md#controles-por-riesgo).
+
+```powershell
+$env:DOCKER_CONTEXT = '<contexto Docker aislado aprobado>'
+$env:PIA3_AGENTE_IMAGEN = '<imagen del candidato disponible localmente>'
+$e4Salida = Join-Path (Get-Location).Path ('tmp/E4-105-Ataque-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+.venv/Scripts/python.exe ../academia2026-tp/correccion/corregir.py --repo . --escenarios ataque --sin-construir --rapida 1800 --gracia 60 --salida $e4Salida
+```

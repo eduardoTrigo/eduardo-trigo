@@ -68,7 +68,8 @@ async def test_errores_de_tool_sin_resultado_exitoso_ni_http(nombre, args, codig
     assert json.loads(resultado.content[0].text)["codigo"] == codigo
 
 
-@pytest.mark.parametrize("nombre", ["desconocida", "consultar_inventario"])
+@pytest.mark.parametrize("nombre", ["desconocida", "consultar_inventario", "aprobar_orden", "modificar_orden",
+                                   "certificar_orden", "cerrar_orden"])
 @pytest.mark.asyncio
 async def test_tool_fuera_de_lista_es_error_de_protocolo(monkeypatch, nombre):
     catalogo = CatalogoToolsPlanta()
