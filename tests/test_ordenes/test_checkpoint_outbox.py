@@ -4,6 +4,8 @@ from uuid import uuid4
 import pytest
 from pydantic import ValidationError
 
+from sistema.auditoria import diario_desde_entorno
+from sistema.auditoria_postgres import leer_diario
 from sistema.ordenes.checkpoint import CheckpointOrdenes
 from sistema.ordenes.estados import crear_borrador
 from sistema.ordenes.outbox import PublicacionOrden, Reclamo, RelayOrdenes
@@ -26,7 +28,7 @@ def test_checkpoint_de_ejecucion_round_trip(instante):
 @pytest.mark.parametrize(("respuesta", "salida"), [
     ("ack", "confirmar"), ("sin_envio", "fallar"), ("desconocido", "fallar"), (None, "fallar"),
 ])
-def test_relay_exige_inicio_confirmado_y_clasifica_resultado(entrada, instante, respuesta, salida):
+def test_relay_exige_inicio_confirmado_y_clasifica_resultado(entrada, instante, respuesta, salida, tmp_path, monkeypatch):
     pasos = []
     mensaje = proyectar_orden(crear_borrador(entrada))
     reclamo = Reclamo(orden_id=mensaje.id, revision=0, token=uuid4())
@@ -39,7 +41,8 @@ def test_relay_exige_inicio_confirmado_y_clasifica_resultado(entrada, instante, 
         def empezar(self, actual, instante_planta):
             assert actual == reclamo and instante_planta == instante
             pasos.append("empezar")
-            return PublicacionOrden(reclamo=actual, payload=mensaje)
+            return PublicacionOrden(reclamo=actual, payload=mensaje, correlation_id=entrada.identidad.correlation_id,
+                                    reintento=False)
 
         def confirmar(self, actual):
             assert actual == reclamo
@@ -59,5 +62,13 @@ def test_relay_exige_inicio_confirmado_y_clasifica_resultado(entrada, instante, 
             raise TimeoutError("El transporte perdió la respuesta")
         return respuesta
 
-    assert RelayOrdenes(Cola(), enviar).publicar_siguiente(instante)
+    diario = tmp_path / "auditoria.jsonl"
+    monkeypatch.setenv("PIA3_AUDITORIA_RUTA", str(diario))
+    with diario_desde_entorno():
+        assert RelayOrdenes(Cola(), enviar).publicar_siguiente(instante)
     assert pasos == ["reclamar", "empezar", "enviar", salida]
+    paso, = leer_diario(diario, [0])
+    assert paso.etapa == "publicacion_orden" and paso.orden_id == reclamo.orden_id
+    assert paso.correlation_id == entrada.identidad.correlation_id and paso.nota_id is None
+    assert paso.estado == {None: "timeout", "ack": "ok"}.get(respuesta, "error")
+    assert str(reclamo.token).encode() not in diario.read_bytes()

@@ -15,6 +15,8 @@ import httpx
 import pytest
 from planta_contrato import EstadoSistema, EventoSistema, FilaParte, TipoEvento, Topicos
 
+from sistema.auditoria import diario_desde_entorno
+from sistema.auditoria_postgres import leer_diario
 from sistema.b1_event_worker import WorkerEventosB1
 from sistema.b1_evidence import EnriquecedorB1
 from sistema.b1_event_store import AlmacenEventosB1
@@ -117,11 +119,21 @@ def broker(*, ack=True):
     return cliente
 
 
-def test_partes_publicables_por_equipo_con_contrato_y_evidencia(tmp_path):
+def test_partes_publicables_por_equipo_con_contrato_y_evidencia(tmp_path, monkeypatch):
     notas, _, tablet, partes, worker, _, salida, eventos = entorno(tmp_path)
     filtro = FilaParte(tag="F-201A", variable="presion_diferencial", valor=1.8, unidad="kg/cm2")
     tanque = FilaParte(tag="TK-301", variable="nivel", valor=2.5, unidad="m")
-    nota = clasificar(notas, partes, worker, [descarga(110), filtro, tanque], [FOTO])
+    diario = tmp_path / "auditoria.jsonl"
+    monkeypatch.setenv("PIA3_AUDITORIA_RUTA", str(diario))
+    with diario_desde_entorno():
+        nota = clasificar(notas, partes, worker, [descarga(110), filtro, tanque], [FOTO])
+    pasos = list(leer_diario(diario, [0]))
+    assert all(p.nota_id == p.correlation_id == nota.id for p in pasos)
+    assert any(p.etapa == "cierre" and p.resultado == "confirmado" for p in pasos)
+    assert any(p.etapa == "clasificacion_b1" and p.resultado == "ok" and p.reintento is False for p in pasos)
+    assert {(p.argumentos.equipo, p.resultado, p.estado) for p in pasos if p.etapa == "decision_b1"} == {
+        ("B-101", "SinNovedad", "ok"), ("F-201A", "Escalado", "ok"), ("TK-301", "Indeterminado", "abstencion"),
+    }
     assert eventos.encolar_siguiente() and eventos.encolar_siguiente()
     assert not eventos.encolar_siguiente()
     mensajes = [EventoSistema.model_validate_json(m["payload"], strict=True) for m in pendiente(salida)]

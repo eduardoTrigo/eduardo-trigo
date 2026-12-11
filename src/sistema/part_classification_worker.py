@@ -9,6 +9,8 @@ from hashlib import sha256
 from planta_contrato import FilaParte
 from pydantic import TypeAdapter
 
+from sistema.auditoria import registrar_paso
+from sistema.note_latency import marca, registrar
 from sistema.part_classification import clasificar_parte
 from sistema.part_classification_store import AlmacenClasificacionB1
 
@@ -28,6 +30,8 @@ class WorkerClasificacionB1:
         trabajo = self.almacen.reclamar()
         if trabajo is None:
             return False
+        inicio = marca()
+        resultado = "sin_cambios"
         try:
             filas = _FILAS.validate_json(trabajo.filas_json)
             catalogo = self.catalogo()
@@ -35,11 +39,22 @@ class WorkerClasificacionB1:
                 raise ValueError("Catálogo de sensores no disponible para B1")
             decisiones = clasificar_parte(filas, catalogo)
             huella = sha256(json.dumps(catalogo, sort_keys=True).encode()).hexdigest()
-            return self.almacen.completar(trabajo, decisiones, huella_catalogo=huella)
+            completado = self.almacen.completar(trabajo, decisiones, huella_catalogo=huella)
+            if completado:
+                resultado = "ok"
+                for decision in decisiones:
+                    registrar_paso(nota_id=trabajo.nota_id, etapa="decision_b1", clase="determinista",
+                                   resultado=decision.resultado, argumentos={"equipo": decision.equipo},
+                                   estado="abstencion" if decision.resultado == "Indeterminado" else "ok")
+            return completado
         except Exception as error:
-            logger.warning("Fallo B1 en %s, versión %s, intento %s",
-                           trabajo.nota_id, trabajo.version, trabajo.intento, exc_info=True)
+            resultado = type(error).__name__
+            logger.warning("Fallo B1 en %s, versión %s, intento %s (%s)",
+                           trabajo.nota_id, trabajo.version, trabajo.intento, resultado)
             return self.almacen.fallar(trabajo, error)
+        finally:
+            registrar(trabajo.nota_id, "clasificacion_b1", inicio=inicio, resultado=resultado,
+                      clase="determinista", reintento=trabajo.intento > 1)
 
     def iniciar(self) -> None:
         if self.hilo is not None:

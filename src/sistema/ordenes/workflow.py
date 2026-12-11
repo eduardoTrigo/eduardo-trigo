@@ -9,7 +9,7 @@ from uuid import NAMESPACE_URL, uuid5
 from planta_contrato import EstadoOrden
 from pydantic import ValidationError
 
-from sistema.auditoria import estado_error, registrar_paso
+from sistema.auditoria import correlacionar, estado_error, registrar_paso
 from sistema.context_builder import ErrorContexto
 from sistema.contexto_diagnostico import seleccionar_evidencia
 from sistema.execution_budget import AisladorLecturas, ConsumoEjecucion, ControlEjecucion, CorteEjecucion, PresupuestoEjecucion
@@ -164,10 +164,20 @@ class WorkflowOrdenes:
         if avance is not None:
             nodo = avance.nodo
             motivo = avance.estado.get("motivo")
-            estado = "abstencion" if nodo in {"bloqueado", "espera_evidencia", "sin_orden"} else "ok"
-            if motivo and estado == "ok":
-                estado = estado_error(motivo)
-            registrar_paso(correlation_id=correlation_id, orden_id=avance.estado.get("orden_id"), etapa=nodo,
+            orden_id = avance.estado.get("orden_id") if (
+                avance.comandos_confirmados or avance.estado.get("solicitud")
+            ) else None
+            estado = "ok"
+            if motivo and estado_error(motivo) == "timeout":
+                estado = "timeout"
+            elif nodo in {"bloqueado", "espera_evidencia", "sin_orden"} or (
+                nodo == "pendiente" and motivo not in (None, "revision_humana_confirmada")
+            ):
+                estado = "abstencion"
+            elif motivo and nodo not in {"aprobada", "rechazada", "pendiente"}:
+                estado = "error"
+            registrar_paso(correlation_id=correlation_id, orden_id=orden_id, etapa=nodo,
+                           evento_id=avance.estado.get("caso", {}).get("evento_id"),
                            clase="determinista", resultado=motivo or nodo, estado=estado,
                            duracion_ms=(monotonic() - inicio) * 1000)
         return avance
@@ -559,7 +569,9 @@ class WorkflowOrdenes:
         presupuesto = PresupuestoEjecucion(tiempo_s=restante, reserva_cierre_s=0.001)
         control = ControlEjecucion(estado.caso.correlation_id, VERSION_WORKFLOW, presupuesto, ConsumoEjecucion(),
                                    inicio=inicio, reloj=self.reloj, cancelada=lambda: False)
-        return self.lecturas.invocar(operacion, control)
+        orden_id = estado.orden_id if estado.solicitud is not None else None
+        with correlacionar(estado.caso.correlation_id, orden_id=orden_id):
+            return self.lecturas.invocar(operacion, control)
 
     def _despues_contexto(self, previo, estado, contexto):
         caso = estado.caso
@@ -677,6 +689,8 @@ class WorkflowOrdenes:
         return self._guardar(previo, estado.model_copy(update={"preparacion": datos, "orden_id": identidad.id}), "borrador")
 
     def _despues_borrador(self, previo, estado, orden):
+        registrar_paso(correlation_id=orden.identidad.correlation_id, orden_id=orden.identidad.id,
+                       etapa="borrador_persistido", clase="determinista", resultado=orden.estado.value)
         if orden.plan is None and not orden.evaluacion.inspeccion_pendiente_local:
             estado = estado.model_copy(update={"motivos_dominio": self._motivos(orden.evaluacion)})
             return self._cerrar(previo, estado, "espera_evidencia", "borrador_no_publicable")

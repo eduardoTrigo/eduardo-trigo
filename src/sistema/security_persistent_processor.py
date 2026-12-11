@@ -65,11 +65,8 @@ def crear_procesador_persistente(
 
             return True
 
-        except Exception:
-            logger.exception(
-                "Error procesando nota %s",
-                nota.id,
-            )
+        except Exception as error:
+            logger.warning("Error procesando nota %s (%s)", nota.id, type(error).__name__)
             return False
 
     return procesar

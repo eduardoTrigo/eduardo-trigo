@@ -18,6 +18,8 @@ from sistema.plant_tool_models import Codigo, Variable
 
 logger = logging.getLogger(__name__)
 CORRELACION: ContextVar[str | None] = ContextVar("correlacion_auditoria", default=None)
+NOTA: ContextVar[str | None] = ContextVar("nota_auditoria", default=None)
+ORDEN: ContextVar[str | None] = ContextVar("orden_auditoria", default=None)
 Identificador = Annotated[str, Field(pattern=r"^[A-Za-z0-9_.:-]{1,160}$")]
 Modelo = Annotated[str, Field(max_length=128, pattern=r"^[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)?(?::[A-Za-z0-9_.-]+)?$")]
 Conteo = Annotated[int, Field(ge=0, lt=2**63)]
@@ -63,6 +65,15 @@ class PasoAuditoria(BaseModel):
     load_duration_ns: Conteo | None = None
     prompt_eval_duration_ns: Conteo | None = None
     eval_duration_ns: Conteo | None = None
+    ejecucion_id: Identificador | None = None
+    evento_id: Identificador | None = None
+    mensaje_id: Identificador | None = None
+    comando_id: Identificador | None = None
+    notas_relacionadas: Annotated[tuple[Identificador, ...], Field(max_length=100)] | None = None
+    reintento: bool | None = None
+    circuito: Literal["cerrado", "abierto", "semiabierto"] | None = None
+    circuito_anterior: Literal["cerrado", "abierto", "semiabierto"] | None = None
+    fallos_consecutivos: Conteo | None = None
     costo_api: Literal[0] = 0
 
     def serializar(self) -> bytes:
@@ -156,12 +167,21 @@ def diario_desde_entorno():
 
 
 @contextmanager
-def correlacionar(correlation_id: str):
+def correlacionar(correlation_id: str, *, nota_id: str | None = None, orden_id: str | None = None):
     token = CORRELACION.set(correlation_id)
+    nota = NOTA.set(nota_id)
+    orden = ORDEN.set(orden_id)
     try:
         yield
     finally:
+        ORDEN.reset(orden)
+        NOTA.reset(nota)
         CORRELACION.reset(token)
+
+
+def identidad_auditoria(nota_id=None):
+    nota_id = NOTA.get() if nota_id is None else nota_id
+    return {"nota_id": nota_id, "correlation_id": CORRELACION.get() or nota_id, "orden_id": ORDEN.get()}
 
 
 def sanear_argumentos(argumentos: Mapping | None) -> ArgumentosTool | None:
@@ -181,12 +201,13 @@ def registrar_paso(*, argumentos: Mapping | ArgumentosTool | None = None, **camp
     diario = _diario
     if diario is None:
         return
-    campos["argumentos"] = argumentos if isinstance(argumentos, ArgumentosTool) else sanear_argumentos(argumentos)
     campos.setdefault("ts_utc", datetime.now(timezone.utc))
-    campos.setdefault("correlation_id", CORRELACION.get())
     try:
+        campos["argumentos"] = argumentos if isinstance(argumentos, ArgumentosTool) else sanear_argumentos(argumentos)
+        for clave, valor in identidad_auditoria(campos.get("nota_id")).items():
+            campos.setdefault(clave, valor)
         if isinstance(campos["ts_utc"], str):
             campos["ts_utc"] = datetime.fromisoformat(campos["ts_utc"])
         diario.agregar(PasoAuditoria.model_validate(campos))
-    except (ValueError, OSError, RuntimeError):
+    except (TypeError, ValueError, OSError, RuntimeError):
         logger.warning("No se pudo entregar un registro de auditoría")

@@ -5,6 +5,7 @@ import json
 import logging
 
 import paho.mqtt.client as mqtt
+from planta_contrato import Topicos
 
 from sistema.note_latency import marca, registrar
 from sistema.security_outbox import OutboxSeguridad
@@ -38,7 +39,7 @@ def publicar_siguiente(
         logger.warning("MQTT desconectado; envío pospuesto")
         return False
 
-    mensaje = outbox.reclamar()
+    mensaje = outbox.reclamar(con_intentos=True)
 
     if mensaje is None:
         return False
@@ -46,6 +47,7 @@ def publicar_siguiente(
     identificador = mensaje["id"]
     inicio = marca()
     envio = acuse = confirmacion = None
+    motivo = "error"
 
     try:
         resultado = cliente.publish(
@@ -84,27 +86,28 @@ def publicar_siguiente(
         return True
 
     except Exception as error:
-        logger.exception(
-            "Fallo al publicar %s",
-            identificador,
-        )
+        motivo = type(error).__name__
+        logger.warning("Fallo al publicar %s (%s)", identificador, motivo)
 
         try:
-            outbox.fallar(identificador, str(error))
-        except Exception:
-            logger.exception(
-                "No se pudo registrar el fallo de %s",
-                identificador,
-            )
+            outbox.fallar(identificador, motivo)
+        except Exception as error_outbox:
+            logger.warning("No se pudo registrar el fallo de %s (%s)", identificador, type(error_outbox).__name__)
 
         return False
     finally:
-        for nota_id in _notas_del_mensaje(mensaje.get("payload")):
-            registrar(nota_id, "publicacion_mqtt", inicio=inicio, fin=envio,
-                      resultado="ok" if envio else "error", mensaje_id=identificador)
+        notas = _notas_del_mensaje(mensaje.get("payload"))
+        nota_id = notas[0] if len(notas) == 1 else None
+        identidad = {"mensaje_id": identificador, "notas_relacionadas": notas if len(notas) > 1 else None}
+        if mensaje["topico"] == Topicos.EVENTOS:
+            identidad["evento_id"] = identificador
+        intentos = mensaje.get("intentos")
+        registrar(nota_id, "publicacion_mqtt", inicio=inicio, fin=envio,
+                  resultado="ok" if envio else motivo, reintento=intentos > 0 if intentos is not None else None,
+                  **identidad)
+        if envio:
             registrar(nota_id, "puback_mqtt", inicio=inicio, fin=acuse,
-                      resultado="ok" if acuse else "sin_acuse", mensaje_id=identificador)
-            if acuse:
-                registrar(nota_id, "confirmacion_outbox", inicio=acuse, fin=confirmacion,
-                          resultado="ok" if confirmacion else "error", mensaje_id=identificador)
-
+                      resultado="ok" if acuse else motivo, **identidad)
+        if acuse:
+            registrar(nota_id, "confirmacion_outbox", inicio=acuse, fin=confirmacion,
+                      resultado="ok" if confirmacion else motivo, **identidad)

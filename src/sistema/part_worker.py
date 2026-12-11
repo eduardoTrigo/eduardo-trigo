@@ -89,6 +89,7 @@ class WorkerPartes:
                                    reloj=self.reloj, cancelada=self.detencion.is_set)
         control.traza("inicio_turno", "operador" if respuesta is not None else "nota")
         inicio_cierre = self.reloj()
+        salida_auditada = None
         try:
             if recuperacion == "interrumpida":
                 raise CorteEjecucion("ejecucion_interrumpida")
@@ -112,6 +113,7 @@ class WorkerPartes:
                     respuesta, plan.resultado, plan.mensaje, nuevo_estado=plan.estado, filas=plan.filas,
                     contexto=plan.contexto, fase=fase, ejecucion=control,
                 )
+            salida_auditada = plan.estado or plan.resultado
         except sqlite3.IntegrityError:
             self.almacen.registrar_reversion(control)
             control.traza("cierre", "persistencia_revertida", inicio=inicio_cierre)
@@ -140,7 +142,8 @@ class WorkerPartes:
                     respuesta, "corte_ejecucion", nuevo_estado="revision_manual", fase=fase, ejecucion=control,
                 )
         control.medir()
-        control.traza("cierre", "persistido" if aplicado else "sin_cambios", inicio=inicio_cierre)
+        control.traza("cierre", "persistido" if aplicado else "sin_cambios", inicio=inicio_cierre,
+                      resultado_auditado=salida_auditada if aplicado else None)
         return aplicado
 
     def _parte_vigente(self, respuesta: RespuestaOperador) -> ParteGuardado | None:

@@ -14,6 +14,7 @@ Registro de realineación aprobado por el alumno el 7/12/2026. Las decisiones an
 | RB-07 | Réplica externa de metadatos de alertas y eventos B1 por el proxy oficial, con SQLite persistente en ambos extremos. | El latido cuenta eventos sin acuse externo. E4-R01 abre el circuito del sincronizador tras tres fallos externos y espera 8 s monotónicos antes de probar con la primera fila pendiente. Un acuse válido cierra el circuito. SQLite y la validación de datos conservan el backoff local de 1–8 s. [Diseño y evidencia](EVALUACION.md#e4-r01--seguridad-y-confiabilidad). |
 | RB-08 | Simplificar docs y revisiones; pruebas focalizadas, regresión/CI antes de merge relevante y cierre. | Reducir consumo. Mantener evaluación separada, revisión crítica, versiones de modelos/prompts y autorización de operaciones destructivas. |
 | RB-09 | Tags independientes; preservar E1. | Releases por entrega con evidencia, no por cantidad de tests. |
+| RB-10 | E4-R02 reutiliza los diarios JSONL tipados y la tabla `auditoria.paso` para trazas y métricas. | La nota y el incidente conservan sus identidades. El commit del inbox vincula evento, notas e incidente. La Central usa un diario propio sobre el volumen existente. La réplica y los percentiles se consultan fuera del procesamiento operativo. [E4-R02](EVALUACION.md#e4-r02--observabilidad). |
 
 ## Criterio operativo aprobado por el alumno (9/12/2026)
 - Priorizar exclusivamente E2 hasta su cierre académico; mantener E3/E4 pendientes.

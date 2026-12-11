@@ -202,7 +202,9 @@ def test_cadena_langchain_y_reinicio_del_worker(tmp_path, monkeypatch):
         archivo.writeframes(b"\0" * 3200)
     servicio = Mock()
     servicio.recuperar_cierre.return_value = None
-    servicio.repositorio.obtener.return_value = SimpleNamespace(estado=EstadoOrden.aprobada, plan=plan())
+    servicio.repositorio.obtener.return_value = SimpleNamespace(
+        estado=EstadoOrden.aprobada, plan=plan(), identidad=SimpleNamespace(id=nota.orden_id, correlation_id="INC-C2"),
+    )
     servicio.registrar_cierre.side_effect = [AprobacionSinPublicar(), SimpleNamespace(bloqueo=None)]
     motor = Mock(return_value=texto)
     agente = AgenteCierre("http://127.0.0.1:11434", transporte=httpx.MockTransport(ollama))
@@ -221,6 +223,8 @@ def test_cadena_langchain_y_reinicio_del_worker(tmp_path, monkeypatch):
     assert inferencia.tokens_entrada_reales == 103 and inferencia.tokens_salida_reales == 88
     assert inferencia.eval_duration_ns == 5_000_000_000 and inferencia.estado == "ok"
     assert validacion.etapa == "validacion_cierre" and preparacion.orden_id == nota.orden_id
+    for paso in (inferencia, validacion, preparacion):
+        assert (paso.nota_id, paso.orden_id, paso.correlation_id) == (nota.id, nota.orden_id, "INC-C2")
     assert texto.encode() not in ruta_auditoria.read_bytes()
 
 
@@ -233,7 +237,9 @@ def test_extraccion_de_cierre_no_retiene_ingreso_de_seguridad(tmp_path):
     inbox.guardar(nota)
     servicio = Mock()
     servicio.recuperar_cierre.return_value = None
-    servicio.repositorio.obtener.return_value = SimpleNamespace(estado=EstadoOrden.aprobada, plan=plan())
+    servicio.repositorio.obtener.return_value = SimpleNamespace(
+        estado=EstadoOrden.aprobada, plan=plan(), identidad=SimpleNamespace(id=nota.orden_id, correlation_id="INC-C"),
+    )
     extrayendo, liberar = Event(), Event()
 
     def preparar(_nota, _plan):

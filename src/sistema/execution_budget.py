@@ -5,12 +5,13 @@ import logging
 import math
 import threading
 from collections.abc import Callable
+from contextvars import copy_context
 from datetime import datetime, timezone
 from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from sistema.auditoria import estado_error, registrar_paso, sanear_argumentos
+from sistema.auditoria import correlacionar, estado_error, registrar_paso, sanear_argumentos
 
 
 logger = logging.getLogger(__name__)
@@ -81,7 +82,8 @@ class AisladorLecturas:
                 final.set()
 
         try:
-            threading.Thread(target=ejecutar, name="pia3-partes-lectura", daemon=True).start()
+            contexto = copy_context()
+            threading.Thread(target=contexto.run, args=(ejecutar,), name="pia3-partes-lectura", daemon=True).start()
         except BaseException:
             self._cupo.release()
             raise
@@ -150,7 +152,8 @@ class ControlEjecucion:
         try:
             if antes is not None:
                 antes()
-            valor = operacion() if aislador is None else aislador.invocar(operacion, self, plazo_local)
+            with correlacionar(self.nota_id, nota_id=self.nota_id):
+                valor = operacion() if aislador is None else aislador.invocar(operacion, self, plazo_local)
             self.verificar()
             return valor
         except CorteEjecucion as error:
@@ -170,6 +173,8 @@ class ControlEjecucion:
         if self.consumo.pasos >= self.presupuesto.pasos - 1:
             raise CorteEjecucion("pasos_agotados")
         self.consumo.reintentos += 1
+        registrar_paso(nota_id=self.nota_id, ejecucion_id=self.id, etapa="reintento_parte",
+                       clase="determinista", resultado="autorizado", reintento=True)
         return True
 
     def reservar_modelo(self, entrada):
@@ -199,12 +204,13 @@ class ControlEjecucion:
             self.consumo.pasos += 1
         self.medir()
 
-    def traza(self, etapa, resultado, *, inicio=None, herramienta=None, argumentos=None):
+    def traza(self, etapa, resultado, *, inicio=None, herramienta=None, argumentos=None, resultado_auditado=None):
         ahora = datetime.now(timezone.utc)
         duracion = round((self.reloj() - (self.inicio if inicio is None else inicio)) * 1000, 2)
         argumentos = sanear_argumentos(argumentos)
         logger.info("parte_runtime %s", json.dumps({
-            "nota_id": self.nota_id, "ejecucion_id": self.id, "etapa": etapa, "resultado": resultado,
+            "nota_id": self.nota_id, "correlation_id": self.nota_id, "ejecucion_id": self.id,
+            "etapa": etapa, "resultado": resultado,
             "ts_utc": ahora.isoformat(),
             "modo": self.modo, "modelo": self.modelo, "revision_modelo": self.revision_modelo, "costo": None,
             "herramienta": herramienta,
@@ -223,8 +229,9 @@ class ControlEjecucion:
                 estado = "abstencion"
             motivo = motivo or self.estado
         clase = "herramienta" if herramienta else "inferencia" if etapa == "proponer_extraccion" else "determinista"
-        registrar_paso(nota_id=self.nota_id, correlation_id=self.id, etapa=etapa, ts_utc=ahora, clase=clase,
-                       resultado=motivo or resultado, estado=estado, duracion_ms=duracion,
+        registrar_paso(nota_id=self.nota_id, correlation_id=self.nota_id, ejecucion_id=self.id,
+                       etapa=etapa, ts_utc=ahora, clase=clase,
+                       resultado=motivo or resultado_auditado or resultado, estado=estado, duracion_ms=duracion,
                        herramienta=herramienta, argumentos=argumentos,
                        modelo=self.modelo if clase == "inferencia" else None,
                        revision_modelo=self.revision_modelo if clase == "inferencia" else None)

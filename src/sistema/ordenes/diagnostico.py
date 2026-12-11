@@ -2,6 +2,7 @@
 
 import json
 import logging
+from contextlib import nullcontext
 from contextvars import Context
 from dataclasses import dataclass
 from hashlib import sha256
@@ -11,7 +12,7 @@ from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.runnables import RunnableLambda
 from langsmith import tracing_context
 
-from sistema.auditoria import correlacionar
+from sistema.auditoria import CORRELACION, correlacionar, identidad_auditoria
 from sistema.context_builder_models import EntradaCasoDiagnostico
 from sistema.contexto_diagnostico import CORPUS_DIAGNOSTICO
 from sistema.ordenes.catalogo import TareaCatalogo, cargar_catalogo_ordenes, consolidar_repuestos
@@ -437,8 +438,13 @@ class AdaptadorDiagnostico:
         return self.modelo.inferir(*entrada)
 
     def _inferir(self, correlacion, etapa, revision, instrucciones, datos, contrato, plazo):
+        identidad = identidad_auditoria()
+        alcance = {clave: identidad[clave] for clave in ("nota_id", "orden_id")} if (
+            identidad["correlation_id"] == correlacion
+        ) else {}
+
         def invocar():
-            with tracing_context(enabled=False, parent=False):
+            with correlacionar(correlacion, **alcance), tracing_context(enabled=False, parent=False):
                 return self._cadena.invoke(
                     (correlacion, etapa, revision, instrucciones, datos, contrato, plazo),
                     config={"callbacks": [], "max_concurrency": 1},
@@ -500,7 +506,7 @@ class AdaptadorDiagnostico:
         return contexto is not None and contexto.contraste is not None and contexto.contraste.tipo == "instrumento"
 
     def contextualizar(self, caso, evidencia, plazo, **opciones):
-        with correlacionar(caso.correlation_id):
+        with nullcontext() if CORRELACION.get() == caso.correlation_id else correlacionar(caso.correlation_id):
             contexto = self.lecturas.contextualizar(caso, evidencia, plazo, **opciones)
         entrada = _entrada(caso, contexto)
         if entrada is None:

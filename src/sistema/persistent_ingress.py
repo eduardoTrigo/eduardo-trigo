@@ -18,8 +18,8 @@ def crear_entrada_persistente(
     """Crea un callback que guarda notas en SQLite."""
 
     def recibir_nota(nota: NotaRecorrida) -> bool:
+        inicio = marca()
         try:
-            inicio = marca()
             nueva = almacen.guardar(nota, timeout=2.0)
 
             if nueva:
@@ -38,11 +38,10 @@ def crear_entrada_persistente(
             # Por eso también se considera aceptada.
             return True
 
-        except Exception:
-            logger.exception(
-                "No se pudo persistir la nota %s",
-                nota.id,
-            )
+        except Exception as error:
+            motivo = type(error).__name__
+            logger.warning("No se pudo persistir la nota %s (%s)", nota.id, motivo)
+            registrar(nota.id, "ingreso_durable", inicio=inicio, resultado=motivo)
             return False
 
     return recibir_nota

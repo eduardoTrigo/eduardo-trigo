@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from datetime import timedelta
 from unittest.mock import Mock
 
@@ -6,6 +7,8 @@ from pydantic import ValidationError
 from test_vision import salida, trabajo
 from test_vision_evidencia import caso_visual, contexto_visual
 
+from sistema.auditoria import diario_desde_entorno
+from sistema.auditoria_postgres import leer_diario
 from sistema.ordenes.checkpoint import CheckpointOrdenes, VERSION_WORKFLOW
 from sistema.ordenes.configuracion_modelo import CONTROL_COMPACTO
 from sistema.ordenes.modelos import PropuestaOrden
@@ -63,6 +66,36 @@ def test_contexto_operativo_espera_un_diagnostico_acreditado(instante, monkeypat
     _, guardado, nodo, motivo = cerrar.call_args.args
     assert (nodo, motivo) == ("espera_evidencia", "diagnostico_operativo_no_acreditado")
     assert guardado.contexto == contexto and guardado.diagnostico is None and guardado.orden_id is None
+
+
+def test_avance_audita_resultados_y_omite_orden_preparada(instante, monkeypatch, tmp_path):
+    flujo = WorkflowOrdenes(Mock(), Mock(), solo_contexto=True)
+    db = Mock()
+    db.execute.return_value.fetchone.return_value = (True,)
+    monkeypatch.setattr("sistema.ordenes.workflow.conectar_postgres", lambda *_a, **_k: nullcontext(db))
+    diario = tmp_path / "auditoria.jsonl"
+    monkeypatch.setenv("PIA3_AUDITORIA_RUTA", str(diario))
+    variantes = (
+        ("borrador", None, (), "ok", None),
+        ("pendiente", "revision_humana_confirmada", ("CMD-1",), "ok", "OT-1"),
+        ("aprobada", "aprobacion_confirmada", ("CMD-1",), "ok", "OT-1"),
+        ("espera_evidencia", "inferencia_timeout", (), "timeout", None),
+        ("espera_evidencia", "evidencia_insuficiente", (), "abstencion", None),
+    )
+    with diario_desde_entorno():
+        for nodo, motivo, comandos, _, _ in variantes:
+            avance = CheckpointOrdenes(
+                thread_id="INC-1", correlation_id="INC-1", revision=0, version_workflow=VERSION_WORKFLOW, nodo=nodo,
+                estado={"motivo": motivo, "orden_id": "OT-1", "caso": {"evento_id": "EV-1"}},
+                comandos_confirmados=comandos, deadline=instante,
+            )
+            monkeypatch.setattr(flujo, "_avanzar", Mock(return_value=avance))
+            assert flujo.avanzar("INC-1") is avance
+    pasos = list(leer_diario(diario, [0]))
+    assert [(p.etapa, p.estado, p.orden_id) for p in pasos] == [
+        (nodo, estado, orden_id) for nodo, _, _, estado, orden_id in variantes
+    ]
+    assert all((p.correlation_id, p.evento_id, p.nota_id) == ("INC-1", "EV-1", None) for p in pasos)
 
 
 def test_entrypoint_e1_por_defecto_y_laboratorio_explicito(monkeypatch):

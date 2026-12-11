@@ -9,6 +9,7 @@ from psycopg import Connection
 from psycopg.types.json import Jsonb
 from pydantic import Field, ValidationError, model_validator
 
+from sistema.auditoria import registrar_paso
 from sistema.ordenes.checkpoint import RepositorioCheckpoints
 from sistema.ordenes.certificacion import CertificacionBloqueada, fecha_planta, liquidar
 from sistema.ordenes.cierre_modelos import DeclaracionCierre, DetalleCierre, conciliar
@@ -146,7 +147,7 @@ class ServicioOrdenes:
             resultado = self._aplicar_y_registrar(
                 db, actual, SolicitudComando(comando=comando, autoridad=autoridad, cierre=cierre), firma, None,
             )
-        self._registrar_confirmacion(resultado)
+        self._registrar_confirmacion(resultado, comando, nota_id=nota.id)
         return resultado
 
     def recuperar_cierre(self, nota) -> ResultadoComando | None:
@@ -306,7 +307,7 @@ class ServicioOrdenes:
             if resultado.bloqueo is None and espera is not None:
                 checkpoints.resolver_planificador(db, espera, comando_id, aprobada=decision.accion == "aprobar")
                 self._verificar_vigencia(resultado, comando, verificar(db))
-        self._registrar_confirmacion(resultado)
+        self._registrar_confirmacion(resultado, comando, nota_id=cierre.nota_id if cierre else None)
         return resultado
 
     def aportar_inspeccion(self, orden_id, aporte, autoridad, *, reloj):
@@ -378,7 +379,7 @@ class ServicioOrdenes:
 
             actual = self._revisar_actual(db, cmd.orden_id, cmd.revision_esperada)
             resultado = self._aplicar_y_registrar(db, actual, solicitud, firma, verificar)
-        self._registrar_confirmacion(resultado)
+        self._registrar_confirmacion(resultado, cmd, nota_id=solicitud.cierre.nota_id if solicitud.cierre else None)
         return resultado
 
     def _revisar_actual(self, db, orden_id, revision_esperada):
@@ -414,8 +415,12 @@ class ServicioOrdenes:
             raise LiberacionVencida
 
     @staticmethod
-    def _registrar_confirmacion(resultado):
-        logger.info("Comando de orden confirmado", extra={"correlation_id": resultado.orden.identidad.correlation_id})
+    def _registrar_confirmacion(resultado, comando, *, nota_id=None):
+        identidad = resultado.orden.identidad
+        registrar_paso(orden_id=identidad.id, correlation_id=identidad.correlation_id, nota_id=nota_id,
+                       comando_id=comando.id, etapa=f"decision_{comando.accion}", clase="determinista",
+                       resultado=resultado.bloqueo or resultado.orden.estado.value,
+                       estado="abstencion" if resultado.bloqueo else "ok")
 
     def _ejecutar(self, db, actual: OrdenTrabajo, solicitud: SolicitudComando,
                   vigente_en: datetime | None = None) -> ResultadoComando:

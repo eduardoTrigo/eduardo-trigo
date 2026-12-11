@@ -14,6 +14,8 @@ from unittest.mock import MagicMock, Mock
 import pytest
 from planta_contrato import EstadoSistema, EventoSistema, TipoEvento, Topicos
 
+from sistema.auditoria import diario_desde_entorno
+from sistema.auditoria_postgres import leer_diario
 from sistema.estado_operativo import MonitorEstadoOperativo
 from sistema.mqtt_client import publicar_estado
 from sistema.note_store import AlmacenNotas
@@ -96,7 +98,7 @@ def test_outbox_es_la_cola_transaccional_independiente_de_mqtt(tmp_path):
     assert b1.pendientes() == 1
 
 
-def test_circuito_abre_reprueba_y_vuelve_a_cerrar_en_orden(tmp_path, monkeypatch):
+def test_circuito_abre_reprueba_y_vuelve_a_cerrar_en_orden(tmp_path, monkeypatch, caplog):
     ruta = tmp_path / "planta.sqlite3"
     outbox = OutboxSeguridad(ruta, b1=True)
     alerta, tablet = registrar_alerta(ruta)
@@ -115,44 +117,61 @@ def test_circuito_abre_reprueba_y_vuelve_a_cerrar_en_orden(tmp_path, monkeypatch
         evento = EventoExterno.model_validate_json(body)
         intentos.append((worker.estado_circuito, evento.id))
         if len(intentos) == 1:
-            raise ConnectionError("enlace caído")
+            raise ConnectionError("secreto-de-prueba")
         respuesta.status = 503 if len(intentos) == 2 else 204
         acuse = [sha256(body).hexdigest()] if len(intentos) >= 5 else []
         respuesta.headers.get_all.return_value = acuse
 
     conexion.request.side_effect = enviar
     monkeypatch.setattr("sistema.sincronizacion.HTTPConnection", Mock(return_value=conexion))
-    for estado in (EstadoCircuito.CERRADO, EstadoCircuito.CERRADO, EstadoCircuito.ABIERTO):
+    diario = tmp_path / "auditoria.jsonl"
+    monkeypatch.setenv("PIA3_AUDITORIA_RUTA", str(diario))
+    with diario_desde_entorno():
+        for estado in (EstadoCircuito.CERRADO, EstadoCircuito.CERRADO, EstadoCircuito.ABIERTO):
+            with pytest.raises(FalloComunicacion):
+                worker.transferir_siguiente()
+            assert worker.estado_circuito == estado and cola.pendientes() == 2
+
+        reloj.return_value = 107.99
+        assert not worker.transferir_siguiente() and len(intentos) == 3
+        seguridad = OutboxSeguridad(ruta)
+        mqtt = MagicMock()
+        mqtt.conectado.is_set.return_value = True
+        mqtt.publish.return_value.rc = 0
+        mqtt.publish.return_value.is_published.return_value = True
+        assert publicar_siguiente(seguridad, mqtt) and publicar_siguiente(seguridad, mqtt)
+        assert [json.loads(llamada.kwargs["payload"])["id"] for llamada in mqtt.publish.call_args_list] == [
+            alerta.id, tablet.id,
+        ]
+        assert cola.pendientes() == 2
+
+        reloj.return_value = 108.0
         with pytest.raises(FalloComunicacion):
             worker.transferir_siguiente()
-        assert worker.estado_circuito == estado and cola.pendientes() == 2
-
-    reloj.return_value = 107.99
-    assert not worker.transferir_siguiente() and len(intentos) == 3
-    seguridad = OutboxSeguridad(ruta)
-    mqtt = MagicMock()
-    mqtt.conectado.is_set.return_value = True
-    mqtt.publish.return_value.rc = 0
-    mqtt.publish.return_value.is_published.return_value = True
-    assert publicar_siguiente(seguridad, mqtt) and publicar_siguiente(seguridad, mqtt)
-    assert [json.loads(llamada.kwargs["payload"])["id"] for llamada in mqtt.publish.call_args_list] == [
-        alerta.id, tablet.id,
-    ]
-    assert cola.pendientes() == 2
-
-    reloj.return_value = 108.0
-    with pytest.raises(FalloComunicacion):
-        worker.transferir_siguiente()
-    assert worker.estado_circuito == EstadoCircuito.ABIERTO
-    assert not worker.transferir_siguiente() and len(intentos) == 4
-    reloj.return_value = 116.0
-    assert worker.transferir_siguiente() and cola.pendientes() == 1
-    assert worker.estado_circuito == EstadoCircuito.CERRADO
-    assert worker.transferir_siguiente() and cola.pendientes() == 0
+        assert worker.estado_circuito == EstadoCircuito.ABIERTO
+        assert not worker.transferir_siguiente() and len(intentos) == 4
+        reloj.return_value = 116.0
+        assert worker.transferir_siguiente() and cola.pendientes() == 1
+        assert worker.estado_circuito == EstadoCircuito.CERRADO
+        assert worker.transferir_siguiente() and cola.pendientes() == 0
     alerta_id, segundo_id = (sha256(e.id.encode()).hexdigest() for e in (alerta, segundo))
     assert intentos == ([(EstadoCircuito.CERRADO, alerta_id)] * 3
                         + [(EstadoCircuito.SEMIABIERTO, alerta_id)] * 2
                         + [(EstadoCircuito.CERRADO, segundo_id)])
+    pasos = list(leer_diario(diario, [0]))
+    transiciones = [p for p in pasos if p.etapa == "transicion_circuito"]
+    assert [(p.circuito_anterior, p.circuito, p.fallos_consecutivos) for p in transiciones] == [
+        ("cerrado", "abierto", 3), ("abierto", "semiabierto", 3), ("semiabierto", "abierto", 4),
+        ("abierto", "semiabierto", 4), ("semiabierto", "cerrado", 0),
+    ]
+    transferencias = [p for p in pasos if p.etapa == "sincronizacion_externa"]
+    assert [p.estado for p in transferencias] == ["error"] * 4 + ["ok"] * 2
+    assert [p.reintento for p in transferencias] == [None, True, True, True, True, False]
+    assert all(p.evento_id == alerta.id and p.correlation_id == alerta.nota_ids[0] for p in transferencias[:-1])
+    assert transferencias[-1].evento_id == segundo.id and transferencias[-1].correlation_id is None
+    assert all(p.nota_id is None and p.correlation_id is None and p.orden_id is None for p in transiciones)
+    for privado in ("secreto-de-prueba", segundo.resumen, "receptor:8097"):
+        assert privado.encode() not in diario.read_bytes() and privado not in caplog.text
 
 
 def test_fallos_locales_no_abren_circuito_y_el_acuse_reinicia_racha(monkeypatch):
