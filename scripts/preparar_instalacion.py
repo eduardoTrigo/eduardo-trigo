@@ -7,7 +7,8 @@ import re
 from hashlib import sha256
 from pathlib import Path
 from secrets import token_hex
-from subprocess import CalledProcessError
+# Solo se importa la excepcion; aqui no se ejecutan procesos.
+from subprocess import CalledProcessError  # nosec B404
 from tempfile import TemporaryDirectory
 
 from dotenv import dotenv_values
