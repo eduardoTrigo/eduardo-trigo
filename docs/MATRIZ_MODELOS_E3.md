@@ -198,3 +198,14 @@ El costo de API de inferencia local es **0** por nota, por orden y para 1.000 no
 | 1.000 notas con la misma duración S1 | 7.680 s proyectados | `0,0021333 × P_nota` | `0,0021333 × P_nota × T` |
 
 La proyección de 1.000 notas supone ejecución secuencial, potencia media constante y la duración de una única muestra. El costo energético de una orden completa queda ND. Con medición de potencia incremental restar la potencia de reposo; si solo se dispone de potencia total, declarar qué servicios y tiempo en espera incluye. Hardware, mano de obra y mantenimiento quedan fuera de esta estimación de energía. [Procedimiento y evidencia](EVALUACION.md#e3-r02--auditoría-y-medición)
+
+## 11. Mediciones conjuntas E3-R04
+
+Referencia `82cf869`, cuatro escenarios oficiales. 97 muestras completas de cinco
+servicios: CPU máxima 2,887 núcleos, RAM máxima 3,987 GiB. No equivalen a
+picos instantáneos ni a memoria desagregada por tarea. 1364 trazas importadas
+sin descartes y 49 eventos externos. El corte y drenaje fueron observados en
+tormenta-perfecta. Instalación limpia `b5f6768`: Whisper 4,749 s, arranque
+interno 5,995 s, Qwen residente en CPU con ventana 4096. Costo API = 0;
+costo eléctrico completo ND. Se mantienen los pendientes por tarea y visión
+descritos en la matriz. [Resultados consolidados](EVALUACION.md#e3-r04--resultados-consolidados).

@@ -99,4 +99,12 @@ El corrector construye ambos proyectos y arranca su propio simulador. Si ya est�
 
 ## Alcance actual
 
-La corrida funcional E3 de referencia obtuvo **77,5/100**, con cero eliminatorias y cero mensajes inválidos en cuatro escenarios. La instalación limpia con este procedimiento queda pendiente de validación real. La visión sigue desactivada. Las órdenes, cierres y certificaciones conservan revisión humana y requieren fuentes acreditadas para los pasos de dominio. El receptor de sincronización almacena metadatos de eventos. [Plan](docs/PLAN.md) · [Informe](INFORME.md) · [Recursos y costos E3](docs/MATRIZ_MODELOS_E3.md#10-recursos-y-costos-e3-r02) · [Arquitectura](docs/ARQUITECTURA.md) · [DevSecOps](docs/DEVSECOPS.md)
+La corrida funcional E3 de referencia obtuvo **77,5/100**, con cero eliminatorias y cero mensajes inválidos en cuatro escenarios. El procedimiento se verificó en un clon nuevo `b5f6768`: descarga y preparación, arranque con volúmenes nuevos, reinicio sin reconstrucción y corrector oficial `fuga-sin-enlace` aprobado con 73,4/100 (63 de 93 puntos evaluables). No equivale a repetir los cuatro escenarios ni a validar todos los sistemas operativos. La visión sigue desactivada. Las órdenes, cierres y certificaciones conservan revisión humana y requieren fuentes acreditadas para los pasos de dominio. El receptor de sincronización almacena metadatos de eventos. [Plan](docs/PLAN.md) · [Informe](INFORME.md) · [Recursos y costos E3](docs/MATRIZ_MODELOS_E3.md#10-recursos-y-costos-e3-r02) · [Arquitectura](docs/ARQUITECTURA.md) · [DevSecOps](docs/DEVSECOPS.md)
+
+### Mediciones de referencia E3
+
+| CPU máxima muestreada | RAM máxima muestreada | Trazas importadas | Eventos externos |
+|---:|---:|---:|---:|
+| 2,89 núcleos | 3,99 GiB | 1.364 | 49 |
+
+97 muestras completas de los cinco servicios de planta; receptor externo y simulador excluidos. Los picos instantáneos no están garantizados. Ver [evaluación E3](docs/EVALUACION.md#e3-r04--resultados-consolidados).
