@@ -29,6 +29,7 @@ from sistema.sensor_detection import avanzar, evaluar
 from sistema.sensor_store import AlmacenSensoresB1
 from test_part_classification_integration import catalogo, confirmar, consultar
 from test_part_messages import preparar, transcribir_nota
+from test_part_workflow import procesar, respuesta, resultado
 from test_security_messages import crear_nota
 from test_sensor_detection import CLAVE, LIMITES, lectura, ts
 from test_sensor_store import episodios, persistir
@@ -134,6 +135,44 @@ def test_partes_publicables_por_equipo_con_contrato_y_evidencia(tmp_path):
     assert detalle["fotos"][0]["ruta"] == FOTO and detalle["fotos"][0]["asociacion"] == "nota"
     assert tablet.reclamar()["topico"] == Topicos.TABLET
     assert AlmacenEventosB1(salida).encolar_siguiente() is False
+
+
+def test_conversaciones_intercaladas_conservan_filas_versiones_y_eventos_al_reiniciar(tmp_path):
+    notas, _, _, partes, worker, _, salida, eventos = entorno(tmp_path)
+    base = crear_nota()
+    primera = base.model_copy(update={"id": "NOTA-ENSAYO-A", "operador": "Ana"})
+    segunda = base.model_copy(update={"id": "NOTA-ENSAYO-B", "operador": "Luis"})
+    transcribir_nota(notas, primera, "La uno está en 110 kilos de descarga")
+    transcribir_nota(notas, segunda, "El primario está en 1,2 kilos de diferencial")
+    assert worker.procesar_siguiente() and worker.procesar_siguiente()
+    a, b = partes.obtener(primera.id), partes.obtener(segunda.id)
+    cambio = respuesta(a, "La uno estaba en ciento treinta kilos", identificador="CAMBIO-A")
+    procesar(partes, worker, cambio)
+    assert partes.obtener(segunda.id) == b
+    final_b = confirmar(segunda, partes, worker, identificador="FINAL-B")
+    desfasada = respuesta(a, final_b.texto, identificador="VIEJA-A")
+    procesar(partes, worker, desfasada)
+    assert resultado(partes, desfasada.id) == "desfasada"
+    assert partes.obtener(primera.id).estado == "borrador_pendiente"
+    final_a = confirmar(primera, partes, worker, identificador="FINAL-A")
+
+    clasificacion = WorkerClasificacionB1(AlmacenClasificacionB1(notas.ruta), catalogo)
+    assert clasificacion.procesar_siguiente() and clasificacion.procesar_siguiente()
+    assert eventos.encolar_siguiente() and eventos.encolar_siguiente()
+    publicaciones = pendiente(salida)
+    mensajes = [EventoSistema.model_validate_json(fila["payload"], strict=True) for fila in publicaciones]
+    assert {(m.nota_ids[0], m.equipo, m.tipo.value) for m in mensajes} == {
+        (primera.id, "B-101", "Escalado"), (segunda.id, "F-201A", "SinNovedad"),
+    }
+    detalles = {m.nota_ids[0]: eventos.evidencia(m.id)["filas"][0]["valor"] for m in mensajes}
+    assert detalles == {primera.id: 130, segunda.id: 1.2}
+
+    _, _, _, partes, worker, _, salida, eventos = entorno(tmp_path)
+    for mensaje in (cambio, final_b, desfasada, final_a):
+        assert not partes.guardar_respuesta(mensaje)
+    assert not worker.procesar_siguiente()
+    assert not WorkerClasificacionB1(AlmacenClasificacionB1(partes.ruta), catalogo).procesar_siguiente()
+    assert not eventos.encolar_siguiente() and pendiente(salida) == publicaciones
 
 
 def test_worker_encolado_reintenta_decision_duradera_tras_bloqueo_sqlite(tmp_path, monkeypatch):

@@ -69,6 +69,8 @@ def test_confirma_borrador_vigente(tmp_path, texto):
         ("La uno está en 110 kilos de descarga",
          "No. La uno estaba en ciento quince kilos, no en ciento diez. Con eso está.",
          ("B-101", 115, "kg/cm2")),
+        ("La uno está en 110 kilos de descarga",
+         "No, la uno estaba en ciento quince kilos\r\n   Con eso está.", ("B-101", 115, "kg/cm2")),
     ],
 )
 def test_correccion_reenvia_version_y_requiere_confirmacion(tmp_path, texto_nota, texto_respuesta, esperado):

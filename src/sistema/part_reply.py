@@ -23,7 +23,7 @@ _RECHAZOS = {
     "rechazo el parte", "rechazalo", "descarta el parte", "descartalo",
     "cancela el parte", "no lo guardes", "no guardes el parte",
 }
-_CIERRES = {"corregilo y te confirmo", "arregla eso", "con eso esta"}
+_CIERRE_CORRECCION = re.compile(r"(?:^|\s)(?:corregilo y te confirmo|arregla eso|con eso esta)$")
 _FRASES = re.compile(r"(?<!\d)\.|\.(?!\d)|[!?;\n]+")
 _CAMBIO_EQUIPO = re.compile(
     r"eso de (?P<valor>.+?) era de (?P<nuevo>.+?),\s*no de (?P<equipo>.+)"
@@ -113,8 +113,10 @@ def interpretar_respuesta(
 
     contenido = re.sub(r"^no[.,]\s*", "", texto)
     oraciones = [x.strip() for x in _FRASES.split(contenido) if x.strip()]
-    if oraciones and oraciones[-1] in _CIERRES:
-        oraciones.pop()
+    if oraciones:
+        ultima = _CIERRE_CORRECCION.sub("", oraciones.pop())
+        if ultima:
+            oraciones.append(ultima)
     patrones = (
         (_CAMBIO_EQUIPO, _cambiar_equipo),
         (_CAMBIO_UNIDAD, _cambiar_unidad),

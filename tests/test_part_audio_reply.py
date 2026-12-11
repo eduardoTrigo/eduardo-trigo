@@ -84,7 +84,7 @@ def test_recupera_reserva_interrumpida_y_no_repite_stt_si_falla_aplicar(tmp_path
     assert resultado(partes, r.id) == "stt_procesando"
 
     _, _, _, partes, _ = preparar(tmp_path)
-    stt = Mock(return_value="La uno estaba en ciento quince kilos.")
+    stt = Mock(return_value="La uno estaba en ciento quince kilos con eso está")
     worker, descarga = worker_audio(partes, monkeypatch, stt)
     assert not worker.procesar_siguiente()
     descarga.assert_not_called()

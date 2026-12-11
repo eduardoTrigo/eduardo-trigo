@@ -3,10 +3,13 @@
 import logging
 import sqlite3
 import threading
+from collections.abc import Callable
 from contextlib import closing
+from enum import StrEnum
 from hashlib import sha256
 from http.client import HTTPConnection, HTTPException
 from pathlib import Path
+from time import monotonic
 from typing import Literal
 
 from planta_contrato import EventoSistema, TipoEvento, Topicos
@@ -19,6 +22,18 @@ RUTA_EVENTOS = "/v1/eventos"
 CABECERA_RECIBO = "X-PIA3-Recibo"
 MAX_MENSAJE = 2048
 PLAZO_IO = 2.0
+UMBRAL_FALLOS_EXTERNOS = 3
+PAUSA_CIRCUITO_S = 8.0
+
+
+class EstadoCircuito(StrEnum):
+    CERRADO = "cerrado"
+    ABIERTO = "abierto"
+    SEMIABIERTO = "semiabierto"
+
+
+class FalloComunicacion(Exception):
+    """Fallo del transporte externo o del acuse del receptor."""
 
 
 class EventoExterno(BaseModel):
@@ -78,27 +93,57 @@ class ColaExterna:
 
 
 class Sincronizador:
-    def __init__(self, cola: ColaExterna, proxy: str, destino: str):
+    """Un único worker envía en orden y realiza la prueba del circuito semiabierto."""
+
+    def __init__(self, cola: ColaExterna, proxy: str, destino: str, *, reloj: Callable[[], float] = monotonic):
         self.cola = cola
         self.sonda = SondaProxy(proxy, destino)
         self.url = f"http://{destino}{RUTA_EVENTOS}"
+        self.estado_circuito = EstadoCircuito.CERRADO
+        self._reloj = reloj
+        self._fallos_externos = 0
+        self._proxima_prueba = 0.0
         self._detencion = threading.Event()
         self._hilo = threading.Thread(target=self._ejecutar, name="pia3-sync-externa", daemon=True)
 
+    def _cambiar_estado(self, estado: EstadoCircuito) -> None:
+        if estado != self.estado_circuito:
+            self.estado_circuito = estado
+            logger.info("Circuito de sincronización externa: %s", estado)
+
+    def _espera_circuito(self) -> float:
+        if self.estado_circuito == EstadoCircuito.ABIERTO:
+            return max(0.0, self._proxima_prueba - self._reloj())
+        return 0.0
+
     def transferir_siguiente(self) -> bool:
+        if self._espera_circuito():
+            return False
         fila = self.cola.siguiente()
         if fila is None:
             return False
         identificador, payload = fila
         cuerpo = EventoExterno.desde_outbox(identificador, payload).cuerpo()
         recibo = sha256(cuerpo).hexdigest()
-        # La forma absoluta obliga a pasar por el proxy. No usa NO_PROXY ni redirecciones.
-        with closing(HTTPConnection(self.sonda.host, self.sonda.puerto, timeout=PLAZO_IO)) as conexion:
-            conexion.request("POST", self.url, body=cuerpo,
-                             headers={"Content-Type": "application/json", "Connection": "close"})
-            with conexion.getresponse() as respuesta:
-                if respuesta.status != 204 or respuesta.headers.get_all(CABECERA_RECIBO) != [recibo]:
-                    raise HTTPException(f"Sin acuse válido del receptor (HTTP {respuesta.status})")
+        if self.estado_circuito == EstadoCircuito.ABIERTO:
+            self._cambiar_estado(EstadoCircuito.SEMIABIERTO)
+        try:
+            # La forma absoluta obliga a pasar por el proxy. No usa NO_PROXY ni redirecciones.
+            with closing(HTTPConnection(self.sonda.host, self.sonda.puerto, timeout=PLAZO_IO)) as conexion:
+                conexion.request("POST", self.url, body=cuerpo,
+                                 headers={"Content-Type": "application/json", "Connection": "close"})
+                with conexion.getresponse() as respuesta:
+                    if respuesta.status != 204 or respuesta.headers.get_all(CABECERA_RECIBO) != [recibo]:
+                        raise HTTPException("Sin acuse válido del receptor")
+        except (OSError, HTTPException) as error:
+            self._fallos_externos += 1
+            if self._fallos_externos >= UMBRAL_FALLOS_EXTERNOS:
+                self._proxima_prueba = self._reloj() + PAUSA_CIRCUITO_S
+                self._cambiar_estado(EstadoCircuito.ABIERTO)
+            raise FalloComunicacion(type(error).__name__) from error
+
+        self._fallos_externos = 0
+        self._cambiar_estado(EstadoCircuito.CERRADO)
         self.cola.confirmar(identificador)
         return True
 
@@ -112,17 +157,18 @@ class Sincronizador:
                     self.cola.preparar()
                     preparado = True
                 enviado = self.transferir_siguiente()
-            except (OSError, HTTPException, sqlite3.Error, ValueError) as error:
+            except (FalloComunicacion, OSError, sqlite3.Error, ValueError) as error:
                 motivo = type(error).__name__
                 if motivo != ultimo_error:
                     logger.warning("Sincronización externa pendiente (%s)", motivo)
                     ultimo_error = motivo
-                self._detencion.wait(espera_error)
+                self._detencion.wait(max(espera_error, self._espera_circuito()))
                 espera_error = min(espera_error * 2, 8.0)
             else:
                 ultimo_error = None
                 espera_error = 1.0
-                self._detencion.wait(0.05 if enviado else 1.0)
+                espera = 0.05 if enviado else 1.0
+                self._detencion.wait(max(espera, self._espera_circuito()))
 
     def iniciar(self) -> None:
         self._hilo.start()
