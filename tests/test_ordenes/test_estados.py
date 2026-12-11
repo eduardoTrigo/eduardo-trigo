@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from datetime import datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
@@ -8,6 +9,8 @@ import pytest
 from planta_contrato import EstadoOrden
 from pydantic import ValidationError
 
+from sistema.auditoria import diario_desde_entorno
+from sistema.auditoria_postgres import leer_diario
 from sistema.ordenes.estados import (
     Autoridad,
     CierreVerificado,
@@ -519,7 +522,7 @@ def test_riesgo_ivib_sin_fotos_requiere_revision_expresa(
         assert motivo == "evidencia_despacho_no_acreditada"
 
 
-def test_servicio_mantiene_aprobada_tras_cierre_propio_no_conciliado(aprobada, autoridad, fuente, monkeypatch):
+def test_servicio_mantiene_aprobada_tras_cierre_propio_no_conciliado(aprobada, autoridad, fuente, monkeypatch, tmp_path):
     repositorio = RepositorioOrdenes(None)
     avanzar = Mock()
     monkeypatch.setattr(repositorio, "_avanzar", avanzar)
@@ -527,12 +530,29 @@ def test_servicio_mantiene_aprobada_tras_cierre_propio_no_conciliado(aprobada, a
     db = Mock()
     db.execute.return_value.fetchone.return_value = ("enviado",)
     servicio = ServicioOrdenes(repositorio)
+    monkeypatch.setattr(repositorio, "transaccion", lambda: nullcontext(db))
+    monkeypatch.setattr(repositorio, "_obtener", lambda *_: aprobada)
+    monkeypatch.setattr(servicio, "_confirmado", lambda *_: None)
+    diario = tmp_path / "auditoria.jsonl"
+    monkeypatch.setenv("PIA3_AUDITORIA_RUTA", str(diario))
     primera = SolicitudComando(comando=comando(aprobada, "registrar_ejecucion"),
                                autoridad=autoridad("sistema"), cierre=cierre(aprobada, fuente,
                                    nota_id="CIERRE-INCOMPLETO", diferencias_pendientes=True))
-    bloqueada = servicio._ejecutar(db, aprobada, primera)
-    assert bloqueada.orden == aprobada and bloqueada.bloqueo == "cierre_propio_no_conciliado"
-    avanzar.assert_not_called()
-    posterior = primera.model_copy(update={"cierre": cierre(aprobada, fuente, nota_id="CIERRE-VALIDO")})
-    resultado = servicio._ejecutar(db, aprobada, posterior)
+    with diario_desde_entorno():
+        bloqueada = servicio.ejecutar(primera)
+        assert bloqueada.orden == aprobada and bloqueada.bloqueo == "cierre_propio_no_conciliado"
+        avanzar.assert_not_called()
+        posterior = primera.model_copy(update={
+            "comando": comando(aprobada, "registrar_ejecucion", id="CMD-CIERRE-VALIDO"),
+            "cierre": cierre(aprobada, fuente, nota_id="CIERRE-VALIDO"),
+        })
+        resultado = servicio.ejecutar(posterior)
     assert resultado.orden.estado == EstadoOrden.ejecutada and resultado.orden.cierre.nota_id == "CIERRE-VALIDO"
+    intento, confirmado = leer_diario(diario, [0])
+    assert (intento.estado, intento.nota_id, intento.resultado) == (
+        "abstencion", "CIERRE-INCOMPLETO", bloqueada.bloqueo,
+    )
+    assert (confirmado.estado, confirmado.nota_id, confirmado.resultado) == ("ok", "CIERRE-VALIDO", "Ejecutada")
+    for paso, solicitud in ((intento, primera), (confirmado, posterior)):
+        assert paso.orden_id == aprobada.identidad.id and paso.correlation_id == aprobada.identidad.correlation_id
+        assert paso.comando_id == solicitud.comando.id and paso.etapa == "decision_registrar_ejecucion"

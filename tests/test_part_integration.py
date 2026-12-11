@@ -132,9 +132,11 @@ def test_mqtt_wav_seguridad_y_parte_confirmado_tras_reinicio(tmp_path, monkeypat
         assert {"recepcion_mqtt", "salida_cola_seguridad", "descarga_http", "stt",
                 "persistencia_seguridad", "publicacion_mqtt", "puback_mqtt", "confirmacion_outbox"} <= etapas.keys()
         assert etapas["recepcion_mqtt"]["ts_nota"] == original.ts.isoformat()
+        assert all(r["correlation_id"] == original.id for r in etapas.values())
         assert all(r["ts_utc"].endswith("+00:00") for r in etapas.values())
         assert etapas["puback_mqtt"]["duracion_ms"] >= 0
     assert any(r["etapa"] == "construir_contexto" and "ts_utc" in r for r in trazas if r["nota_id"] == nota.id)
+    assert trazas and all(r["correlation_id"] == nota.id for r in trazas)
     assert "1640 de descarga" not in json.dumps([latencias, trazas])
     print(json.dumps({
         "prueba": "integracion_con_dobles", "condicion": condicion, "publicaciones_validas": len(ids),

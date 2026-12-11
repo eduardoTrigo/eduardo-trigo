@@ -10,6 +10,7 @@ from time import time
 from planta_contrato import NotaCierre
 from pydantic import TypeAdapter, ValidationError
 
+from sistema.note_latency import marca, registrar
 from sistema.ordenes.cierre_modelos import DetalleCierre
 from sistema.ordenes.modelos import Identificador
 
@@ -131,6 +132,7 @@ class InboxCierres:
 
 
 def ingresar_cierre(inbox: InboxCierres, payload: bytes) -> bool:
+    inicio = marca()
     try:
         nota = validar_nota(payload)
     except (ValidationError, ValueError):
@@ -138,7 +140,10 @@ def ingresar_cierre(inbox: InboxCierres, payload: bytes) -> bool:
         return True  # El mensaje inválido es terminal para el transporte.
     try:
         inbox.guardar(nota)
-    except sqlite3.Error:
-        logger.exception("No se pudo confirmar el ingreso de NotaCierre")
+    except sqlite3.Error as error:
+        motivo = type(error).__name__
+        logger.warning("No se pudo confirmar el ingreso de NotaCierre (%s)", motivo)
+        registrar(nota.id, "recepcion_cierre", inicio=inicio, orden_id=nota.orden_id, resultado=motivo)
         return False
+    registrar(nota.id, "recepcion_cierre", inicio=inicio, orden_id=nota.orden_id)
     return True

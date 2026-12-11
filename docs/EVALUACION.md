@@ -850,3 +850,80 @@ la transicion del circuito a abierto.
 Las tres corridas se conservan como evidencia.
 Ninguna aprobo individualmente el escenario.
 La aceptacion final requiere la evaluacion integral.
+
+## E4-R02 — Observabilidad
+
+Issue #107 sobre `2262155a1c2657a854055bdfb9cb4bc3ec854523`. El anexo de Entrega 4 §5.3 pide logs estructurados, trazas por correlación, métricas y auditoría de decisiones.
+
+La correlación de recorrida usa el ID de nota desde el ingreso, incluyendo la transcripción, los turnos del parte, B1, MQTT y los envíos externos que tienen una nota de origen. `ejecucion_id` identifica el turno. El evento conserva su ID en la outbox, la sincronización y el inbox de órdenes. Tras el commit del inbox, `ingreso_incidente` vincula las notas de origen y el evento con la correlación durable del incidente. Consultar esa correlación para seguir contexto, diagnóstico, revisión, decisiones y publicaciones de órdenes. Las decisiones registran la acción, el resultado, el ID del comando y el de la orden. Para una NotaCierre, la entrada MQTT conserva la orden referenciada y el trabajo sobre la orden recuperada usa además su correlación durable. Los eventos de sensor sin nota y los registros globales del circuito conservan sus identidades disponibles.
+
+El diario tipado conserva metadatos de una lista cerrada. Las decisiones, fuentes y evidencias completas se consultan en sus almacenes operativos. La cola acotada del diario puede omitir registros si se satura y avisa en el log. PostgreSQL replica los diarios mediante la CLI y su disponibilidad es independiente de la confirmación de alertas locales.
+
+### Consultas operativas
+
+Usar una terminal con la versión de este candidato, las variables `POSTGRES_*` del rol de aplicación y la tabla de la migración 005 disponible. Los comandos importan archivos existentes. El diario de la Central aparece tras su primera decisión registrada. En Compose, los diarios están en `/app/data_runtime/` y pueden importarse desde `agente-planta` en un laboratorio autorizado.
+
+```powershell
+$diarios = '<ruta de los diarios en la terminal actual>'
+$nota = '<ID de nota>'
+$incidente = '<correlation_id de ingreso_incidente>'
+$orden = '<ID de orden>'
+python -m sistema.auditoria_postgres importar "$diarios/auditoria-agente.jsonl" "$diarios/auditoria-ordenes.jsonl"
+python -m sistema.auditoria_postgres importar "$diarios/auditoria-central.jsonl"
+python -m sistema.auditoria_postgres consultar --nota-id $nota --limite 100
+python -m sistema.auditoria_postgres consultar --correlation-id $incidente --limite 100
+python -m sistema.auditoria_postgres consultar --orden-id $orden --limite 100
+python -m sistema.auditoria_postgres consultar --etapa transicion_circuito --limite 100
+python -m sistema.auditoria_postgres resumir --desde '2026-12-11T00:00:00-03:00' --hasta '2026-12-12T00:00:00-03:00' --sqlite "$diarios/seguridad.sqlite3"
+```
+
+`consultar` combina los filtros mediante AND y admite 1–1000 resultados por consulta. Los intervalos ISO 8601 incluyen `desde` y excluyen `hasta`. Repetir `importar` sobre los mismos registros conserva la clave canónica e informa las repeticiones.
+
+- `acumuladas` muestra registros por etapa y estado, p50/p95 continuos sobre las duraciones disponibles y tamaño de muestra. Los tokens son los conteos reales recibidos del motor. Los reintentos son observaciones por etapa. `reintento_parte` cuenta cupos de reintento concedidos por el runtime. El primer envío del sincronizador tras un arranque puede ser un replay de la cabeza durable y carece de marca de reintento.
+- `historicas` muestra transiciones del circuito en el intervalo y su última observación importada, con fecha y racha de fallos externos. El estado puede estar desactualizado hasta la próxima importación.
+- `instantaneas` lee los pendientes actuales en SQLite de solo lectura si se indica `--sqlite`, con fecha de la observación. El intervalo temporal corresponde al historial importado. `null` indica un valor ausente. Un cero en un total medido representa una observación válida.
+
+### Pruebas dirigidas
+
+Validación del 11/12/2026 con Python 3.12.10, contrato 0.2.0, Pytest 9.2.0, Ruff 0.15.7 y psycopg 3.3.9. La corrida focalizada final dio 377 aprobadas, 16 omitidas por requerir PostgreSQL aislado y cero fallos. La revalidación del workflow tras ajustar la clasificación de resultados dio 19 aprobadas, con un caso nuevo. Pasaron Ruff, `git diff --check`, `pip check` y la configuración de los tres perfiles Compose. La primera corrida necesitó la adaptación temporal de permisos de Pytest descrita en E4-R01. En la iteración se corrigieron dos fallos de compatibilidad del reclamo SQLite y una expectativa que omitía la abstención de B1.
+
+Las consultas y los percentiles sobre PostgreSQL 16 fueron validados en una instancia aislada. El motor Linux de Docker Desktop denegó el acceso desde esta sesión. Las pruebas de loopback y con dobles acreditan los recorridos dirigidos. Quedan pendientes la inferencia y las mediciones con el simulador completo, la regresión y GitHub Actions del candidato.
+
+Ejecutar desde la raíz en una terminal con acceso de escritura a los temporales de Pytest. La selección usa diarios y SQLite locales, dobles de MQTT, PostgreSQL e inferencia donde corresponde, y el proxy oficial `d361e2d` con receptor HTTP en loopback. Para verificar las consultas y el cálculo de percentiles en PostgreSQL, usar la prueba de importación con `PIA3_AUDITORIA_POSTGRES_INTEGRATION=1` y un PostgreSQL aislado que tenga aplicada la migración 005.
+
+```powershell
+$e4r02Temp = 'tmp/e4-r02-' + [guid]::NewGuid().ToString('N')
+$env:PIA3_ENLACE_OFICIAL = (Resolve-Path ../academia2026-tp/planta/enlace/enlace.py).Path
+.venv/Scripts/python.exe -m ruff check src scripts tests --no-cache
+git diff --check
+.venv/Scripts/python.exe -m pytest -o pythonpath=tests -p no:cacheprovider --basetemp $e4r02Temp -q -rs `
+    tests/test_auditoria.py tests/test_sincronizacion.py tests/test_estado_operativo.py tests/test_part_integration.py `
+    tests/test_part_classification_integration.py tests/test_b1_publication.py tests/test_ordenes/test_cierres.py `
+    tests/test_ordenes/test_checkpoint_outbox.py tests/test_ordenes/test_central.py tests/test_ordenes/test_workflow.py `
+    tests/test_ordenes/test_estados.py tests/test_part_ollama.py tests/test_agent_runtime.py tests/test_outbox_publisher.py `
+    tests/test_security_outbox.py tests/test_persistent_ingress.py tests/test_persistent_worker.py tests/test_diagnostico_llm.py
+```
+
+### Validacion PostgreSQL aislada
+
+El 11/12/2026 se ejecutaron cuatro pruebas de integracion
+con PostgreSQL 16 y las migraciones 001 a 005.
+
+Resultado final: 4 aprobadas, 0 fallidas, 6.36 segundos.
+
+Se verificaron:
+
+- Importacion idempotente y rechazo de registros invalidos.
+- Consultas por nota, correlacion y orden.
+- Percentiles SQL p50 y p95 sobre muestras conocidas.
+- Aprobacion y rechazo con recuperacion de checkpoints.
+- Numeracion concurrente y publicacion de cierres.
+
+La primera ejecucion registro dos fallos de decodificacion
+en subprocesos Python bajo Windows. Se resolvieron mediante
+PYTHONUTF8=1 y PYTHONIOENCODING=utf-8, sin modificar pruebas
+ni codigo productivo.
+
+La instancia temporal fue eliminada al finalizar.
+Quedan pendientes la validacion integral con el simulador
+y la regresion completa en GitHub Actions.

@@ -9,6 +9,7 @@ from planta_contrato import OrdenSistema, Topicos
 from psycopg.types.json import Jsonb
 from pydantic import AwareDatetime, ValidationError
 
+from sistema.note_latency import marca, registrar
 from sistema.ordenes.checkpoint import RepositorioCheckpoints
 from sistema.ordenes.estados import Autoridad, OrdenTrabajo
 from sistema.ordenes.inbox import InboxOrdenes
@@ -82,6 +83,8 @@ class PublicacionOrden(ContratoOrden):
     reclamo: Reclamo
     topico: Literal["sistema/ordenes"] = Topicos.ORDENES
     payload: OrdenSistema
+    correlation_id: Identificador | None = None
+    reintento: bool | None = None
 
 
 class ConciliacionEnvio(ContratoOrden):
@@ -131,15 +134,17 @@ class OutboxOrdenes:
         ahora = instante_planta.astimezone(timezone.utc)
         with self.repositorio.transaccion() as db:
             fila = db.execute("""
-                SELECT p.payload, p.valido_desde, p.valido_hasta, r.documento, r.snapshot, r.costo_usd
+                SELECT p.payload, p.valido_desde, p.valido_hasta, r.documento, r.snapshot, r.costo_usd,
+                       o.correlation_id, p.intentos
                 FROM ordenes.outbox p JOIN ordenes.revision r USING (orden_id, revision)
+                JOIN ordenes.orden o ON o.id = p.orden_id
                 WHERE p.orden_id = %s AND p.revision = %s AND p.estado = 'reclamado'
                   AND p.reclamo = %s AND p.lease_hasta > clock_timestamp()
                 FOR UPDATE OF p
             """, (reclamo.orden_id, reclamo.revision, reclamo.token)).fetchone()
             if fila is None:
                 return None
-            payload, desde, hasta, orden, snapshot, costo = fila
+            payload, desde, hasta, orden, snapshot, costo, correlation_id, intentos = fila
             motivo = None
             if hasta is not None:
                 motivo = _motivo_aprobacion(db, reclamo, payload, desde, hasta, orden, snapshot, costo, ahora)
@@ -159,7 +164,8 @@ class OutboxOrdenes:
                   reclamo.token))
             if cambio.rowcount != 1 or not enviando:
                 return None
-            return PublicacionOrden(reclamo=reclamo, payload=desde_jsonb(OrdenSistema, payload))
+            return PublicacionOrden(reclamo=reclamo, payload=desde_jsonb(OrdenSistema, payload),
+                                    correlation_id=correlation_id, reintento=intentos > 0)
 
     def confirmar(self, reclamo: Reclamo) -> bool:
         with self.repositorio.transaccion() as db:
@@ -239,12 +245,22 @@ class RelayOrdenes:
         publicacion = self.outbox.empezar(reclamo, instante_planta)
         if publicacion is None:
             return True
+        inicio = marca()
+        resultado = "error"
         try:
-            resultado = self.enviar(publicacion)
-        except (OSError, TimeoutError):
-            resultado = "desconocido"
-        if resultado == "ack":
-            self.outbox.confirmar(reclamo)
-        else:
-            self.outbox.fallar(reclamo, sin_envio=resultado == "sin_envio")
+            try:
+                envio = self.enviar(publicacion)
+            except OSError as error:
+                resultado = type(error).__name__
+                envio = "desconocido"
+            else:
+                resultado = envio
+            if envio == "ack":
+                resultado = "error"
+                resultado = "ok" if self.outbox.confirmar(reclamo) else "sin_confirmacion_durable"
+            else:
+                self.outbox.fallar(reclamo, sin_envio=envio == "sin_envio")
+        finally:
+            registrar(None, "publicacion_orden", inicio=inicio, resultado=resultado, orden_id=reclamo.orden_id,
+                      correlation_id=publicacion.correlation_id, reintento=publicacion.reintento)
         return True

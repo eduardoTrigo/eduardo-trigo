@@ -16,6 +16,7 @@ from psycopg import OperationalError
 from pydantic import ValidationError
 
 from sistema.audio_service import descargar_audio
+from sistema.auditoria import correlacionar
 from sistema.execution_budget import CorteEjecucion
 from sistema.mqtt_client import cliente_cierres
 from sistema.note_latency import medir
@@ -74,7 +75,8 @@ class WorkerCierres:
                 if self.extraer is None:
                     self.inbox.actualizar(nota.id, "modelo_no_configurado")
                     return
-                detalle = self._preparar(nota, orden.plan)
+                with correlacionar(orden.identidad.correlation_id, nota_id=nota.id, orden_id=orden.identidad.id):
+                    detalle = self._preparar(nota, orden.plan)
                 if not detalle.declaracion.tareas:
                     self.inbox.actualizar(nota.id, "tareas_sin_identificar", detalle=detalle)
                     return
@@ -180,9 +182,12 @@ class RuntimeCierres:
             return "sin_envio"
         try:
             info.wait_for_publish(timeout=4)
-            return "ack" if info.is_published() else "desconocido"
+            confirmado = info.is_published()
         except (RuntimeError, ValueError):
             return "desconocido"
+        if not confirmado:
+            raise TimeoutError("PUBACK de orden fuera del plazo")
+        return "ack"
 
     def _planta_admite(self, publicacion):
         destino = os.getenv("PLANTA_API_URL", "http://sim:8100")

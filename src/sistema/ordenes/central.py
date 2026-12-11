@@ -22,6 +22,7 @@ from starlette.requests import ClientDisconnect
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from sistema.auditoria import diario_desde_entorno
 from sistema.ordenes.acreditacion import AporteInspeccion
 from sistema.ordenes.checkpoint import RepositorioCheckpoints, SolicitudRecuperacion
 from sistema.ordenes.certificacion import RegistroComercial
@@ -293,4 +294,5 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    with diario_desde_entorno():
+        main()

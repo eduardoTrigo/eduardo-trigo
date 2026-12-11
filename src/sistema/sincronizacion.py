@@ -15,6 +15,7 @@ from typing import Literal
 from planta_contrato import EventoSistema, TipoEvento, Topicos
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
+from sistema.auditoria import estado_error, registrar_paso
 from sistema.estado_operativo import SondaProxy
 
 logger = logging.getLogger(__name__)
@@ -47,14 +48,22 @@ class EventoExterno(BaseModel):
 
     @classmethod
     def desde_outbox(cls, identificador: str, payload: str) -> "EventoExterno":
-        evento = EventoSistema.model_validate_json(payload, strict=True)
-        if identificador != evento.id:
-            raise ValueError("El identificador de outbox no coincide con el evento")
+        return cls.desde_evento(_evento_de_outbox(identificador, payload))
+
+    @classmethod
+    def desde_evento(cls, evento: EventoSistema) -> "EventoExterno":
         return cls(id=sha256(evento.id.encode()).hexdigest(), ts=evento.ts, tipo=evento.tipo,
                    origen=evento.origen, equipo=evento.equipo)
 
     def cuerpo(self) -> bytes:
         return self.model_dump_json().encode()
+
+
+def _evento_de_outbox(identificador: str, payload: str) -> EventoSistema:
+    evento = EventoSistema.model_validate_json(payload, strict=True)
+    if identificador != evento.id:
+        raise ValueError("El identificador de outbox no coincide con el evento")
+    return evento
 
 
 class ColaExterna:
@@ -68,7 +77,8 @@ class ColaExterna:
             db.execute("CREATE TABLE IF NOT EXISTS recibos_externos (evento_id TEXT NOT NULL PRIMARY KEY)")
 
     def pendientes(self) -> int:
-        with closing(sqlite3.connect(self.ruta, timeout=0.25)) as db:
+        uri = self.ruta.absolute().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=0.25)) as db:
             if not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'recibos_externos'").fetchone():
                 return db.execute("SELECT COUNT(*) FROM outbox WHERE topico = ?", (Topicos.EVENTOS,)).fetchone()[0]
             return db.execute("""
@@ -102,14 +112,19 @@ class Sincronizador:
         self.estado_circuito = EstadoCircuito.CERRADO
         self._reloj = reloj
         self._fallos_externos = 0
+        self._ultimo_intento: str | None = None
         self._proxima_prueba = 0.0
         self._detencion = threading.Event()
         self._hilo = threading.Thread(target=self._ejecutar, name="pia3-sync-externa", daemon=True)
 
     def _cambiar_estado(self, estado: EstadoCircuito) -> None:
-        if estado != self.estado_circuito:
+        anterior = self.estado_circuito
+        if estado != anterior:
             self.estado_circuito = estado
             logger.info("Circuito de sincronización externa: %s", estado)
+            registrar_paso(etapa="transicion_circuito", clase="medicion", resultado=estado.value,
+                           circuito=estado.value, circuito_anterior=anterior.value,
+                           fallos_consecutivos=self._fallos_externos)
 
     def _espera_circuito(self) -> float:
         if self.estado_circuito == EstadoCircuito.ABIERTO:
@@ -119,12 +134,24 @@ class Sincronizador:
     def transferir_siguiente(self) -> bool:
         if self._espera_circuito():
             return False
-        fila = self.cola.siguiente()
-        if fila is None:
-            return False
-        identificador, payload = fila
-        cuerpo = EventoExterno.desde_outbox(identificador, payload).cuerpo()
+        try:
+            fila = self.cola.siguiente()
+            if fila is None:
+                return False
+            identificador, payload = fila
+            evento = _evento_de_outbox(identificador, payload)
+            cuerpo = EventoExterno.desde_evento(evento).cuerpo()
+        except (OSError, sqlite3.Error, ValueError) as error:
+            motivo = type(error).__name__
+            registrar_paso(etapa="leer_cola_externa", clase="medicion", estado=estado_error(motivo), resultado=motivo)
+            raise
         recibo = sha256(cuerpo).hexdigest()
+        notas = tuple(dict.fromkeys(evento.nota_ids))
+        # El primer envío del proceso puede ser un replay de la cabeza durable tras un reinicio.
+        reintento = self._ultimo_intento == identificador if self._ultimo_intento is not None else None
+        self._ultimo_intento = identificador
+        inicio = monotonic()
+        resultado = "ok"
         if self.estado_circuito == EstadoCircuito.ABIERTO:
             self._cambiar_estado(EstadoCircuito.SEMIABIERTO)
         try:
@@ -136,18 +163,32 @@ class Sincronizador:
                     if respuesta.status != 204 or respuesta.headers.get_all(CABECERA_RECIBO) != [recibo]:
                         raise HTTPException("Sin acuse válido del receptor")
         except (OSError, HTTPException) as error:
+            resultado = type(error).__name__
             self._fallos_externos += 1
             if self._fallos_externos >= UMBRAL_FALLOS_EXTERNOS:
                 self._proxima_prueba = self._reloj() + PAUSA_CIRCUITO_S
                 self._cambiar_estado(EstadoCircuito.ABIERTO)
-            raise FalloComunicacion(type(error).__name__) from error
-
-        self._fallos_externos = 0
-        self._cambiar_estado(EstadoCircuito.CERRADO)
-        self.cola.confirmar(identificador)
+            raise FalloComunicacion(resultado) from error
+        else:
+            self._fallos_externos = 0
+            self._cambiar_estado(EstadoCircuito.CERRADO)
+            try:
+                self.cola.confirmar(identificador)
+            except (OSError, sqlite3.Error) as error:
+                resultado = type(error).__name__
+                raise
+        finally:
+            registrar_paso(etapa="sincronizacion_externa", clase="medicion", evento_id=identificador,
+                           nota_id=notas[0] if len(notas) == 1 else None,
+                           notas_relacionadas=notas if len(notas) > 1 else None, resultado=resultado,
+                           estado="ok" if resultado == "ok" else estado_error(resultado),
+                           duracion_ms=(monotonic() - inicio) * 1000, reintento=reintento,
+                           circuito=self.estado_circuito.value, fallos_consecutivos=self._fallos_externos)
         return True
 
     def _ejecutar(self) -> None:
+        registrar_paso(etapa="estado_circuito", clase="medicion", resultado=self.estado_circuito.value,
+                       circuito=self.estado_circuito.value, fallos_consecutivos=self._fallos_externos)
         preparado = False
         espera_error = 1.0
         ultimo_error = None
@@ -159,6 +200,9 @@ class Sincronizador:
                 enviado = self.transferir_siguiente()
             except (FalloComunicacion, OSError, sqlite3.Error, ValueError) as error:
                 motivo = type(error).__name__
+                if not isinstance(error, FalloComunicacion) and not preparado:
+                    registrar_paso(etapa="preparar_sincronizacion", clase="medicion", resultado=motivo,
+                                   estado=estado_error(motivo))
                 if motivo != ultimo_error:
                     logger.warning("Sincronización externa pendiente (%s)", motivo)
                     ultimo_error = motivo

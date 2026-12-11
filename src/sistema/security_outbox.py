@@ -116,7 +116,7 @@ class OutboxSeguridad:
         )
         return cursor.rowcount == 1
 
-    def reclamar(self) -> dict | None:
+    def reclamar(self, *, con_intentos: bool = False) -> dict | None:
         """Reserva un mensaje elegible para publicar."""
 
         ahora = time.time()
@@ -124,7 +124,7 @@ class OutboxSeguridad:
         with self._db() as db:
             fila = db.execute(
                 """
-                SELECT id, topico, payload
+                SELECT id, topico, payload, intentos
                 FROM outbox
                 WHERE estado = 'pendiente'
                   AND es_borrador = ?
@@ -151,7 +151,12 @@ class OutboxSeguridad:
                 (fila["id"], self.MAX_INTENTOS, ahora),
             )
 
-            return dict(fila) if cambio.rowcount == 1 else None
+            if cambio.rowcount != 1:
+                return None
+            mensaje = dict(fila)
+            if not con_intentos:
+                mensaje.pop("intentos")
+            return mensaje
 
     def confirmar(self, id: str) -> bool:
         """Confirma una publicación reconocida por MQTT."""

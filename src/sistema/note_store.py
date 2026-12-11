@@ -114,7 +114,7 @@ class AlmacenNotas:
                 """, (fila["id"], fila["intentos"], ahora))
             if cambio.rowcount != 1:
                 return None
-        registrar(nota.id, "salida_cola_seguridad", intento=fila["intentos"] + 1,
+        registrar(nota.id, "salida_cola_seguridad", intento=fila["intentos"] + 1, reintento=fila["intentos"] > 0,
                   desde_cola_sqlite_utc=fila["actualizado"])
         return nota
 

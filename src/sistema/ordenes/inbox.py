@@ -11,6 +11,7 @@ from planta_contrato import EventoSistema, TipoEvento
 from psycopg.types.json import Jsonb
 from pydantic import JsonValue, model_validator
 
+from sistema.auditoria import registrar_paso
 from sistema.ordenes.modelos import ContratoOrden, Identificador, Revision
 from sistema.ordenes.persistencia import ConflictoOrden, RepositorioOrdenes, bloquear, desde_jsonb, documento, huella
 
@@ -125,6 +126,12 @@ class InboxOrdenes:
                 """, (evento_id, captura.revision)).fetchone()
                 if guardado != (firma,):
                     raise ConflictoOrden("La revisión de evidencia ya existe con otro contenido")
+        if creado:
+            notas = tuple(dict.fromkeys(captura.evento.nota_ids))
+            registrar_paso(correlation_id=correlation, evento_id=evento_id, clase="determinista",
+                           etapa="ingreso_incidente", resultado="evidencia" if captura.revision else "escalado",
+                           nota_id=notas[0] if len(notas) == 1 else None,
+                           notas_relacionadas=notas if len(notas) > 1 else None)
         return correlation
 
 
