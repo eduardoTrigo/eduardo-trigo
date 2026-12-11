@@ -217,3 +217,4 @@ jobs:
           "${contingencia[@]}" config --quiet
           test "$("${contingencia[@]}" config --services | sort | paste -sd ' ')" = "agente-planta postgres receptor-e3"
           docker compose --env-file .env.example -f docker-compose.yml -f docker-compose.modelos-volumen.yml config --quiet
+          docker compose --env-file .env.example -f docker-compose.preparacion.yml config --quiet

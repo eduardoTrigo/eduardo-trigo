@@ -39,6 +39,7 @@ from sistema.postgres import ConfiguracionPostgres, ErrorConexionPostgres
 
 _ID = TypeAdapter(Identificador)
 _TOKEN = re.compile(r"[0-9a-f]{64}")
+ROLES_INICIALES = ("planificador", "supervisor", "inspector")
 _PAGINA = 20
 _MAX_CUERPO = 32 * 1024
 
@@ -219,15 +220,12 @@ def crear_app(servicio: ServicioOrdenes, credenciales: tuple[Credencial, ...], *
                            ErrorConexionPostgres: no_disponible, sqlite3.Error: no_disponible})
 
 
-def _inicializar_credenciales(ruta):
-    if not sys.stdin.isatty():
-        raise ValueError("La inicialización requiere una terminal interactiva")
+def credenciales_iniciales(identidades: dict[str, tuple[str, str]]) -> tuple[Credencial, ...]:
     ahora = datetime.now(timezone.utc)
     credenciales = []
-    for rol in ("planificador", "supervisor", "inspector"):
-        actor = _ID.validate_python(input(f"Identificador del {rol} de ensayo: ").strip())
-        token = getpass(f"Bearer de {actor} (64 caracteres hexadecimales): ")
-        if not _TOKEN.fullmatch(token):
+    for rol in ROLES_INICIALES:
+        actor, token = identidades[rol]
+        if not isinstance(token, str) or not _TOKEN.fullmatch(token):
             raise ValueError("Formato de Bearer inválido")
         credenciales.append(Credencial(huella=sha256(token.encode()).hexdigest(), autoridad=Autoridad(
             actor_id=actor, rol=rol, acreditacion=Fuente(
@@ -237,8 +235,22 @@ def _inicializar_credenciales(ruta):
         )))
     if len({c.huella for c in credenciales}) != len(credenciales):
         raise ValueError("Cada rol requiere una credencial distinta")
+    return tuple(credenciales)
+
+
+def _inicializar_credenciales(ruta):
+    if not sys.stdin.isatty():
+        raise ValueError("La inicialización requiere una terminal interactiva")
+    identidades = {}
+    for rol in ROLES_INICIALES:
+        actor = _ID.validate_python(input(f"Identificador del {rol} de ensayo: ").strip())
+        token = getpass(f"Bearer de {actor} (64 caracteres hexadecimales): ")
+        if not _TOKEN.fullmatch(token):
+            raise ValueError("Formato de Bearer inválido")
+        identidades[rol] = actor, token
+    credenciales = credenciales_iniciales(identidades)
     with ruta.open("xb") as archivo:
-        archivo.write(TypeAdapter(tuple[Credencial, ...]).dump_json(tuple(credenciales)))
+        archivo.write(TypeAdapter(tuple[Credencial, ...]).dump_json(credenciales))
 
 
 def main():

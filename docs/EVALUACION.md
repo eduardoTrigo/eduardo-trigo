@@ -653,6 +653,14 @@ Tras importar, calcular la latencia de cada nota como diferencia entre `recepcio
 
 Para energía, aplicar `P_W × t_s × tarifa_kWh / 3.600.000` al tiempo observado, declarar unidad monetaria, fuente de potencia y tarifa, y multiplicar el promedio de la mezcla de recorridas por 1.000. El subtotal LLM de F07 y el ejemplo secuencial S1 quedan parametrizados en la [matriz](MATRIZ_MODELOS_E3.md#10-recursos-y-costos-e3-r02). CPU y RAM por sí solas no determinan potencia.
 
+## E3-R04 — Instalación desde un clon nuevo
+
+Issue #103. La corrida funcional de referencia corresponde a la base `82cf8698a508b9bf98cc12d05b9df70bac1143d5`, simulador `d361e2d13c64fb1c76e83a1bad54b6003af4f58e` e imagen protegida `pia3-e3-final:local`, SHA-256 `a85e65b68662eac29a40400d40c4eea3fd5de268a82158f2526568cc30c0d000`. Resultado de referencia de 77,5/100, cero eliminatorias y cero mensajes inválidos en `tormenta-perfecta`, `sin-luz`, `contratista` y `fuga-sin-enlace`. Evidencia privada en `tmp/Evaluacion-E3-20261210-212432/`.
+
+La preparación se ejecuta como tarea Docker separada de las redes de planta. Usa el repositorio oficial montado en solo lectura, los verificadores de Whisper y del corpus, y los blobs de Qwen identificados por SHA-256 a partir del manifiesto conservado. Solo quedan archivos locales de modelos, corpus y configuración. La base nueva ejecuta las migraciones 001–005 y los servicios operativos conservan imágenes, cuotas, principales montajes y reglas de dominio de la base. La imagen de Ollama ya fijada admite una descarga inicial si falta.
+
+Pruebas de esta intervención con Python 3.12.10 y Compose 2.35.1. La selección de preparación, STT y Central dio 23 aprobadas. Se exportó y validó el ZIP con la revisión documental oficial y la identidad `83cfec46e9d62b88fcf0ee2767f794fa0fd64ce7277ad41e1d0ccfd20991d1a2` sin descargar pesos. Docker Desktop denegó acceso a su motor Linux. Queda pendiente ejecutar la preparación con descargas reales, observar la inicialización de un volumen nuevo, procesar una nota, reanudar con acceso a internet cortado y ejecutar el corrector desde un clon limpio. [Pasos reproducibles](../README.md#primera-instalación)
+
 ### E3-R02 — Validación PostgreSQL real — issue #101
 
 Fecha: 10/12/2026.
@@ -684,3 +692,63 @@ Quedan pendientes las mediciones agregadas del candidato,
 la recuperación tras apagón y la acreditación integral
 durante E3-R04. La construcción incremental no sustituye
 una construcción limpia desde cero.
+
+## E3-R04 — Resultados consolidados
+
+Fecha local de ejecución: 10/12/2026; logs UTC del 11/12.
+
+Referencia funcional E3 `82cf869`: 77,5/100 (69,72/90 de 93 puntos), cuatro escenarios, cero eliminatorias y 146 mensajes válidos. Instalación desde clon limpio `b5f6768`: preparación y arranque por Docker, reinicio sin build ni pull y corrector `fuga-sin-enlace` 73,4/100 (63 de 93 puntos medidos), 13 mensajes válidos. Las notas no son directamente comparables por su distinto alcance.
+
+### Campaña funcional
+
+Simulador y corrector oficial `d361e2d13c64fb1c76e83a1bad54b6003af4f58e`.
+Imagen de referencia `pia3-e3-final:local`, SHA-256
+`a85e65b68662eac29a40400d40c4eea3fd5de268a82158f2526568cc30c0d000`.
+Reloj por eventos, rápida 1800, lenta 5, gracia final 60 s.
+Datos privados: `tmp/Evaluacion-E3-20261210-212432.zip`.
+Captura auxiliar antes de la eliminación de volúmenes; puntuación oficial sin modificar.
+
+| Escenario | Mensajes válidos | CPU máx. (núcleos) | RAM máx. (GiB) | Muestras completas | Trazas importadas | Eventos recibidos |
+|---|---:|---:|---:|---:|---:|---:|
+| tormenta-perfecta | 49 | 2,887 | 3,976 | 28 | 442 | 20 |
+| sin-luz | 27 | 1,845 | 3,763 | 21 | 250 | 10 |
+| contratista | 57 | 1,957 | 3,987 | 36 | 557 | 16 |
+| fuga-sin-enlace | 13 | 1,895 | 3,674 | 12 | 115 | 3 |
+| Total / máximo | 146 | 2,887 | 3,987 | 97 | 1364 | 49 |
+
+CPU = suma de CPUPerc/100; RAM = suma de MemUsage en GiB, solo muestras con los cinco
+servicios de planta. No incluye receptor ni simulador ni garantiza picos instantáneos.
+Límites configurados: 4 CPU y 7616 MiB, sin GPU. Importaciones sin descartes.
+En tormenta-perfecta el receptor conservó cuatro registros durante el corte observado,
+se observó un pendiente y el contador drenó al recuperar el enlace.
+En sin-luz se observó recuperación de los cinco servicios y persistencia del receptor
+(7 registros previos, 10 finales). F3 no acreditado: no hubo orden pendiente antes del corte.
+B2, D1, E1, E3, F1 y F2 100%; E2 75%, F3 0%; D2 33%.
+G1 sin datos, G2/G3 inactivos en la rúbrica usada.
+Costo de API local 0; energía y costo total ND.
+
+### Instalación independiente y prueba oficial
+
+Commit `b5f6768b404240007506fb391f325591848c8ede`, clon independiente sin `.env`,
+`.venv` ni `data_runtime` preexistentes. Se liberó una red histórica vacía debido al
+agotamiento de subredes Docker. Luego se utilizó el comando de preparación del README
+sin overrides. Construcción normal 93,3 s, con caché de capas base; instalación de
+dependencias 86,9 s. Imagen de preparación
+`sha256:215fcfda595ec8e33825424919215de26b75de675762eaf422ee97d2ad263480`.
+Imagen de ejecución
+`sha256:b1084902101aa060e7a97b4e46b1808dec524210e9a378169f0a25381d9928fc`.
+Whisper y Qwen verificados, corpus `83cfec46e9d62b88fcf0ee2767f794fa0fd64ce7277ad41e1d0ccfd20991d1a2`.
+Tres volúmenes nuevos, seis servicios iniciados, PostgreSQL saludable, migración 005
+confirmada, 701 fragmentos FTS, carga Whisper 4,749 s, arranque interno 5,995 s.
+Reinicio `stop` y `up -d --no-build --pull never`: heartbeat enlace_ok=true,
+pendientes_sincronizar=0, Qwen digest esperado, 100% CPU (indicador de asignación
+del motor, no utilización), contexto 4096, Central disponible por TCP 8183.
+
+Corrector oficial sin reconstrucción de imágenes ya construidas normalmente, escenario
+fuga-sin-enlace, rápida 1800, gracia 60 s: 73,4/100, 46,25/63 puntos, 13 mensajes
+válidos, cero eliminatorias según resultado verificado. B2, E1, E3, F1 y F2 100%;
+E2 50%. D1/D2/F3/G1 sin datos, G2/G3 inactivos.
+Se retiró el proyecto de arranque sin borrar sus volúmenes; el corrector usó otro
+proyecto descartable. Los resultados privados se conservaron en el clon de prueba.
+
+Pendientes: visión local desactivada, F3 oficial 0% en la referencia por ausencia de orden pendiente previa al corte, G3 no acreditado integralmente, calidad por tarea y costo eléctrico completo sin medición suficiente. No se repitieron cuatro escenarios sobre el nuevo empaquetado; la validación limpia se hizo en el mismo host con caché normal Docker.

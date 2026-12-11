@@ -1,75 +1,110 @@
 # PIA-3 — Academia Novit 2026
 
-Sistema agéntico de planta de inyección: parte de recorrida por voz, detección local, órdenes de mantenimiento, cierre y certificación. Python, LangChain, Pydantic, MQTT, MCP, PostgreSQL 16/pgvector, SQLite y Docker Compose. Inferencia local (4 CPU/8 GB sin GPU en planta).
+Sistema de planta de inyección con parte de recorrida por voz, alertas, órdenes de mantenimiento, cierre y certificación. Usa Python, LangChain, MQTT, MCP, PostgreSQL 16 con pgvector y SQLite. La inferencia es local, con 4 CPU y hasta 8 GB asignados a planta, sin GPU.
 
-## Estado
-E1 versionada (`v1.0.0-entrega1`). E2 publicada (`v2.0.0-entrega2`): 76,6/100 en cuatro escenarios evaluados, cero eliminatorias, con limitaciones documentadas. E3 en desarrollo: sincronización externa integrada por PR #98, acreditación integral pendiente. Consultar [plan](docs/PLAN.md), [trazabilidad](docs/TRAZABILIDAD.md), [evaluación](docs/EVALUACION.md), [informe técnico](INFORME.md) y [matriz E3](docs/MATRIZ_MODELOS_E3.md).
+## Requisitos
 
-Los resultados históricos, costos energéticos parametrizados y medidas pendientes se resumen en [Recursos y costos E3-R02](docs/MATRIZ_MODELOS_E3.md#10-recursos-y-costos-e3-r02).
+Git, Docker Engine para contenedores Linux o Docker Desktop en modo Linux, y el plugin Docker Compose v2. La configuración se comprobó con Compose 2.35.1. La primera instalación requiere internet y espacio para imágenes y pesos. La preparación se ejecuta dentro de Docker y usa la revisión oficial local para el corpus. El corrector oficial tiene sus propios requisitos de Python.
 
-## Preparación (Windows PowerShell)
-1. Obtener el [simulador oficial](https://github.com/NovitSoftware/academia2026-tp) en un directorio hermano `academia2026-tp`; usar revisión compatible con el contrato fijado en `pyproject.toml`. Levantar la planta en su directorio con `docker compose up -d`; verificar su LAN, broker y API. No levantar una segunda planta sobre redes/volúmenes habituales.
-2. En este repo usar Python 3.12 como en CI. Instalar dependencias con constraints (ver [DevSecOps](docs/DEVSECOPS.md)). Preparar `.env` desde `.env.example` con contraseñas de administración/aplicación distintas. No versionar secretos.
-3. Verificar Whisper con `python scripts/preparar_modelos_stt.py`. `PIA3_STT_MODELOS_DIR` apunta al directorio padre del modelo. Verificar que la imagen de Ollama fijada en Compose esté disponible localmente y que `PIA3_LLM_MODELOS` apunte al almacén Qwen3.5 2B Q8_0 con manifiestos y blobs preparados. Los montajes de modelos son de solo lectura y el runtime carga pesos locales.
-4. Configurar `PIA3_ORDENES_CORPUS` con el ZIP oficial y `PIA3_ORDENES_CONFIG_DIR` con las credenciales vigentes de la Central (`credenciales.json`). Para un laboratorio, generar los tres roles con `python -m sistema.ordenes.central --credenciales <directorio>/credenciales.json --inicializar-credenciales`. Usar solo fuentes de hechos, registros comerciales y coordinaciones autorizadas. Si falta el ZIP, generarlo desde la revisión oficial con el comando de abajo. Configurar `PIA3_RAG_CORPUS_ID` con la identidad devuelta por la preparación para habilitar `buscar_manuales`.
-5. Las migraciones 001–004 se aplican sobre un volumen nuevo. Si PostgreSQL ya tiene datos, hacer un backup probado y comprobar la extensión `vector` y los esquemas `memoria`, `rag` y `ordenes`. Aplicar solo las migraciones faltantes, en orden, con el rol administrador y el archivo montado bajo `/docker-entrypoint-initdb.d/`. Validar el acceso con el rol de aplicación. [Procedimiento de referencia](https://github.com/eduardoTrigo/eduardo-trigo/blob/ab94c409a4126b6f4839892026f50baef096c701/README.md#reproducir-la-evaluaci%C3%B3n-de-entrega-2).
+## Primera instalación
 
-```powershell
-python scripts/preparar_corpus_rag.py --simulador ../academia2026-tp --commit ab65b95e911731351dba395817a74a8cc60da2b2 --salida data_runtime/corpus-oficial.zip
+Clonar ambos repositorios en el mismo directorio padre. Si ya está levantado el simulador de la revisión indicada en la red oficial, continuar desde el clon del alumno.
+
+```bash
+git clone https://github.com/NovitSoftware/academia2026-tp.git
+git -C academia2026-tp checkout --detach d361e2d13c64fb1c76e83a1bad54b6003af4f58e
+docker compose -f academia2026-tp/docker-compose.yml up -d --build broker enlace sim visor
+git clone https://github.com/eduardoTrigo/eduardo-trigo.git
+cd eduardo-trigo
 ```
 
-## Arranque operativo
+Ejecutar **un comando de preparación** desde el clon del alumno. En Linux o una terminal POSIX de Docker Desktop, usar el UID y GID de quien administra el clon para que pueda leer los archivos privados generados.
 
-Desde la raíz del alumno, con `.env` preparado y la LAN interna del simulador activo. `PLANTA_RED` debe coincidir con el prefijo del simulador. Para un laboratorio, usar otro nombre de proyecto y otra LAN para mantener separados sus volúmenes.
+```bash
+docker compose -f docker-compose.preparacion.yml run --rm --build --user "$(id -u):$(id -g)" preparar
+```
+
+En PowerShell con Docker Desktop, usar el siguiente comando.
 
 ```powershell
-docker compose config --quiet
-docker compose config --services
-docker compose up -d --build --wait
+docker compose -f docker-compose.preparacion.yml run --rm --build preparar
+```
+
+La preparación crea `.env` con dos contraseñas independientes, instala Whisper small `536b066`, materializa Qwen3.5 2B Q8_0 con el manifiesto `0689d44085e06d165161a8a9a1731344278cfb5aade63a3c3dbdb48ab54b130a` y exporta el corpus desde `ab65b95e911731351dba395817a74a8cc60da2b2`, ancestro de la revisión del simulador. Si el simulador está en otra carpeta, fijar `PIA3_SIMULADOR_DIR` antes de ejecutar el comando. `.env` fija `PLANTA_RED=planta` para las redes `planta-lan` y `planta-control`.
+
+Se generan credenciales **locales de ensayo** para planificador, supervisor e inspector. La Central lee sus huellas. Los Bearers iniciales quedan en `data_runtime/central-bearers.json`, fuera de los montajes de ejecución, y las credenciales vencen a las 24 horas. Conservar el archivo en un directorio privado. Para renovar, usar `python -m sistema.ordenes.central --credenciales <archivo-nuevo> --inicializar-credenciales` en el contenedor de preparación con terminal interactiva y aplicar el alta en la Central. Las coordinaciones y los registros comerciales requieren comprobantes autorizados. El worker admite un `fuentes.json` ausente como un conjunto vacío.
+
+La preparación verifica los recursos existentes y omite sus descargas. Conserva `.env` y `credenciales.json` si ya existen. Si un digest o una configuración difieren, informa el error para que el operador revise el recurso. Para una instalación nueva, dejar que el comando genere `.env` a partir de `.env.example`.
+
+## Arranque y comprobación
+
+```bash
+docker compose up -d --build
 docker compose ps
-docker compose logs --tail 50 agente-planta ordenes-operativo central-ordenes ollama-llm
+docker compose logs --tail 60 agente-planta ordenes-operativo central-ordenes ollama-llm receptor-e3
 ```
 
-Compose inicia agente, PostgreSQL, worker y Central de órdenes, y Ollama. Confirmar en los logs la conexión MQTT, el heartbeat, la carga de Whisper, la ingesta FTS y la residencia de Qwen. La comprobación de salud de Ollama consulta su catálogo. El worker verifica aparte el digest y la residencia en CPU, y reintenta la precarga cada 30 segundos tras un fallo mientras sigue transfiriendo B1.
+La primera ejecución obtiene las imágenes fijadas de PostgreSQL y Ollama si faltan. PostgreSQL aplica `001` a `005` en un volumen nuevo. El worker y la Central esperan la disponibilidad de PostgreSQL. El worker verifica y precarga Qwen en segundo plano mientras continúa el ingreso de B1. El receptor externo usa un volumen propio en `planta-control`, accesible desde la planta por el proxy oficial. Consultar la migración explícita si se reutiliza un volumen de PostgreSQL antiguo. [Migración 005](docs/EVALUACION.md#migración-y-consulta-en-el-laboratorio-existente)
 
-### Almacén de Ollama en un volumen Docker
+1. Abrir el visor oficial en `http://localhost:8080`. Confirmar una conexión MQTT y un latido en el log del agente.
+2. Enviar una recorrida de voz legítima desde el operador y comprobar que la tablet reciba el parte o una solicitud de aclaración. Usar una entrada de ensayo de seguridad si se necesita comprobar una alerta local.
+3. Verificar en los logs la carga de Whisper, la ingesta FTS, la residencia de Qwen y el arranque del receptor. El heartbeat también informa `enlace_ok` y `pendientes_sincronizar`.
 
-En Docker Desktop, usar este arranque si la lectura del almacén montado desde Windows demora la precarga. Preparar una sola vez un volumen nuevo con los pesos locales ya verificados. Usar como origen el mismo directorio que se configuró en `PIA3_LLM_MODELOS`.
+## Detención, recuperación y uso offline
 
-```powershell
-$modelos = (Resolve-Path ./data_runtime/modelos_llm).Path
-$env:PIA3_LLM_VOLUMEN = 'pia3_modelos_llm'
-$imagen = docker compose config --images | Where-Object { $_ -like 'ollama/ollama:*' }
-docker run --pull never --network none --mount "type=bind,source=$modelos,target=/origen,readonly" --mount "type=volume,source=$env:PIA3_LLM_VOLUMEN,target=/destino" --entrypoint /bin/sh $imagen -ec 'test -z "$(ls -A /destino)" && cp -a /origen/. /destino/'
-docker compose -f docker-compose.yml -f docker-compose.modelos-volumen.yml up -d --build --wait
+`docker compose stop` conserva los datos. Con las imágenes, redes y recursos ya preparados, usar este comando para volver a arrancar.
+
+```bash
+docker compose up -d --no-build --pull never
 ```
 
-Ollama monta el volumen externo en solo lectura. El nombre del volumen se puede fijar en `.env` para arranques siguientes. [Resultados del smoke](docs/EVALUACION.md#e2-r01--arranque-aislado).
+Los pesos y el corpus permanecen en `data_runtime/` en el host, fuera de los volúmenes descartables del corrector. Se montan en solo lectura durante el funcionamiento. El siguiente comando verifica los recursos preparados sin descargarlos.
+
+```bash
+docker compose -f docker-compose.preparacion.yml run --rm --pull never preparar --solo-verificar
+```
+
+### Almacén Ollama en un volumen Docker
+
+Si el bind del host penaliza la carga en Docker Desktop, copiar una vez el almacén ya verificado a un volumen vacío. Ejecutar estos comandos en una terminal POSIX desde el clon del alumno.
+
+```bash
+docker volume create pia3_modelos_llm
+docker run --rm --pull never --network none --entrypoint /bin/sh \
+  -v "$(pwd)/data_runtime/modelos_llm:/origen:ro" -v "pia3_modelos_llm:/destino" \
+  pia3-preparacion:local -ec 'test -z "$(ls -A /destino)" && cp -a /origen/. /destino/'
+docker compose -f docker-compose.yml -f docker-compose.modelos-volumen.yml up -d --build
+```
+
+`PIA3_LLM_VOLUME_NAME` identifica el volumen externo, con valor predeterminado `pia3_modelos_llm`. Para usar ese volumen con el corrector, que lee únicamente `docker-compose.yml`, configurar también `PIA3_LLM_MOUNT_TYPE=volume` y `PIA3_LLM_MODELOS=modelos_llm_local` en el entorno del corrector, después de la preparación estándar.
 
 ### Contingencia sin LLM
 
-En el proyecto identificado, detener los tres servicios de órdenes e inferencia que estén activos. Aplicar luego el archivo de contingencia al agente y a PostgreSQL, conservando los volúmenes.
-
-```powershell
+```bash
 docker compose stop ordenes-operativo central-ordenes ollama-llm
-docker compose -f docker-compose.yml -f docker-compose.contingencia.yml config --services
-docker compose -f docker-compose.yml -f docker-compose.contingencia.yml up -d --build --wait agente-planta postgres
+docker compose -f docker-compose.yml -f docker-compose.contingencia.yml up -d --no-build --pull never
 ```
 
-Whisper, el parte determinista, el heartbeat y la seguridad local siguen activos en contingencia. El diagnóstico, el despacho de órdenes y el procesamiento de cierres se retoman con el comando de arranque operativo. Para detener el proyecto, usar `docker compose stop`.
+Quedan activos Whisper, partes, alertas, heartbeat, PostgreSQL y el receptor. Para recuperar la operación completa, ejecutar Compose con el archivo base.
 
-## Arquitectura y operación
-[Diagrama fijo/agéntico y servicios](docs/ARQUITECTURA.md). El agente rutea voz, respuesta, sensores y cierres; Whisper local, B1 determinista y carril de seguridad independiente. El worker de órdenes usa LangChain/Qwen, RAG y reglas de dominio; PostgreSQL persiste checkpoints. Central autenticada: planificador, supervisor e inspector con acciones separadas. Ver [spec de órdenes](docs/specs/ORDENES_Y_CIERRES.md) y [procedimiento histórico de Central](https://github.com/eduardoTrigo/eduardo-trigo/blob/ab94c409a4126b6f4839892026f50baef096c701/README.md#central-de-%C3%B3rdenes-en-el-laboratorio-del-75). El procedimiento de laboratorio no es una autorización para aprobar órdenes.
+## Corrector oficial
 
-MCP: `python -m sistema.mcp_server`. Tools de lectura y RAG: [spec](docs/specs/TOOLS_CONTEXTO_RAG.md). El runtime no lee `/api/verdad`. RAG FTS operativo, vectorial evaluado en laboratorio. Visión local y sincronización externa aún pendientes. No se utiliza inferencia en nube según EA-001. La futura central externa de sincronización solo recibe datos.
+Usar exclusivamente un motor dedicado y descartable con los puertos del simulador libres. El corrector reemplaza el proyecto oficial `planta` y elimina los volúmenes del proyecto del alumno entre escenarios. Desde el clon del alumno, conservar `.env` y `data_runtime/` preparados como arriba, y ejecutar con el Python del corrector oficial (3.11 o superior, con `httpx` y `pyyaml`). Este comando reproduce el alcance y los parámetros de la corrida de referencia.
 
-## Pruebas y corrector
-```powershell
-python -m pytest tests/ -q -rs
-python -m ruff check src scripts tests
-git diff --check
+```bash
+python ../academia2026-tp/correccion/corregir.py --repo . --alumno "Eduardo Trigo" --escenarios tormenta-perfecta sin-luz contratista fuga-sin-enlace --rapida 1800 --gracia 60 --salida data_runtime/evaluacion-e3
 ```
-Preparar `PIA3_RAG_CORPUS` para evitar omisiones del corpus. Integraciones PostgreSQL, MQTT, MCP y simulador requieren entorno aislado y banderas según [DevSecOps](docs/DEVSECOPS.md). Corrector oficial únicamente en motor dedicado y descartable; ver [evaluación](docs/EVALUACION.md). No usar `docker compose down -v` ni `docker system prune` para pruebas.
 
-## Fuentes y versiones
-[TP oficial](https://github.com/NovitSoftware/academia2026-tp) · [Clases](https://github.com/NovitSoftware/academia2026-ejemplos) · [Decisiones y aclaración docente](docs/DECISIONES_TECNICAS.md). Los originales de la documentación están en `docs/archivo/ab94c40/` y en el [commit histórico](https://github.com/eduardoTrigo/eduardo-trigo/tree/ab94c409a4126b6f4839892026f50baef096c701). Los tags E2–E4 se crean únicamente después de acreditar sus requisitos.
+El corrector construye ambos proyectos y arranca su propio simulador. Si ya están preparadas las imágenes de ambos proyectos en el motor dedicado, admite `--sin-construir`. Conservar los resultados privados fuera de Git. [Evaluación y evidencias](docs/EVALUACION.md)
+
+## Alcance actual
+
+La corrida funcional E3 de referencia obtuvo **77,5/100**, con cero eliminatorias y cero mensajes inválidos en cuatro escenarios. El procedimiento se verificó en un clon nuevo `b5f6768`: descarga y preparación, arranque con volúmenes nuevos, reinicio sin reconstrucción y corrector oficial `fuga-sin-enlace` aprobado con 73,4/100 (63 de 93 puntos evaluables). No equivale a repetir los cuatro escenarios ni a validar todos los sistemas operativos. La visión sigue desactivada. Las órdenes, cierres y certificaciones conservan revisión humana y requieren fuentes acreditadas para los pasos de dominio. El receptor de sincronización almacena metadatos de eventos. [Plan](docs/PLAN.md) · [Informe](INFORME.md) · [Recursos y costos E3](docs/MATRIZ_MODELOS_E3.md#10-recursos-y-costos-e3-r02) · [Arquitectura](docs/ARQUITECTURA.md) · [DevSecOps](docs/DEVSECOPS.md)
+
+### Mediciones de referencia E3
+
+| CPU máxima muestreada | RAM máxima muestreada | Trazas importadas | Eventos externos |
+|---:|---:|---:|---:|
+| 2,89 núcleos | 3,99 GiB | 1.364 | 49 |
+
+97 muestras completas de los cinco servicios de planta; receptor externo y simulador excluidos. Los picos instantáneos no están garantizados. Ver [evaluación E3](docs/EVALUACION.md#e3-r04--resultados-consolidados).
