@@ -34,3 +34,9 @@ Registro de realineación aprobado por el alumno el 7/12/2026. Las decisiones an
 ### Consumo de materiales en cierre propio documentado (G2)
 
 El saldo de apertura conserva su cantidad y procedencia originales. Al cerrar una orden propia con declaración conciliada, se liquidan las reservas de la revisión aprobada en la misma transacción del cierre. La fecha de liberación coincide con la revisión terminal Cerrada y distingue ese consumo de otras liberaciones. La existencia operativa es apertura menos consumo confirmado; la disponibilidad resta también las reservas activas. Un cierre histórico sin declaración no permite inferir consumo y conserva las reservas. No se modifica el tratamiento de contratistas, ni se cambia el esquema o los permisos de PostgreSQL. La recuperación de un cierre histórico exige la misma conciliación, bloqueo de orden y autorización explícita; no repite la transición.
+
+## Evaluación y producción de E4
+
+La evaluación reducida conserva la regresión de CI y publica JUnit saneado. La integral delega la puntuación al corrector de la revisión oficial fijada, exige repositorios limpios y valida el ID de la imagen y su etiqueta OCI. El resultado distingue errores de ejecución, nota insuficiente y eliminatorias. Las capturas oficiales se conservan como evidencia privada. Los hashes de los módulos con prompts se calculan desde el código instalado, con saltos de línea normalizados. Se conserva FTS como recuperación operativa, BGE-M3 como ensayo y visión deshabilitada.
+
+La suma de cuotas Compose pasa de 4,10 a 4,00 CPU al asignar 0,30 CPU al worker de órdenes. El motor Ollama y el agente que procesa alertas conservan sus cuotas. El perfil completo fija 7.680 MiB en total y funciona sin GPU. El rendimiento con el simulador queda pendiente de medición. [Evaluación, SLO y operación](EVALUACION.md#e4-r03--evaluación-y-producción)

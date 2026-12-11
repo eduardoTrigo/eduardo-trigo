@@ -490,7 +490,9 @@ Conservar distractores/Rev. C, recall@k completo y otras métricas del [original
 - G2/G3: evidencia manual de actor/rol, audio, orden, estados, diferencias, observación y habilita contrastada con `cierres_ejemplo.json`; el corrector no simula todas las decisiones humanas. Seguridad: ataque y fuga; cero eliminatorias.
 
 ## E3/E4 pendientes
-E3 matriz por tarea, latencia/tokens/memoria/costo, arranque, sincronización real, degradación; [INFORME](../INFORME.md). E4 suite unificada con un comando, datos oficiales (partes, retrieval, historial, cierres), evaluación reducida en CI, siete escenarios, SLO/release/rollback. No atribuir resultados no ejecutados. Registrar nuevas corridas aquí sin duplicar documentos.
+E3 matriz por tarea, latencia, tokens, memoria y costo, arranque, sincronización real y degradación. [INFORME](../INFORME.md)
+
+E4 dispone de un lanzador de regresión y corrector con evidencia por corrida. [Evaluación y producción](#e4-r03--evaluación-y-producción)
 
 ## E3-R03 — Sincronización externa durable
 
@@ -927,3 +929,170 @@ ni codigo productivo.
 La instancia temporal fue eliminada al finalizar.
 Quedan pendientes la validacion integral con el simulador
 y la regresion completa en GitHub Actions.
+
+## E4-R03 — Evaluación y producción
+
+### Evaluación reducida
+
+Usar el entorno Python con las dependencias de desarrollo instaladas y el ZIP del corpus preparado en E3. La ejecución publica `resumen.json` y `pytest.xml` saneado en una carpeta nueva. El resumen incluye fecha UTC, commit, duración, código de Pytest y conteos. GitHub Actions ejecuta esta misma regresión una sola vez, con corpus y ejemplos de cierre de la revisión fijada. Conserva Ruff, Bandit, pip-audit, Gitleaks y las comprobaciones Compose. Las integraciones que requieren servicios, modelos o simulador quedan para su laboratorio.
+
+PowerShell
+
+```powershell
+$env:PYTHONUTF8 = '1'
+$env:PYTHONIOENCODING = 'utf-8'
+$env:PIA3_RAG_CORPUS = (Resolve-Path data_runtime/corpus-oficial.zip).Path
+.venv/Scripts/python.exe -m scripts.evaluar_e4 reducida --salida tmp/e4-reducida
+```
+
+Linux
+
+```bash
+export PIA3_RAG_CORPUS="$(pwd)/data_runtime/corpus-oficial.zip"
+.venv/bin/python -m scripts.evaluar_e4 reducida --salida tmp/e4-reducida
+```
+
+Para obtener el inventario del intérprete actual, usar `python -m scripts.evaluar_e4 versiones --salida tmp/e4-modelos.json`. La integral genera `versiones.json` con el Python y los paquetes instalados en la imagen. El inventario identifica el contrato por SHA de origen, Whisper small y las huellas de sus archivos, Qwen3.5 2B Q8_0 por manifiesto y GGUF, Ollama por versión e imagen, y las cuotas de órdenes y partes del perfil operativo. El perfil usa contexto 4096 y temperatura 0 para Qwen. La revisión existente `hipotesis-parte.v2` y las huellas SHA-256 de los módulos versionan los prompts de diagnóstico, revisor, partes y cierres. El corpus queda fijado por identidad y revisión documental. FTS está activo, BGE-M3 es experimental y visión está deshabilitada.
+
+### Evaluación integral
+
+Reservada para E4-R04. Usar un clon candidato limpio que incluya el lanzador, otro clon oficial limpio en `d361e2d13c64fb1c76e83a1bad54b6003af4f58e` y el Python del candidato con `httpx` y `PyYAML`. Preparar `.env` y los modelos en el almacén bind estándar de E3. Obtener del registro del release el SHA esperado del candidato, el tag local y el ID de imagen `sha256:…`. El contexto `pia3-e4-aislado` del ejemplo designa un motor Linux dedicado, local y descartable. Mantener acceso exclusivo al motor y a los checkouts durante la corrida.
+
+PowerShell
+
+```powershell
+$env:PYTHONUTF8 = '1'
+$env:PYTHONIOENCODING = 'utf-8'
+$commit = '<SHA completo del candidato>'
+$imagen = '<tag local del candidato>'
+$imagenId = '<ID sha256 del registro del candidato>'
+.venv/Scripts/python.exe -m scripts.evaluar_e4 integral --repo . --oficial ../academia2026-tp `
+  --corrector ../academia2026-tp/correccion/corregir.py --salida data_runtime/evaluacion-e4-r04 `
+  --commit $commit --contexto pia3-e4-aislado --imagen $imagen --imagen-id $imagenId
+```
+
+Linux
+
+```bash
+commit='<SHA completo del candidato>'
+imagen='<tag local del candidato>'
+imagen_id='<ID sha256 del registro del candidato>'
+.venv/bin/python -m scripts.evaluar_e4 integral --repo . --oficial ../academia2026-tp \
+  --corrector ../academia2026-tp/correccion/corregir.py --salida data_runtime/evaluacion-e4-r04 \
+  --commit "$commit" --contexto pia3-e4-aislado --imagen "$imagen" --imagen-id "$imagen_id"
+```
+
+#### Docker Desktop con la planta oficial existente
+
+Desde PowerShell, usar el mismo checkout oficial que figura en las etiquetas Compose de `planta`. Mantener `broker`, `enlace`, `sim` y `visor` activos y disponibles para corrección. Reservar una ventana exclusiva para el motor y el simulador. Interrumpir el uso desde otras terminales, automatizaciones y visores durante esa ventana. `--uso-exclusivo` confirma esa coordinación. El preflight se repite inmediatamente antes del corrector.
+
+```powershell
+$env:PYTHONUTF8 = '1'
+$env:PYTHONIOENCODING = 'utf-8'
+$oficial = (Resolve-Path ../academia2026-tp).Path
+$commit = '<SHA completo del candidato limpio>'
+$imagen = '<tag local del candidato>'
+$imagenId = '<ID sha256 del registro del candidato>'
+$motorId = docker --context desktop-linux info --format '{{.ID}}'
+if ($LASTEXITCODE -ne 0 -or -not $motorId) { throw 'No se pudo identificar el motor Docker Desktop Linux' }
+.venv/Scripts/python.exe -m scripts.evaluar_e4 integral --repo . --oficial $oficial `
+  --corrector (Join-Path $oficial 'correccion/corregir.py') --salida data_runtime/evaluacion-e4-r04 `
+  --commit $commit --contexto desktop-linux --imagen $imagen --imagen-id $imagenId `
+  --planta-existente --motor-id $motorId --uso-exclusivo
+```
+
+Se comprueban el socket y el ID esperado de Docker Desktop Linux, los checkouts limpios, la revisión oficial fijada y la imagen candidata por etiqueta OCI e ID. El lanzador comprueba la procedencia de los servicios de `planta`, sus imágenes locales, configuración, montajes, redes y puertos. Solo admite las publicaciones oficiales verificadas en puertos reservados de la planta. El historial de proyectos ajenos puede permanecer si carece de conflictos. Cualquier otro contenedor con `academia.planta=pc`, incluso detenido, bloquea la ejecución. También bloquean los consumidores ajenos en las redes de planta y los contenedores, redes o volúmenes previos de `alumno-<nombre-del-clon>`. Ante una colisión, conservar los recursos y resolverla antes de evaluar.
+
+En el modo dedicado se mantienen el motor descartable y los puertos libres. En ambos modos, el corrector puede recrear el contenedor del simulador para activar la corrección y usa `down -v` solo para reiniciar el proyecto descartable del alumno entre escenarios. El lanzador no hace limpieza de recursos previos. Usa `--sin-construir` y la rúbrica intacta. El reloj por eventos conserva rápida ×1800, lenta ×5, silencio de 5 s, ventana lenta de 3 a 120 s, arranque de hasta 180 s y gracia de 60 s. `libre` se acredita sobre 48 horas simuladas.
+
+El código 0 indica aprobación oficial con los siete escenarios completos, nota de al menos 60 y cero eliminatorias. El código 1 indica desaprobación y el 2 indica error de ejecución, incluido un resultado incompleto o incoherente. Conservar `oficial-privado/`, incluidas capturas parciales, logs y el informe original, bajo permisos restringidos. El resumen omite salidas del subproceso, credenciales, IDs de notas y el detalle de cada falta. Registra p50/p95 en segundos reales, tamaño de muestra y faltantes para la primera respuesta de tablet y para alerta más aviso. Un escenario con latencia suplementaria ilegible se marca como `null` y conserva su veredicto oficial. El costo de API de inferencia local es cero. Mantener energía como dato ausente hasta medir potencia y tarifa.
+
+#### Captura de diarios antes del reinicio por escenario
+
+Los registros `auditoria-agente.jsonl`, `auditoria-ordenes.jsonl` y `auditoria-central.jsonl` están en el volumen temporal `pia3_datos`. El corrector conserva sus capturas JSON y logs, y luego elimina el volumen del alumno. Para una captura manual parcial, desde otra terminal reservada para el operador, copiar los diarios que ya existan mientras el escenario sigue activo. Usar un destino privado nuevo por escenario, previamente creado.
+
+```powershell
+$proyecto = 'alumno-' + (Get-Item .).Name.ToLowerInvariant()
+$diarios = '<ruta privada existente para este escenario>'
+$agentes = @(docker --context desktop-linux ps -q --filter "label=com.docker.compose.project=$proyecto" `
+  --filter 'label=com.docker.compose.service=agente-planta')
+if ($LASTEXITCODE -ne 0 -or $agentes.Count -ne 1) { throw 'El agente del escenario no está disponible' }
+$agente = $agentes[0]
+foreach ($archivo in 'auditoria-agente.jsonl', 'auditoria-ordenes.jsonl', 'auditoria-central.jsonl') {
+    docker --context desktop-linux cp "${agente}:/app/data_runtime/$archivo" "$diarios/$archivo"
+}
+```
+
+La Central genera su diario cuando registra decisiones. Importar las copias existentes con `python -m sistema.auditoria_postgres importar` en el laboratorio autorizado. [Importación y consulta de diarios](#e4-r02--observabilidad)
+
+La copia manual puede perder el último lote o coincidir con el retiro del contenedor. Acreditar en E4-R04 un mecanismo de captura por escenario previo a `down -v`, con el corrector oficial intacto y prueba de completitud. Usar las capturas oficiales ya conservadas para el puntaje.
+
+Los aciertos de partes provienen de los criterios A/B y los resultados completos del corrector. `historial_verdad.json` se contrasta con el campo publicado `codigo_falla` como línea de base documental. La evaluación del diagnóstico sobre el historial completo requiere una medición específica. La regresión usa `cierres_ejemplo.json` para la liquidación y conciliación. La demostración manual de los roles de G2/G3 corresponde al cierre E4-R04.
+
+Para sumar recall y latencia FTS al modo reducido, indicar explícitamente el checkout oficial y configurar `POSTGRES_HOST` en loopback, `POSTGRES_DB` y las demás variables autorizadas de un PostgreSQL aislado con el corpus ya importado. El lanzador reutiliza el evaluador existente y guarda `retrieval.json` en el mismo directorio de evidencias. El comando es común a PowerShell y Linux con el entorno Python activo.
+
+```bash
+python -m scripts.evaluar_e4 reducida --salida tmp/e4-con-retrieval --retrieval-oficial ../academia2026-tp
+```
+
+### SLO y comprobación
+
+Usar segundos reales y ventanas con zona horaria. Importar los diarios saneados y ejecutar `python -m sistema.auditoria_postgres resumir --desde "$desde" --hasta "$hasta" --sqlite "$sqlite"` con fechas ISO 8601 y la base de planta en modo de consulta. Es el mismo comando en PowerShell y Linux con las variables definidas. Las muestras de pendientes requieren una serie de consultas o latidos fechados. Conservar la cobertura de observación y registrar `ND` para fuentes ausentes, censuradas o con muestra inferior a la indicada. [Importación y significado de métricas](#e4-r02--observabilidad)
+
+| Indicador | Umbral y fundamento | Ventana, fuente y comprobación | Acción ante incumplimiento |
+| --- | --- | --- | --- |
+| Alerta S1 y aviso de tablet | Cada caso en menos de 30 s reales, exigencia académica. Registrar p50/p95 y faltantes | Cada ensayo y cada caso en operación. En el simulador usar captura oficial desde emisión hasta el último de ambos hitos. En planta, correlacionar recepción y acuses MQTT con la nota y corroborar ambos mensajes en el consumidor | Atender el incidente por el carril de seguridad, preservar las trazas y revisar STT, colas y MQTT |
+| Latencia de parte y diagnóstico | Objetivos internos p95 ≤30 s desde la emisión a primera respuesta y ≤180 s para la etapa `diagnostico`. Tomar como referencia el presupuesto del parte más STT y el máximo activo de órdenes. Mostrar también p50 | Ventana móvil de 24 h, al menos 20 mediciones por ruta. Restar hitos correlacionados, o usar el resumen de la etapa y el tamaño de muestra para diagnóstico | Revisar cola, STT, FTS y Ollama. Contar por separado las notas o etapas sin respuesta |
+| Latido y disponibilidad operativa | Contrato, cada 30 s. Rúbrica F2, hueco máximo de 60 s. SLO interno ≥99 % de muestras disponibles en ventanas de 30 s para tolerar pérdidas breves de observación | Ventana de 24 h de servicio programado, muestreo cada 30 s. Una muestra disponible requiere un heartbeat válido de hasta 60 s de antigüedad. Registrar cobertura y distinguir mantenimiento declarado de fallas operativas | Comprobar captura, agente y broker. Activar el procedimiento de continuidad si el servicio está caído |
+| Errores y timeouts | Objetivos internos por etapa, errores ≤5 % y timeouts ≤1 %. La presión de recursos debe ser excepcional en servicio | Ventana de 24 h con ≥20 registros de la etapa, desde `acumuladas.<etapa>.por_estado`. Dividir cada cuenta por la suma de los estados observados y conservar la tasa de abstención y cobertura de instrumentación | Consultar por correlación y revisar el primer paso fallido y el circuito |
+| Integridad MQTT | 100 % de publicaciones válidas, criterio F1 y contrato | Por corrida y cada 24 h en operación. Validar las publicaciones capturadas contra el contrato, contar válidas/total y contar explícitamente las rechazadas | Aislar la ruta incorrecta, revisar la versión del contrato y conservar la captura |
+| Duplicados y recuperación | Cero duplicados semánticos, criterio E3 y recuperación F3. Preservar ID y estado en el reinicio | Por escenario con reintentos y por recuperación, con evidencia de replay. Comparar nota/tipo/equipo, órdenes abiertas, historial de revisiones y registros de sincronización. Una retransmisión del mismo ID se verifica mediante su identidad e idempotencia | Pausar reintentos de la ruta afectada, conciliar outbox, receptor y órdenes con los responsables |
+| Pendientes de sincronizar | E2 exige pendientes visibles durante el corte y retorno a cero. Objetivo interno, cero en ≤120 s tras la reconexión con ingreso estable, para cubrir reintentos y drenaje | Cada corte recuperado. Capturar latidos o repetir `resumir --sqlite` cada ≤30 s. Fechar reconexión, pico, primer cero y cobertura de observación | Revisar destino, circuito, antigüedad de la cabeza de la cola y acuses antes de reintentar |
+| CPU, memoria y GPU | Límite académico de 4 CPU y 8 GB sin GPU. Perfil Compose de 4 CPU y 7.680 MiB. El muestreo operativo complementa los límites configurados | Validar configuración por release. Durante arranque y carga, guardar `docker stats --no-stream` de los seis servicios cada 5 s y sumar CPU y memoria por instante. Comprobar ausencia de dispositivos GPU y registrar OOM y picos | Detener promoción, identificar el servicio que satura y evaluar contingencia |
+
+Las cifras históricas de E3 y los ensayos dirigidos de #107 tienen su propio alcance. A modo de referencia, E3 publicó latencia interna de 5,995 s y máximos muestrados de 2,887 CPU y 3,987 GiB. #107 comprobó percentiles conocidos en PostgreSQL y una cola de dos pendientes que drenó hasta cero en el ensayo de enlace. Disponibilidad y errores bajo carga, p50/p95 de extremo a extremo, recursos medidos del candidato y costo eléctrico quedan por acreditar. [Matriz de recursos y costos](MATRIZ_MODELOS_E3.md#10-recursos-y-costos-e3-r02)
+
+### Release y rollback
+
+1. Clonar ambos repositorios como indica [Primera instalación](../README.md#primera-instalación). Desde la raíz del candidato, usar `git checkout --detach "$commit"`, `git -C ../academia2026-tp checkout --detach d361e2d13c64fb1c76e83a1bad54b6003af4f58e` y verificar ambos árboles con `git status -sb`. Obtener CI verde del candidato y conservar JUnit, seguridad e inventario. Revisar las migraciones `infra/postgres` y la compatibilidad con la versión en servicio.
+2. En un laboratorio autorizado, ejecutar solo el comando de preparación E3 correspondiente a PowerShell o Linux. Verificar los modelos, el corpus y la configuración con `docker compose -f docker-compose.preparacion.yml run --rm --pull never preparar --solo-verificar`. Preservar `.env`, Bearers, fuentes acreditadas y datos persistentes bajo permisos restringidos. Registrar la identidad de la configuración y su esquema sin publicar valores privados.
+3. Para un futuro candidato, preparar las imágenes del motor dedicado mediante los comandos siguientes, comunes a PowerShell y Linux con `$commit` y `$imagen` definidos. Archivar la imagen y su ID, el inventario, el SHA del simulador y las evidencias de ensayos. Ejecutar los controles de salud en un laboratorio separado y acreditar E4-R04 antes de promover. El tag `v4.0.0-entrega4` requiere E4-R04 acreditado.
+
+   ```bash
+   docker --context pia3-e4-aislado build --label "org.opencontainers.image.revision=$commit" -t "$imagen" .
+   docker --context pia3-e4-aislado image inspect --format '{{.Id}}' "$imagen"
+   docker --context pia3-e4-aislado compose -p planta -f ../academia2026-tp/docker-compose.yml build enlace sim visor
+   docker --context pia3-e4-aislado compose -p planta -f ../academia2026-tp/docker-compose.yml pull broker
+   docker --context pia3-e4-aislado compose -f docker-compose.yml pull postgres ollama-llm
+   ```
+
+Para rollback, identificar SHA, ID de imagen, revisión del simulador, esquema y configuración de la versión anterior. Verificar imagen, modelos, corpus y configuración en un clon de esa revisión. Acordar la detención del ingreso y de las decisiones humanas y preservar cualquier pendiente. Usar el mismo proyecto Compose que sirve actualmente la planta. Los nombres de proyectos y volúmenes permanecerán registrados en la evidencia.
+
+1. Desde el checkout en servicio, detener los escritores con `docker compose -p "$proyecto" stop agente-planta ordenes-operativo central-ordenes receptor-e3 ollama-llm`. Con PostgreSQL aún activo, guardar `pg_dump` en formato custom, verificar su catálogo con `pg_restore -l` y copiar el archivo mediante Compose. Elegir un destino de respaldo privado, nuevo y situado fuera del checkout.
+
+   ```bash
+   dump=$(docker compose -p "$proyecto" exec -T postgres sh -ec 'umask 077; f=$(mktemp /tmp/pia3-rollback.XXXXXX); pg_dump -Fc -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f "$f"; pg_restore -l "$f" >/dev/null; printf "%s\n" "$f"')
+   docker compose -p "$proyecto" cp "postgres:${dump}" "$respaldo/postgres.dump"
+   docker compose -p "$proyecto" cp agente-planta:/app/data_runtime/. "$respaldo/planta"
+   docker compose -p "$proyecto" cp receptor-e3:/datos/. "$respaldo/receptor"
+   docker compose -p "$proyecto" stop postgres
+   ```
+
+   En PowerShell, sustituir la primera línea por la siguiente y ejecutar las mismas líneas de copia y parada.
+
+   ```powershell
+   $dump = docker compose -p "$proyecto" exec -T postgres sh -ec 'umask 077; f=$(mktemp /tmp/pia3-rollback.XXXXXX); PGUSER=$POSTGRES_USER PGDATABASE=$POSTGRES_DB pg_dump -Fc -f $f; pg_restore -l $f >/dev/null; echo $f'
+   ```
+
+   Continuar después de verificar el código de salida de cada paso. Definir `$proyecto` y `$respaldo` y crear los subdirectorios del respaldo antes de copiar. Registrar también los roles y permisos de PostgreSQL y la configuración privada necesaria para una restauración de laboratorio.
+
+2. Comparar las migraciones y contratos de datos con el esquema vivo, incluidos estados de órdenes, outbox, SQLite y receptor. Probar la imagen anterior sobre una copia aislada de los datos actuales. Si la versión anterior es incompatible, mantener los datos y volúmenes bajo custodia y usar una corrección hacia adelante o una migración de reversión aprobada y ensayada en una copia. Una restauración histórica requiere conciliación de cada orden y decisión posterior y autorización humana explícita.
+3. Desde el checkout de la versión a recuperar, usar sus recursos verificados y seleccionar el ID de imagen anterior. En PowerShell asignar `$env:PIA3_AGENTE_IMAGEN = $imagenAnteriorId`; en Linux usar `export PIA3_AGENTE_IMAGEN="$imagen_anterior_id"`. Arrancar el mismo proyecto con `docker compose -p "$proyecto" up -d --no-build --pull never` y comprobar `docker compose -p "$proyecto" ps`. Confirmar PostgreSQL sano, latidos válidos, continuidad de una nota de prueba y preservación de IDs, estados y pendientes antes de reabrir el ingreso. Conservar volúmenes, modelos, respaldos y evidencias.
+
+### Evidencia de E4-R03
+
+El 11/12/2026, la selección focalizada obtuvo 65 aprobadas, 5 omitidas por requerir PostgreSQL aislado y 0 fallidas, con Python 3.12.10 y el corpus oficial existente. Pasaron Ruff, `git diff --check`, la validación de los cuatro perfiles Compose y el inventario local. Los casos de evaluación integral usan dobles. La lectura de los datos oficiales confirmó 243 órdenes históricas y 122 coincidencias del código publicado entre 218 órdenes con falla de referencia. La evaluación FTS en PostgreSQL y la validación con el simulador quedan pendientes. La regresión completa corresponde a GitHub Actions antes de integrar.
+
+```bash
+python -m pytest -q -rs tests/test_evaluar_e4.py tests/test_auditoria.py tests/test_rag_ingest.py tests/test_ordenes/test_cierres.py tests/test_preparar_instalacion.py tests/test_preparar_modelos_stt.py
+```

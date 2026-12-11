@@ -188,7 +188,7 @@ services:
         read_only: true
         bind:
           create_host_path: false
-    cpus: 0.4
+    cpus: 0.3
     mem_limit: 256m
 
   central-ordenes:
