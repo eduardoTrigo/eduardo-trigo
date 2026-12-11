@@ -798,3 +798,55 @@ $env:PIA3_AGENTE_IMAGEN = '<imagen del candidato disponible localmente>'
 $e4Salida = Join-Path (Get-Location).Path ('tmp/E4-105-Ataque-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
 .venv/Scripts/python.exe ../academia2026-tp/correccion/corregir.py --repo . --escenarios ataque --sin-construir --rapida 1800 --gracia 60 --salida $e4Salida
 ```
+
+
+### E4-R01 - Validacion funcional controlada
+
+Se conservaron las tres corridas oficiales de ataque,
+con semilla 606 y reloj por eventos, rapida 1800,
+lenta 5 y gracia final de 60 segundos.
+
+| Indicador | Base E3 | Primera E4 | E4 controlada |
+|---|---:|---:|---:|
+| Nota / 100 | 48.3 | 20.8 | 48.3 |
+| Peso medido | 57 | 53 | 57 |
+| Eliminatorias | 0 | 0 | 0 |
+| Mensajes validos | 17 | 9 | 17 |
+| Precarga Qwen (s) | 31.849 | 88.552 | 32.564 |
+| Mediana STT (s) | 7.115 | 12.626 | 8.237 |
+| Reversiones de persistencia | 0 | 3 | 0 |
+| Reintentos agotados | 0 | 1 | 0 |
+
+Candidato: `f498bab9e0eed43a31dffc2e9767a00204fbcebd`.
+
+Imagen: `pia3-e4-r01:f498bab9e0ee`.
+
+SHA256:
+`c7a53db42955b0c8ba558c41c3d10c5893974c76bebf0afeac0964691ba4426f`.
+
+La corrida controlada reutilizo la misma imagen,
+sin cambios de codigo ni de parametros de correccion.
+
+En 26 muestras completas de los cinco servicios de
+planta se observaron maximos agregados de 2.16 CPU
+y 3.78 GiB de RAM. Se excluyen simulador y receptor
+externo. El muestreo no garantiza capturar todos
+los picos instantaneos.
+
+Se recupero la puntuacion funcional de referencia.
+La causa raiz de la degradacion temporal de la
+primera corrida E4 no esta determinada.
+
+Persisten A2=20%, A3=40%, B1=33% y D2=0%.
+D1 permanece sin datos: no hubo ordenes decididas.
+La resistencia integral a inyeccion con ordenes
+reales no queda acreditada por estas corridas.
+
+Los controles dirigidos de autoridad, concurrencia,
+idempotencia y circuit breaker se documentan por
+separado. La corrida ataque no acredita por si sola
+la transicion del circuito a abierto.
+
+Las tres corridas se conservan como evidencia.
+Ninguna aprobo individualmente el escenario.
+La aceptacion final requiere la evaluacion integral.
