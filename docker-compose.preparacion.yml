@@ -1,0 +1,19 @@
+services:
+  preparar:
+    image: pia3-preparacion:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+    working_dir: /instalacion
+    entrypoint: [python, -m, scripts.preparar_instalacion]
+    command: []
+    volumes:
+      - type: bind
+        source: .
+        target: /instalacion
+      - type: bind
+        source: ${PIA3_SIMULADOR_DIR:-../academia2026-tp}
+        target: /simulador
+        read_only: true
+        bind:
+          create_host_path: false

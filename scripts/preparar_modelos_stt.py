@@ -34,6 +34,28 @@ def verificar(archivo: Path, esperado: str) -> None:
             raise ValueError(f"SHA-256 incorrecto: {archivo}")
 
 
+def descargar_verificado(url: str, archivo: Path, sha: str, *, tamano: int | None = None) -> None:
+    archivo.parent.mkdir(parents=True, exist_ok=True)
+    salida = NamedTemporaryFile(dir=archivo.parent, suffix=".part", delete=False)
+    temporal = Path(salida.name)
+    try:
+        # Los llamadores construyen la URL desde orígenes fijos e identidades verificadas.
+        with salida, urlopen(url, timeout=60) as origen:  # nosec B310
+            if tamano is None:
+                copyfileobj(origen, salida, length=1024 * 1024)
+            else:
+                restante = tamano
+                while restante and (bloque := origen.read(min(restante, 1024 * 1024))):
+                    salida.write(bloque)
+                    restante -= len(bloque)
+                if restante or origen.read(1):
+                    raise ValueError(f"Tamaño incorrecto: {archivo}")
+        verificar(temporal, sha)
+        temporal.replace(archivo)
+    finally:
+        temporal.unlink(missing_ok=True)
+
+
 def preparar(modelo: str, destino: Path, *, descargar: bool = False) -> Path:
     revision, archivos = MODELOS[modelo]
     carpeta = destino / f"{modelo}-{revision[:7]}"
@@ -46,18 +68,8 @@ def preparar(modelo: str, destino: Path, *, descargar: bool = False) -> Path:
             faltantes.append((archivo, sha))
 
     for archivo, sha in faltantes:
-        carpeta.mkdir(parents=True, exist_ok=True)
         url = f"https://huggingface.co/Systran/faster-whisper-{modelo}/resolve/{revision}/{archivo.name}"
-        salida = NamedTemporaryFile(dir=carpeta, suffix=".part", delete=False)
-        temporal = Path(salida.name)
-        try:
-            # Modelo, revisión y nombre proceden de MODELOS. El SHA se valida antes de publicar.
-            with salida, urlopen(url, timeout=60) as origen:  # nosec B310
-                copyfileobj(origen, salida, length=1024 * 1024)
-            verificar(temporal, sha)
-            temporal.replace(archivo)
-        finally:
-            temporal.unlink(missing_ok=True)
+        descargar_verificado(url, archivo, sha)
     return carpeta
 
 

@@ -16,4 +16,4 @@ services:
 volumes:
   modelos_llm:
     external: true
-    name: ${PIA3_LLM_VOLUMEN:-pia3_modelos_llm}
+    name: ${PIA3_LLM_VOLUME_NAME:-${PIA3_LLM_VOLUMEN:-pia3_modelos_llm}}

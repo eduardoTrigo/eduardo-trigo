@@ -653,6 +653,14 @@ Tras importar, calcular la latencia de cada nota como diferencia entre `recepcio
 
 Para energía, aplicar `P_W × t_s × tarifa_kWh / 3.600.000` al tiempo observado, declarar unidad monetaria, fuente de potencia y tarifa, y multiplicar el promedio de la mezcla de recorridas por 1.000. El subtotal LLM de F07 y el ejemplo secuencial S1 quedan parametrizados en la [matriz](MATRIZ_MODELOS_E3.md#10-recursos-y-costos-e3-r02). CPU y RAM por sí solas no determinan potencia.
 
+## E3-R04 — Instalación desde un clon nuevo
+
+Issue #103. La corrida funcional de referencia corresponde a la base `82cf8698a508b9bf98cc12d05b9df70bac1143d5`, simulador `d361e2d13c64fb1c76e83a1bad54b6003af4f58e` e imagen protegida `pia3-e3-final:local`, SHA-256 `a85e65b68662eac29a40400d40c4eea3fd5de268a82158f2526568cc30c0d000`. Resultado de referencia de 77,5/100, cero eliminatorias y cero mensajes inválidos en `tormenta-perfecta`, `sin-luz`, `contratista` y `fuga-sin-enlace`. Evidencia privada en `tmp/Evaluacion-E3-20261210-212432/`.
+
+La preparación se ejecuta como tarea Docker separada de las redes de planta. Usa el repositorio oficial montado en solo lectura, los verificadores de Whisper y del corpus, y los blobs de Qwen identificados por SHA-256 a partir del manifiesto conservado. Solo quedan archivos locales de modelos, corpus y configuración. La base nueva ejecuta las migraciones 001–005 y los servicios operativos conservan imágenes, cuotas, principales montajes y reglas de dominio de la base. La imagen de Ollama ya fijada admite una descarga inicial si falta.
+
+Pruebas de esta intervención con Python 3.12.10 y Compose 2.35.1. La selección de preparación, STT y Central dio 23 aprobadas. Se exportó y validó el ZIP con la revisión documental oficial y la identidad `83cfec46e9d62b88fcf0ee2767f794fa0fd64ce7277ad41e1d0ccfd20991d1a2` sin descargar pesos. Docker Desktop denegó acceso a su motor Linux. Queda pendiente ejecutar la preparación con descargas reales, observar la inicialización de un volumen nuevo, procesar una nota, reanudar con acceso a internet cortado y ejecutar el corrector desde un clon limpio. [Pasos reproducibles](../README.md#primera-instalación)
+
 ### E3-R02 — Validación PostgreSQL real — issue #101
 
 Fecha: 10/12/2026.
