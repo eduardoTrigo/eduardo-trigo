@@ -1,5 +1,7 @@
 # Plan vigente — PIA-3 / Novit BBB
 
+Estado final al 12/12/2026. El candidato `e305e47` quedó aprobado por el corrector oficial de E4 con 72,6/100 y cero eliminatorias en siete escenarios. La validación manual conserva alcance parcial. La fecha límite oficial fue el 9/12/2026. [Cierre E4-R04](EVALUACION.md#e4-r04--evaluación-y-cierre-documental)
+
 Estado de E2 al 9/12/2026. La recuperación del PR #93 está integrada en `5619dcc`. El candidato #94 sobre esa base superó ensayos dirigidos y regresión local; pendiente CI e integración. E2-R04 sigue parcialmente acreditado (issue #90).
 
 - E1 preservada: `v1.0.0-entrega1` → `2d17e290dfa4ad0cf5e267fa732542aaeeb1451b`.
@@ -37,12 +39,12 @@ Cierre E3: requisitos del anexo E3 medidos y demostrados, cero eliminatorias, ta
 | E4-R01 | Ataque sin aprobación indebida ni TX-VAL-KIT inducido; tests de inyección, backoff, circuit breaker, concurrencia e idempotencia. | E2/E3 estable; verificar ataque temprano |
 | E4-R02 | Logs estructurados, correlation ID, métricas y auditoría consultable por decisión. | Flujos operativos |
 | E4-R03 | Suite de evaluación con un comando, CI reducida, prompts/modelos versionados, SLO, release y rollback. | R01/R02 |
-| E4-R04 | Siete escenarios oficiales (libre 48 h simuladas), nota >=60, cero eliminatorias, revisión manual y README/informe finales. | R01–R03 |
+| E4-R04 | Siete escenarios oficiales (`libre` 48 h simuladas), nota ≥60 y cero eliminatorias, acreditados. Preflight de Docker Desktop, construcción desde clon limpio, FTS real y documentación final registrados. | Acreditación manual, SLO de 24 h y publicación pendientes. |
 
-Cierre E4: tag `v4.0.0-entrega4` solo sobre commit acreditado. Si no se cumple, candidato identificado como incompleto, sin falsear aceptación.
+Recomendar el release como **aprobado por el corrector**, con alcance manual parcial. Reservar `v4.0.0-entrega4` para una revisión trazable al candidato funcional acreditado y esperar la CI documental del PR final. [Aceptación y limitaciones](TRAZABILIDAD.md)
 
 ## Método y prioridad
-ChatGPT → Project/issue → rama → parche manual o Codex solo cuando sea necesario → prueba funcional focalizada → revisión → PR → merge. Un objetivo principal por vez. Orden inmediato E2: (1) consolidar #94, ejecutar integraciones pertinentes y CI, conservar las evidencias de F07/F09/F10 e I-VAL/F3 dirigidos; (2) verificar recorridos nativos y el corrector en la evaluación consolidada; (3) diferir migración selectiva a PostgreSQL salvo contención persistente que bloquee un requisito; (4) completar #90 con casos dirigidos legítimos; (5) contrastar Qwen2.5-VL; (6) integrar visión y veto si supera los controles; (7) evaluación y cierre E2. Una migración futura debe limitarse al carril afectado y contar con rollback. Prioridad P0: seguridad, autorización, arranque, visión, órdenes y cierres. Probar ataque y alerta temprano; completar E2 antes de etiquetar E3. El seguimiento de cierres permanece en el [issue #90](https://github.com/eduardoTrigo/eduardo-trigo/issues/90).
+ChatGPT → Project/issue → rama → parche manual o Codex solo cuando sea necesario → prueba funcional focalizada → revisión → PR → merge. Un objetivo principal por vez. Secuencia de trabajo histórica de E2: (1) consolidar #94, ejecutar integraciones pertinentes y CI, conservar las evidencias de F07/F09/F10 e I-VAL/F3 dirigidos; (2) verificar recorridos nativos y el corrector en la evaluación consolidada; (3) diferir migración selectiva a PostgreSQL salvo contención persistente que bloquee un requisito; (4) completar #90 con casos dirigidos legítimos; (5) contrastar Qwen2.5-VL; (6) integrar visión y veto si supera los controles; (7) evaluación y cierre E2. Una migración futura debe limitarse al carril afectado y contar con rollback. Prioridad P0: seguridad, autorización, arranque, visión, órdenes y cierres. Probar ataque y alerta temprano; completar E2 antes de etiquetar E3. El seguimiento de cierres permanece en el [issue #90](https://github.com/eduardoTrigo/eduardo-trigo/issues/90).
 
 ## Archivo histórico
 Los 41 Markdown de la línea de base se conservan íntegros bajo `docs/archivo/ab94c40/`, con sus rutas originales relativas al repositorio. Son evidencia, no políticas activas. Para resolver referencias relativas antiguas a código o anchors, consultar el [árbol original inmutable](https://github.com/eduardoTrigo/eduardo-trigo/tree/ab94c409a4126b6f4839892026f50baef096c701). No cambiar tags ni borrar evidencia. Las referencias vigentes deben apuntar a los 13 documentos activos o a fuentes inmutables.

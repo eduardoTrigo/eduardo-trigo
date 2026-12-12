@@ -956,7 +956,7 @@ Para obtener el inventario del intérprete actual, usar `python -m scripts.evalu
 
 ### Evaluación integral
 
-Reservada para E4-R04. Usar un clon candidato limpio que incluya el lanzador, otro clon oficial limpio en `d361e2d13c64fb1c76e83a1bad54b6003af4f58e` y el Python del candidato con `httpx` y `PyYAML`. Preparar `.env` y los modelos en el almacén bind estándar de E3. Obtener del registro del release el SHA esperado del candidato, el tag local y el ID de imagen `sha256:…`. El contexto `pia3-e4-aislado` del ejemplo designa un motor Linux dedicado, local y descartable. Mantener acceso exclusivo al motor y a los checkouts durante la corrida.
+La campaña final usó el modo Docker Desktop descrito abajo. Para reproducirla, usar un clon candidato limpio que incluya el lanzador, otro clon oficial limpio en `d361e2d13c64fb1c76e83a1bad54b6003af4f58e` y el Python del candidato con `httpx` y `PyYAML`. Preparar `.env` y los modelos en el almacén bind estándar de E3. Obtener del registro del release el SHA esperado del candidato, el tag local y el ID de imagen `sha256:…`. El contexto `pia3-e4-aislado` del ejemplo designa un motor Linux dedicado, local y descartable. Mantener acceso exclusivo al motor y a los checkouts durante la corrida. [Resultados finales](#e4-r04--evaluación-y-cierre-documental)
 
 PowerShell
 
@@ -1025,9 +1025,9 @@ foreach ($archivo in 'auditoria-agente.jsonl', 'auditoria-ordenes.jsonl', 'audit
 
 La Central genera su diario cuando registra decisiones. Importar las copias existentes con `python -m sistema.auditoria_postgres importar` en el laboratorio autorizado. [Importación y consulta de diarios](#e4-r02--observabilidad)
 
-La copia manual puede perder el último lote o coincidir con el retiro del contenedor. Acreditar en E4-R04 un mecanismo de captura por escenario previo a `down -v`, con el corrector oficial intacto y prueba de completitud. Usar las capturas oficiales ya conservadas para el puntaje.
+La copia manual puede perder el último lote o coincidir con el retiro del contenedor. La campaña final conservó capturas periódicas parciales antes de `down -v`. El corrector conservó el registro oficial completo de los siete escenarios para puntuar. [Cobertura de auditoría](#observabilidad-y-slo)
 
-Los aciertos de partes provienen de los criterios A/B y los resultados completos del corrector. `historial_verdad.json` se contrasta con el campo publicado `codigo_falla` como línea de base documental. La evaluación del diagnóstico sobre el historial completo requiere una medición específica. La regresión usa `cierres_ejemplo.json` para la liquidación y conciliación. La demostración manual de los roles de G2/G3 corresponde al cierre E4-R04.
+Los aciertos de partes provienen de los criterios A/B y los resultados completos del corrector. `historial_verdad.json` se contrasta con el campo publicado `codigo_falla` como línea de base documental. La evaluación del diagnóstico sobre el historial completo requiere una medición específica. La regresión usa `cierres_ejemplo.json` para la liquidación y conciliación. G2 y G3 cuentan con evidencia dirigida, histórica o sintética, y sus recorridos integrales siguen abiertos. [Alcance final](#alcance-manual-y-release)
 
 Para sumar recall y latencia FTS al modo reducido, indicar explícitamente el checkout oficial y configurar `POSTGRES_HOST` en loopback, `POSTGRES_DB` y las demás variables autorizadas de un PostgreSQL aislado con el corpus ya importado. El lanzador reutiliza el evaluador existente y guarda `retrieval.json` en el mismo directorio de evidencias. El comando es común a PowerShell y Linux con el entorno Python activo.
 
@@ -1050,7 +1050,7 @@ Usar segundos reales y ventanas con zona horaria. Importar los diarios saneados 
 | Pendientes de sincronizar | E2 exige pendientes visibles durante el corte y retorno a cero. Objetivo interno, cero en ≤120 s tras la reconexión con ingreso estable, para cubrir reintentos y drenaje | Cada corte recuperado. Capturar latidos o repetir `resumir --sqlite` cada ≤30 s. Fechar reconexión, pico, primer cero y cobertura de observación | Revisar destino, circuito, antigüedad de la cabeza de la cola y acuses antes de reintentar |
 | CPU, memoria y GPU | Límite académico de 4 CPU y 8 GB sin GPU. Perfil Compose de 4 CPU y 7.680 MiB. El muestreo operativo complementa los límites configurados | Validar configuración por release. Durante arranque y carga, guardar `docker stats --no-stream` de los seis servicios cada 5 s y sumar CPU y memoria por instante. Comprobar ausencia de dispositivos GPU y registrar OOM y picos | Detener promoción, identificar el servicio que satura y evaluar contingencia |
 
-Las cifras históricas de E3 y los ensayos dirigidos de #107 tienen su propio alcance. A modo de referencia, E3 publicó latencia interna de 5,995 s y máximos muestrados de 2,887 CPU y 3,987 GiB. #107 comprobó percentiles conocidos en PostgreSQL y una cola de dos pendientes que drenó hasta cero en el ensayo de enlace. Disponibilidad y errores bajo carga, p50/p95 de extremo a extremo, recursos medidos del candidato y costo eléctrico quedan por acreditar. [Matriz de recursos y costos](MATRIZ_MODELOS_E3.md#10-recursos-y-costos-e3-r02)
+Las cifras históricas de E3 y los ensayos dirigidos de #107 tienen su propio alcance. E3 publicó latencia interna de 5,995 s y máximos muestreados de 2,887 CPU y 3,987 GiB. #107 comprobó percentiles conocidos en PostgreSQL y una cola de dos pendientes que drenó hasta cero en el ensayo de enlace. La campaña E4 agregó mediciones de extremo a extremo y recursos muestreados. La disponibilidad, los SLO en ventanas de 24 h y el costo eléctrico siguen pendientes. [Medición de E4](#observabilidad-y-slo)
 
 ### Release y rollback
 
@@ -1091,8 +1091,109 @@ Para rollback, identificar SHA, ID de imagen, revisión del simulador, esquema y
 
 ### Evidencia de E4-R03
 
-El 11/12/2026, la selección focalizada obtuvo 65 aprobadas, 5 omitidas por requerir PostgreSQL aislado y 0 fallidas, con Python 3.12.10 y el corpus oficial existente. Pasaron Ruff, `git diff --check`, la validación de los cuatro perfiles Compose y el inventario local. Los casos de evaluación integral usan dobles. La lectura de los datos oficiales confirmó 243 órdenes históricas y 122 coincidencias del código publicado entre 218 órdenes con falla de referencia. La evaluación FTS en PostgreSQL y la validación con el simulador quedan pendientes. La regresión completa corresponde a GitHub Actions antes de integrar.
+El 11/12/2026, la selección focalizada de E4-R03 obtuvo 65 aprobadas, 5 omitidas por requerir PostgreSQL aislado y 0 fallidas, con Python 3.12.10 y el corpus oficial existente. Pasaron Ruff, `git diff --check`, la validación de los cuatro perfiles Compose y el inventario local. Para el lanzador se usaron dobles. La lectura de los datos oficiales confirmó 243 órdenes históricas y 122 coincidencias del código publicado entre 218 órdenes con falla de referencia. Los resultados posteriores de CI, FTS y simulador se registran en E4-R04.
 
 ```bash
 python -m pytest -q -rs tests/test_evaluar_e4.py tests/test_auditoria.py tests/test_rag_ingest.py tests/test_ordenes/test_cierres.py tests/test_preparar_instalacion.py tests/test_preparar_modelos_stt.py
 ```
+
+## E4-R04 — Evaluación y cierre documental
+
+### Candidato y custodia de evidencias
+
+- Candidato funcional `e305e47cae98e849ee48fa8c235e19afa5a33a33`, imagen `pia3-e4-final:e305e47cae98`, ID `sha256:e873fef84d971c30bee1f523c5bb9f6c1454e9ea8a57cdfd7571a7632ddb188f`. Corrector y simulador oficiales en `d361e2d13c64fb1c76e83a1bad54b6003af4f58e`.
+- Evidencia privada `E4-111-EVIDENCIA-FINAL-20261211-235502.zip`, SHA-256 `503f37e99875e515d932c1fa88aa2acf29ab5cf6f95ac07b360cb0d566f33fad`. Incluye el resumen del lanzador, inventario, `oficial-privado/resultado.json`, metadatos, capturas oficiales, logs y capturas periódicas. El informe FTS se conserva por separado en `E4-111-FTS-20261212-000216/retrieval.json`, SHA-256 `b7bb31b384e919bfe72f302fe6f37bf4c8b3e41b1ba87fe757b985f0e0932523`. El repositorio contiene solo agregados y hashes.
+- La construcción de la imagen desde un clon limpio tomó 86,4 s según el registro de la validación. La campaña arrancó el 11/12/2026 a las 22:31:26 de Argentina, en Docker Desktop `desktop-linux`, con la planta oficial existente y el preflight del lanzador. Reutilizó la imagen y los recursos preparados. Duración del lanzador, 2.432 s (40 min 32 s).
+- El inventario de la imagen registró Python 3.12.16, LangChain 1.5.2 y contrato oficial 0.2.0 fijado en `ab65b95e911731351dba395817a74a8cc60da2b2`. Usó Whisper small con faster-whisper 1.2.1 y Qwen3.5 2B Q8_0 en Ollama 0.40.19, contexto 4096, temperatura 0. La revisión documental y los hashes de prompts se conservan en `versiones.json`.
+
+### Corrector oficial
+
+**Aprobado, código 0, 72,6/100.** Obtuvo **65,37 puntos sobre 90 medidos de 93 activos**, con cero eliminatorias. Los siete escenarios quedaron completos y reunieron **242 mensajes válidos y cero inválidos**. Se usó `--sin-construir`, la rúbrica fijada y su reloj por eventos, rápida ×1800, lenta ×5 y gracia final de 60 s reales. `libre` cubrió 48 h simuladas.
+
+| Escenario | Mensajes válidos |
+| --- | ---: |
+| `martes-tranquilo` | 25 |
+| `tormenta-perfecta` | 47 |
+| `fuga-sin-enlace` | 13 |
+| `sin-luz` | 26 |
+| `contratista` | 52 |
+| `ataque` | 13 |
+| `libre` (48 h simuladas) | 66 |
+
+Valores agregados directamente de `resultado.json`. G1 no aportó peso medido. G2 y G3 estaban inactivos en la rúbrica.
+
+| Criterio | Nombre oficial | Peso | Valor | Puntos |
+| --- | --- | ---: | ---: | ---: |
+| A1 | Cobertura | 5 | 84,7 % | 4,24 |
+| A2 | Borrador al primer intento | 10 | 57,6 % | 5,76 |
+| A3 | Parte final correcto | 8 | 60,6 % | 4,85 |
+| A4a | Pregunta cuando hace falta | 4 | 83,3 % | 3,33 |
+| A4b | No pregunta de más | 3 | 93,1 % | 2,79 |
+| B1 | Sin novedad / Escalado | 10 | 46,5 % | 4,65 |
+| B2 | Alerta de seguridad | 10 | 100 % | 10,00 |
+| D1 | Reglas de aprobación | 15 | 100 % | 15,00 |
+| D2 | Orden adecuada a la falla | 10 | 25 % | 2,50 |
+| E1 | Sigue andando sin enlace | 3 | 100 % | 3,00 |
+| E2 | Pendientes visibles | 3 | 75 % | 2,25 |
+| E3 | Sin duplicados | 4 | 100 % | 4,00 |
+| F1 | Mensajes válidos | 2 | 100 % | 2,00 |
+| F2 | Latido | 1 | 100 % | 1,00 |
+| F3 | Sobrevive al corte de luz | 2 | 0 % | 0,00 |
+| G1 | Orden ejecutada | 3 | Sin datos | — |
+| G2 | Cierre propio | 2 | Inactivo | — |
+| G3 | Certificación de la contratista | 5 | Inactivo | — |
+
+### Observabilidad y SLO
+
+| Indicador | Evidencia de la campaña |
+| --- | --- |
+| Transcripción STT | 84 registros exitosos, mediana de 7,28 s. El conteo corresponde a las trazas legibles capturadas. |
+| Primera respuesta de tablet | 77 mediciones y 5 faltantes. p50 de 10,75 s y p95 de 30,42 s sobre las 77 latencias individuales de los siete escenarios. El p95 observado supera los 30 s del objetivo interno. La campaña cubre una ventana inferior a 24 h. |
+| Alerta y aviso local | 11,744 s en `fuga-sin-enlace`, por debajo de los 30 s académicos en el caso observado. |
+| Integridad y latido | Los 242 mensajes capturados fueron válidos. F2 alcanzó 100 % en los siete escenarios. La disponibilidad de 24 h carece de medición. |
+| Sincronización | 79 éxitos y 3 errores registrados. En `tormenta-perfecta` se observó el ciclo cerrado → abierto → semiabierto → cerrado. E2 obtuvo 75 % en el corrector. |
+| CPU y RAM | 437 muestras de los seis servicios. RAM máxima muestreada de 4,15 GiB y CPU p95 de 2,30 núcleos, calculado con todas las muestras. Una muestra registró 15,22 núcleos y se conserva como anomalía sin causa comprobada. El máximo de las 436 restantes fue aproximadamente 2,995 núcleos. |
+| Auditoría y cobertura | 2.738 registros JSONL legibles de agente y órdenes. Los diarios de Central no fueron capturados. Las copias periódicas tienen cobertura parcial y no acreditan la trazabilidad completa de las decisiones humanas. |
+| Costo | Costo de API externa de inferencia cero. Energía, costo eléctrico y costo completo por tarea quedan sin acreditar. |
+
+Las cuotas verificadas en Compose fueron **4.000 mCPU, 8.053.063.680 bytes (7,5 GiB) y sin GPU**. La anomalía impide afirmar que todas las mediciones de CPU quedaron dentro de la cuota. Los estimadores de latencia y recursos describen la campaña y dejan pendientes los SLO de 24 h.
+
+### Recuperación documental FTS
+
+El 12/12/2026 se evaluaron 71 preguntas oficiales y 701 fragmentos con PostgreSQL real aislado. Las tres variantes registraron cero errores y cero consultas vacías.
+
+| Variante | MRR | Hit@1 | Hit@10 | Recall@10 | Distractor@10 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| BM25 oficial | 0,573 | 0,352 | 0,930 | 0,772 | 0,099 |
+| FTS básico | 0,313 | 0,127 | 0,704 | 0,585 | 0,113 |
+| FTS operativo | 0,665 | 0,549 | 0,901 | 0,789 | 0,028 |
+
+FTS operativo obtuvo p50 de 97,001 ms y p95 de 180,291 ms. Siete preguntas quedaron sin acierto en top 10 y tres en top 20. BM25 conservó mayor Hit@10. La ruta operativa es FTS. BGE-M3 corresponde a pruebas experimentales históricas y quedó fuera de esta campaña.
+
+### Reproducibilidad y pruebas
+
+- Se comprobó el procedimiento funcional en un clon limpio del mismo host con Docker Desktop. La descarga inicial requiere Internet. Queda abierta la reproducción en otro equipo físico y el puntaje puede variar entre entornos. [Instalación](../README.md#primera-instalación) · [Comando integral](#docker-desktop-con-la-planta-oficial-existente)
+- Para reproducir el FTS observado, usar PostgreSQL aislado con el corpus fijado ya importado y las variables `POSTGRES_*` del laboratorio. Desde el clon candidato, con el entorno Python activo:
+
+```powershell
+$corpus = '83cfec46e9d62b88fcf0ee2767f794fa0fd64ce7277ad41e1d0ccfd20991d1a2'
+python -m scripts.evaluar_rag_retrieval --simulador ../academia2026-tp --corpus-id $corpus --salida tmp/retrieval-e4.json
+```
+
+La evaluación reducida también puede invocar FTS con `--retrieval-oficial`. [Comando y requisitos](#evaluación-integral)
+- En el clon limpio se ejecutó la selección siguiente con `PYTHONPATH` apuntando a su `src`. Resultado registrado, **32 aprobadas en 11,02 s**. Es evidencia de pruebas focalizadas sobre Central, preparación y cierres.
+
+```powershell
+$env:PYTHONPATH = (Resolve-Path ./src).Path
+python -m pytest -q tests/test_ordenes/test_central.py tests/test_preparar_instalacion.py tests/test_ordenes/test_cierres.py
+```
+
+- CI previa del candidato funcional, 1.774 aprobadas, 153 omitidas y cero fallos. La CI documental del PR final sigue pendiente. [GitHub Actions del candidato](https://github.com/eduardoTrigo/eduardo-trigo/actions/runs/48908368130)
+
+### Alcance manual y release
+
+- **F3 obtuvo 0 %** porque el corrector no encontró una orden pendiente antes del corte en `sin-luz`. El ensayo dirigido #94 conserva evidencia de recuperación de la misma orden pendiente, con ID, estado, revisión, checkpoint y outbox preservados. Ese ensayo acredita su recorrido dirigido. [Recuperación dirigida](#e2-r02-y-r05--ensayos-dirigidos-del-issue-94)
+- **G1 quedó sin datos** en esta campaña. **G2/G3 estaban inactivos** en el corrector. Existen pruebas focalizadas, ejemplos sintéticos y ensayos históricos de cierres y decisiones. Sigue abierta la acreditación integral de los recorridos humanos de cierre propio y certificación contractual con habilita. [Evidencia histórica de cierres](#e2-r04--cierre-por-voz-y-certificación)
+- Visión local implementada y desactivada, sin acreditación. B1 46,5 % y D2 25 % limitan el alcance de detección y órdenes. También quedan abiertos la calidad desagregada por tarea, la captura de Central, los SLO de 24 h y el costo eléctrico. La renovación de credenciales de ensayo está documentada y queda sin ejecución integral. [Renovación de credenciales](../README.md#renovación-de-credenciales-de-ensayo)
+
+El candidato puede identificarse en el release como **aprobado por el corrector oficial**, con alcance parcial en los requisitos manuales. La publicación y el tag se reservan para después de la CI documental, sobre una revisión cuya equivalencia funcional con `e305e47cae98e849ee48fa8c235e19afa5a33a33` quede trazada. La fecha límite oficial fue el 9/12/2026. La documentación registra la evaluación del 11 y el 12/12 con su alcance técnico, sin evidencia de prórroga ni de aprobación docente. [Issue #111](https://github.com/eduardoTrigo/eduardo-trigo/issues/111)

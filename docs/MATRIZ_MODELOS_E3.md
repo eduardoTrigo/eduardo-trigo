@@ -209,3 +209,9 @@ tormenta-perfecta. Instalación limpia `b5f6768`: Whisper 4,749 s, arranque
 interno 5,995 s, Qwen residente en CPU con ventana 4096. Costo API = 0;
 costo eléctrico completo ND. Se mantienen los pendientes por tarea y visión
 descritos en la matriz. [Resultados consolidados](EVALUACION.md#e3-r04--resultados-consolidados).
+
+## 12. Medición final E4-R04
+
+El candidato `e305e47` registró 84 transcripciones exitosas con mediana STT de 7,28 s y 77 primeras respuestas medidas (p50 10,75 s, p95 30,42 s, cinco sin medición). El caso de alerta y aviso local en fuga tomó 11,744 s. El muestreo de los seis servicios dio RAM máxima de 4,15 GiB y CPU p95 de 2,30 núcleos en 437 muestras, con una muestra anómala de 15,22 núcleos. El máximo de las restantes fue aproximadamente 2,995 núcleos. Las cuotas fueron 4.000 mCPU, 7,5 GiB y sin GPU. [Observabilidad y SLO](EVALUACION.md#observabilidad-y-slo)
+
+FTS operativo, sobre 71 preguntas oficiales y 701 fragmentos en PostgreSQL aislado, obtuvo MRR 0,665, Recall@10 0,789 y p95 de 180,291 ms. BGE-M3 conserva carácter experimental y visión permanece desactivada. El costo de API externa de inferencia fue cero. No hay medición suficiente para desagregar la calidad y el costo eléctrico por tarea. [Comparación FTS y limitaciones](EVALUACION.md#recuperación-documental-fts)
