@@ -125,48 +125,28 @@ jobs:
         id: corpus
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
-          oficial="$RUNNER_TEMP/academia2026-tp"
+          # El test de cierres usa el checkout oficial adyacente al repositorio del alumno.
+          oficial="$GITHUB_WORKSPACE/../academia2026-tp"
           paquete="$RUNNER_TEMP/pia3-corpus.zip"
           git init --quiet "$oficial"
           git -C "$oficial" remote add origin https://github.com/NovitSoftware/academia2026-tp.git
           git -C "$oficial" fetch --quiet --depth=1 --filter=blob:none origin "$RAG_SHA"
-          python -c 'from sistema.rag_corpus import FUENTES; print("\n".join("/" + p for p in FUENTES.values()))' |
-            git -C "$oficial" sparse-checkout set --no-cone --stdin
+          {
+            python -c 'from sistema.rag_corpus import FUENTES; print("\n".join("/" + p for p in FUENTES.values()))'
+            printf '%s\n' /datos/documentos/contrato/cierres_ejemplo.json
+          } | git -C "$oficial" sparse-checkout set --no-cone --stdin
           git -C "$oficial" checkout --quiet --detach FETCH_HEAD
           exportado=$(python scripts/preparar_corpus_rag.py --simulador "$oficial" --commit "$RAG_SHA" --salida "$paquete")
           test "${exportado%% *}" = "$RAG_IDENTIDAD"
           echo "PIA3_RAG_CORPUS=$paquete" >> "$GITHUB_ENV"
 
-      - name: Pytest
+      - name: Evaluación reducida
         if: ${{ !cancelled() && steps.corpus.outcome == 'success' }}
-        run: python -m pytest tests/ -q -rs --tb=no --show-capture=no --junitxml=tmp/ci/junit-raw.xml
+        run: python -m scripts.evaluar_e4 reducida --salida tmp/ci/reports/evaluacion
 
-      - name: Sanear JUnit
-        if: ${{ !cancelled() && hashFiles('tmp/ci/junit-raw.xml') != '' }}
-        run: |
-          python - <<'PY'
-          from collections import Counter
-          from xml.etree import ElementTree as ET
-
-          informe = ET.parse("tmp/ci/junit-raw.xml")
-          for suite in informe.iter("testsuite"):
-              for dato in list(suite):
-                  if dato.tag != "testcase":
-                      suite.remove(dato)
-          repeticiones = Counter()
-          for caso in informe.iter("testcase"):
-              clase = caso.get("classname")
-              nombre, separador, _ = caso.get("name").partition("[")
-              if separador:
-                  repeticiones[clase, nombre] += 1
-                  caso.set("name", f"{nombre}[{repeticiones[clase, nombre]}]")
-              for dato in list(caso):
-                  if dato.tag in {"failure", "error", "skipped"}:
-                      dato.clear()
-                  else:
-                      caso.remove(dato)
-          informe.write("tmp/ci/reports/pytest.xml", encoding="utf-8", xml_declaration=True)
-          PY
+      - name: Inventario de modelos y prompts
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: python -m scripts.evaluar_e4 versiones --salida tmp/ci/reports/modelos.json
 
       - name: Publicar informes
         if: ${{ !cancelled() && hashFiles('tmp/ci/reports/*') != '' }}
@@ -174,7 +154,9 @@ jobs:
         with:
           name: pia3-controles-python
           path: |
-            tmp/ci/reports/pytest.xml
+            tmp/ci/reports/evaluacion/pytest.xml
+            tmp/ci/reports/evaluacion/resumen.json
+            tmp/ci/reports/modelos.json
             tmp/ci/reports/bandit.json
             tmp/ci/reports/pip-audit.json
             tmp/ci/reports/versiones.json
@@ -211,6 +193,8 @@ jobs:
       - name: Validar arranque completo y contingencia
         run: |
           docker compose --env-file .env.example config --quiet
+          docker compose --env-file .env.example config --format json |
+            python -c 'import json, sys; from scripts.evaluar_e4 import comprobar_recursos; comprobar_recursos(json.load(sys.stdin))'
           test "$(docker compose --env-file .env.example config --services | sort | paste -sd ' ')" = \
             "agente-planta central-ordenes ollama-llm ordenes-operativo postgres receptor-e3"
           contingencia=(docker compose --env-file .env.example -f docker-compose.yml -f docker-compose.contingencia.yml)

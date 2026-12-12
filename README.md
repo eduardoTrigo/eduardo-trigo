@@ -97,6 +97,10 @@ python ../academia2026-tp/correccion/corregir.py --repo . --alumno "Eduardo Trig
 
 El corrector construye ambos proyectos y arranca su propio simulador. Si ya están preparadas las imágenes de ambos proyectos en el motor dedicado, admite `--sin-construir`. Conservar los resultados privados fuera de Git. [Evaluación y evidencias](docs/EVALUACION.md)
 
+## Evaluación y operación de E4
+
+Desde la raíz y con el entorno de desarrollo activo, ejecutar `python -m scripts.evaluar_e4 reducida --salida tmp/e4-reducida`. Usar una ruta nueva y preparar `PIA3_RAG_CORPUS` para cubrir las pruebas con documentación oficial. La evaluación integral usa los siete escenarios de la rúbrica oficial y una imagen ya construida. El lanzador admite un motor dedicado o el uso exclusivo de la planta oficial existente en Docker Desktop Linux con `--planta-existente`. Los comandos, los SLO y el procedimiento de release y rollback están en la [guía de evaluación](docs/EVALUACION.md#e4-r03--evaluación-y-producción).
+
 ## Alcance actual
 
 La corrida funcional E3 de referencia obtuvo **77,5/100**, con cero eliminatorias y cero mensajes inválidos en cuatro escenarios. El procedimiento se verificó en un clon nuevo `b5f6768`: descarga y preparación, arranque con volúmenes nuevos, reinicio sin reconstrucción y corrector oficial `fuga-sin-enlace` aprobado con 73,4/100 (63 de 93 puntos evaluables). No equivale a repetir los cuatro escenarios ni a validar todos los sistemas operativos. La visión sigue desactivada. Las órdenes, cierres y certificaciones conservan revisión humana y requieren fuentes acreditadas para los pasos de dominio. El receptor de sincronización almacena metadatos de eventos. [Plan](docs/PLAN.md) · [Informe](INFORME.md) · [Recursos y costos E3](docs/MATRIZ_MODELOS_E3.md#10-recursos-y-costos-e3-r02) · [Arquitectura](docs/ARQUITECTURA.md) · [DevSecOps](docs/DEVSECOPS.md)
